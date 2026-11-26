@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/skie-podman", "crates/skie-app"]
+default-members = ["crates/skie-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+# `runtime_shaders` compiles Metal shaders at runtime, so building needs no Xcode Metal Toolchain.
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+httparse = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+skie-podman = { path = "crates/skie-podman" }
+
+[profile.dev]
+# GPUI and its dependencies are painfully slow at opt-level 0.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

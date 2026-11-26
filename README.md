@@ -1,0 +1,18 @@
+# Skie
+
+A native Podman desktop app written in Rust with [GPUI](https://gpui.rs). See [PLAN.md](PLAN.md) for the roadmap.
+
+## Run
+
+```bash
+cargo run            # launches the GPUI app (default member)
+cargo test --workspace
+```
+
+Requires Podman (`podman machine start` on macOS/Windows). The toolchain is pinned in `rust-toolchain.toml`.
+GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to compile.
+
+## Layout
+
+- `crates/skie-podman` – libpod REST client over the unix socket, models, `podman machine` helpers
+- `crates/skie-app` – GPUI application (engine state, pages, UI components)

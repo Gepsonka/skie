@@ -1,0 +1,69 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut unit = 0;
+    while v >= 1000.0 && unit < UNITS.len() - 1 {
+        v /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[unit])
+    }
+}
+
+/// "3m ago", "2d ago" from a unix timestamp in seconds.
+pub fn ago(unix: i64) -> String {
+    if unix <= 0 {
+        return "—".into();
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    ago_from(now, unix)
+}
+
+fn ago_from(now: i64, then: i64) -> String {
+    let d = (now - then).max(0);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{}m ago", d / 60),
+        3600..=86_399 => format!("{}h ago", d / 3600),
+        86_400..=2_591_999 => format!("{}d ago", d / 86_400),
+        2_592_000..=31_535_999 => format!("{}mo ago", d / 2_592_000),
+        _ => format!("{}y ago", d / 31_536_000),
+    }
+}
+
+/// The date part of an RFC 3339 timestamp, or the input if it is shorter.
+pub fn date(rfc3339: &str) -> String {
+    if rfc3339.is_empty() {
+        "—".into()
+    } else {
+        rfc3339.get(..10).unwrap_or(rfc3339).to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_bytes() {
+        assert_eq!(bytes(512), "512 B");
+        assert_eq!(bytes(1_500_000), "1.5 MB");
+        assert_eq!(bytes(4_000_000_000), "4.0 GB");
+    }
+
+    #[test]
+    fn formats_relative_time() {
+        assert_eq!(ago_from(1000, 990), "just now");
+        assert_eq!(ago_from(1000, 1000 - 180), "3m ago");
+        assert_eq!(ago_from(100_000, 100_000 - 7200), "2h ago");
+        assert_eq!(ago_from(1_000_000, 1_000_000 - 3 * 86_400), "3d ago");
+    }
+}

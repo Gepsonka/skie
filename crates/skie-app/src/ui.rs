@@ -1,0 +1,187 @@
+//! Small, stateless UI building blocks shared by every page.
+
+use gpui::{
+    Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, prelude::*, px,
+};
+
+use crate::theme;
+
+pub fn page(
+    title: &str,
+    subtitle: Option<String>,
+    actions: impl IntoElement,
+    body: impl IntoElement,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_h_0()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .px_6()
+                .h(px(64.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.to_owned()),
+                        )
+                        .children(
+                            subtitle
+                                .map(|s| div().text_xs().text_color(theme::text_dim()).child(s)),
+                        ),
+                )
+                .child(actions),
+        )
+        .child(div().flex_1().min_h_0().px_6().pb_6().child(body))
+}
+
+pub fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded_lg()
+        .bg(theme::surface())
+        .border_1()
+        .border_color(theme::border())
+}
+
+pub fn badge(text: impl Into<String>, color: Rgba) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(div().size_2().rounded_full().bg(color))
+        .child(div().text_xs().text_color(color).child(text.into()))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Primary,
+    Subtle,
+    Danger,
+}
+
+pub fn button(
+    id: impl Into<SharedString>,
+    label: &str,
+    kind: Kind,
+    disabled: bool,
+) -> Stateful<Div> {
+    let (bg, hover, fg) = match kind {
+        Kind::Primary => (theme::accent(), theme::accent_hover(), theme::text()),
+        Kind::Subtle => (theme::surface_hover(), theme::border(), theme::text()),
+        Kind::Danger => (theme::surface_hover(), theme::red(), theme::text()),
+    };
+    div()
+        .id(ElementId::Name(id.into()))
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .text_color(fg)
+        .bg(bg)
+        .child(label.to_owned())
+        .when(disabled, |d| d.opacity(0.4))
+        .when(!disabled, |d| {
+            d.cursor_pointer().hover(move |s| s.bg(hover))
+        })
+}
+
+pub fn empty(title: &str, hint: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .child(div().text_lg().child(title.to_owned()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme::text_dim())
+                .child(hint.to_owned()),
+        )
+}
+
+/// Column width: fixed pixels, or flexible (shares the remaining space).
+#[derive(Clone, Copy)]
+pub enum W {
+    Fixed(f32),
+    Flex,
+}
+
+pub fn cell(w: W, child: impl IntoElement) -> Div {
+    let d = div().flex().items_center().pr_3();
+    match w {
+        W::Fixed(px_) => d.w(px(px_)).flex_none(),
+        W::Flex => d.flex_1().min_w_0().overflow_hidden(),
+    }
+    .child(child)
+}
+
+pub fn text_cell(w: W, text: impl Into<String>) -> Div {
+    cell(w, div().truncate().child(text.into()))
+}
+
+pub fn table_header(cols: &[(&str, W)]) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(32.))
+        .px_3()
+        .border_b_1()
+        .border_color(theme::border())
+        .text_xs()
+        .text_color(theme::text_faint())
+        .children(cols.iter().map(|(title, w)| cell(*w, title.to_uppercase())))
+}
+
+pub fn table_row() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(44.))
+        .px_3()
+        .text_sm()
+        .border_b_1()
+        .border_color(theme::border())
+}
+
+/// A scrollable table body. `id` must be unique per page.
+pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_h_0()
+        .rounded_lg()
+        .bg(theme::surface())
+        .border_1()
+        .border_color(theme::border())
+        .child(header)
+        .child(
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(rows),
+        )
+}

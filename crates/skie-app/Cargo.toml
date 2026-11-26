@@ -1,0 +1,15 @@
+[package]
+name = "skie-app"
+description = "Skie: a native Podman desktop app built with Rust and GPUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "skie"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+skie-podman.workspace = true

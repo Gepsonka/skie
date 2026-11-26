@@ -1,0 +1,151 @@
+//! A deliberately tiny blocking HTTP/1.1 client for the Podman unix socket.
+//!
+//! Every request sends `Connection: close`, so the response is simply everything up to EOF.
+//! That keeps framing trivial (no keep-alive state machine) and is plenty for the
+//! request/response style endpoints the UI uses. Streaming endpoints (logs, events, stats)
+//! will get their own incremental reader later.
+
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+    time::Duration,
+};
+
+use crate::error::{Error, Result};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+pub fn request(socket: &Path, method: &str, target: &str, body: Option<&[u8]>) -> Result<Response> {
+    let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
+        path: socket.to_path_buf(),
+        source,
+    })?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+
+    let mut head = format!(
+        "{method} {target} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\nAccept: application/json\r\nConnection: close\r\n"
+    );
+    match body {
+        Some(b) => head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            b.len()
+        )),
+        None if matches!(method, "POST" | "PUT") => head.push_str("Content-Length: 0\r\n\r\n"),
+        None => head.push_str("\r\n"),
+    }
+    stream.write_all(head.as_bytes())?;
+    if let Some(b) = body {
+        stream.write_all(b)?;
+    }
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    parse_response(&raw)
+}
+
+pub(crate) fn parse_response(raw: &[u8]) -> Result<Response> {
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut parsed = httparse::Response::new(&mut headers);
+    let head_len = match parsed
+        .parse(raw)
+        .map_err(|e| Error::Protocol(e.to_string()))?
+    {
+        httparse::Status::Complete(n) => n,
+        httparse::Status::Partial => {
+            return Err(Error::Protocol("response ended inside the headers".into()));
+        }
+    };
+    let status = parsed
+        .code
+        .ok_or_else(|| Error::Protocol("missing status code".into()))?;
+
+    let header = |name: &str| {
+        parsed
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .and_then(|h| std::str::from_utf8(h.value).ok())
+    };
+    let rest = &raw[head_len..];
+    let body = if header("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        decode_chunked(rest)?
+    } else if let Some(len) = header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        rest[..len.min(rest.len())].to_vec()
+    } else {
+        rest.to_vec()
+    };
+    Ok(Response { status, body })
+}
+
+pub(crate) fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let line_end =
+            find_crlf(data).ok_or_else(|| Error::Protocol("truncated chunk size line".into()))?;
+        let line = std::str::from_utf8(&data[..line_end])
+            .map_err(|_| Error::Protocol("non-utf8 chunk size".into()))?;
+        let size_str = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_str, 16)
+            .map_err(|_| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
+        data = &data[line_end + 2..];
+        if size == 0 {
+            return Ok(out);
+        }
+        if data.len() < size {
+            return Err(Error::Protocol("truncated chunk body".into()));
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size..];
+        data = data.strip_prefix(b"\r\n").unwrap_or(data);
+    }
+}
+
+fn find_crlf(data: &[u8]) -> Option<usize> {
+    data.windows(2).position(|w| w == b"\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_content_length_body() {
+        let raw =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello-extra";
+        let r = parse_response(raw).unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, b"hello");
+    }
+
+    #[test]
+    fn parses_chunked_body() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n";
+        let r = parse_response(raw).unwrap();
+        assert_eq!(r.body, b"hello world");
+    }
+
+    #[test]
+    fn reads_to_eof_without_framing_headers() {
+        let raw = b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n{\"message\":\"nope\"}";
+        let r = parse_response(raw).unwrap();
+        assert_eq!(r.status, 404);
+        assert_eq!(r.body, b"{\"message\":\"nope\"}");
+    }
+
+    #[test]
+    fn truncated_headers_are_an_error() {
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Le").is_err());
+    }
+}
