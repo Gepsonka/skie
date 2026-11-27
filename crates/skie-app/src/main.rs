@@ -8,6 +8,7 @@ mod forms;
 mod kube;
 mod lists;
 mod machines;
+mod logview;
 mod pages;
 mod palette;
 mod settings;

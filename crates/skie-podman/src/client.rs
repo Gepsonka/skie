@@ -190,7 +190,12 @@ impl Client {
         Ok(serde_json::from_slice(&resp.body)?)
     }
 
-    fn send(&self, method: &str, target: &str, body: Option<&[u8]>) -> Result<http::Response> {
+    pub(crate) fn send(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&[u8]>,
+    ) -> Result<http::Response> {
         self.send_with_timeout(method, target, body, http::DEFAULT_TIMEOUT)
     }
 
@@ -302,7 +307,7 @@ pub(crate) fn demux_logs(raw: &[u8]) -> String {
 }
 
 /// Podman error bodies look like `{"cause":"...","message":"...","response":404}`.
-fn api_message(body: &[u8]) -> String {
+pub(crate) fn api_message(body: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_owned))

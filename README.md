@@ -14,16 +14,17 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 
 ## Layout
 
-- `crates/skie-podman` – libpod REST client over the unix socket, models, `podman machine` helpers
+- `crates/skie-podman` – libpod REST client over the unix socket (incl. streaming/followed logs and hijacked exec connections), models, `podman machine` helpers
 - `crates/skie-extensions` – QuickJS extension host
 - `crates/skie-kube` – kubeconfig parsing, resource summaries, `kubectl` runner (list/apply)
+- `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
 - `crates/skie-release` – opt-in update check and local crash logs
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
 Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
 
 ## Extensions
 
