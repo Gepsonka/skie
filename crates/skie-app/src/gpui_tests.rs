@@ -588,6 +588,67 @@ async fn creating_a_network_posts_subnet_and_flags(cx: &mut TestAppContext) {
     );
 }
 
+const COMPOSE_CONTAINERS: &str = r#"[
+  {"Id":"aaaaaaaaaaaa0000","Names":["shop-web-1"],"Image":"nginx","State":"running",
+   "Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"web"}},
+  {"Id":"bbbbbbbbbbbb1111","Names":["shop-db-1"],"Image":"postgres","State":"exited",
+   "Labels":{"com.docker.compose.project":"shop","com.docker.compose.service":"db"}},
+  {"Id":"dddddddddddd3333","Names":["loner"],"Image":"alpine","State":"running"}
+]"#;
+
+#[gpui::test]
+async fn compose_page_groups_containers_by_project_label(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("GET", "/libpod/containers/json", 200, COMPOSE_CONTAINERS);
+    fake.route("POST", &format!("/libpod/containers/{WEB}/stop"), 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Compose));
+
+    // One project ("shop") with both labelled containers; the unlabelled one is not a project.
+    assert!(vcx.debug_bounds(leak("cp-stop-shop")).is_some());
+    assert!(vcx.debug_bounds(leak(format!("cp-row-{WEB}"))).is_some());
+    assert!(vcx.debug_bounds(leak(format!("cp-row-{DB}"))).is_some());
+    assert!(vcx.debug_bounds(leak("cp-row-dddddddddddd3333")).is_none());
+
+    click(&mut vcx, "cp-stop-shop");
+    wait_until(cx, "the running container to be stopped", |_| {
+        fake.saw(&format!("POST /libpod/containers/{WEB}/stop"))
+    });
+    assert!(
+        !fake.saw(&format!("POST /libpod/containers/{DB}/stop")),
+        "the already-stopped container is left alone"
+    );
+}
+
+#[gpui::test]
+async fn extensions_page_lists_an_extension_and_runs_its_command(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Extensions));
+
+    wait_until(cx, "the extension to load", |cx| {
+        cx.read_entity(&h.skie, |s, cx| {
+            s.extensions
+                .read(cx)
+                .list
+                .iter()
+                .any(|x| x.id == "skie.hello")
+        })
+    });
+    vcx.run_until_parked();
+
+    click(&mut vcx, "run-skie.hello-hello.say");
+    wait_until(cx, "the command's message", |cx| {
+        cx.read_entity(&h.skie, |s, cx| {
+            s.extensions
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.text.contains("Hello from the extension!"))
+        })
+    });
+}
+
 fn open_skie_offline(cx: &mut TestAppContext, fake: &FakePodman) -> (Harness, VisualTestContext) {
     crate::test_support::open_skie_with(cx, fake, false)
 }

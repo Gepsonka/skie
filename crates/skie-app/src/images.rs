@@ -591,10 +591,24 @@ impl Skie {
             });
             return;
         }
+        // Typed credentials win; otherwise use the ones saved for that registry on the
+        // Registries page (password from the system keychain), else the engine's `podman login`.
+        let credentials = if username.is_empty() {
+            skie_podman::registry::Credentials::system()
+                .auth_for_reference(&destination)
+                .ok()
+                .flatten()
+                .map(|a| Credentials {
+                    username: a.username,
+                    password: a.password,
+                })
+        } else {
+            Some(Credentials { username, password })
+        };
         let options = PushOptions {
             destination,
             skip_tls_verify: form.insecure,
-            credentials: (!username.is_empty()).then_some(Credentials { username, password }),
+            credentials,
         };
         let source = form.source.clone();
         let engine = self.engine.clone();
@@ -654,7 +668,7 @@ impl Skie {
                     .gap_4()
                     .child(div().flex_1().min_w_0().child(field(
                         "Username",
-                        "Empty: use the engine's `podman login`.",
+                        "Empty: use the credentials saved on the Registries page, else the engine's `podman login`.",
                         &form.username,
                     )))
                     .child(

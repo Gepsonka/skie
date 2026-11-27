@@ -219,7 +219,14 @@ fn isolate_environment() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let dir = std::env::temp_dir().join(format!("skie-gpui-tests-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("extensions")).unwrap();
+        let hello = dir.join("extensions").join("skie.hello");
+        std::fs::create_dir_all(&hello).unwrap();
+        // One real extension (the extension host's own test fixture) for the Extensions page tests.
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../skie-extensions/tests/fixtures/hello");
+        for file in ["package.json", "extension.js"] {
+            std::fs::copy(fixture.join(file), hello.join(file)).unwrap();
+        }
         // SAFETY: runs once before any test thread reads the environment through our code.
         unsafe {
             std::env::set_var("SKIE_EXTENSIONS_DIR", dir.join("extensions"));
@@ -259,6 +266,8 @@ pub fn wait_until(
         if done(cx) {
             return;
         }
+        // Virtual time: lets timer-driven tasks (polling loops, event drains) make progress.
+        cx.executor().advance_clock(Duration::from_millis(50));
         thread::sleep(Duration::from_millis(10));
     }
     panic!("timed out waiting for: {what}");

@@ -189,6 +189,10 @@ impl Skie {
             };
             div()
                 .id(eid(format!("cp-row-{}", c.id)))
+                .debug_selector({
+                    let id = c.id.clone();
+                    move || format!("cp-row-{id}")
+                })
                 .flex()
                 .items_center()
                 .h(px(34.))

@@ -30,7 +30,7 @@ Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|t
 ## Image workflows
 
 - **Pull** shows per-layer byte progress (streamed from the Docker-compatible `/images/create` endpoint, the one that reports sizes).
-- **Tag / Push** (Images → row action): add a name to an image, or push it to a registry with progress. Optional username/password are sent as `X-Registry-Auth` for that push only and never stored; leave them empty to use the engine's `podman login` credentials. "Skip TLS verification" is for plain-HTTP/self-signed registries such as a local `registry:2`.
+- **Tag / Push** (Images → row action): add a name to an image, or push it to a registry with progress. Optional username/password are sent as `X-Registry-Auth` for that push only and never stored; leave them empty to use the credentials saved on the Registries page (system keychain), else the engine's `podman login` credentials. "Skip TLS verification" is for plain-HTTP/self-signed registries such as a local `registry:2`.
 - **Build** (Images → Build image): choose a context folder (native picker or a typed path), optional Containerfile path, tags, build args, target stage, platform and `--no-cache`. The context is tarred to a temp file (honouring `.containerignore`/`.dockerignore`) and POSTed to `/libpod/build`; the log streams into the page.
 - **Run** form: ports, env, command, volumes (`/host/path:/ctr[:ro]` bind or `name:/ctr` named), network (default/host/none/any user network), restart policy, memory and CPU limits, remove-on-exit.
 
