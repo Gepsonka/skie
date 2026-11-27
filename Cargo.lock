@@ -5363,6 +5363,7 @@ dependencies = [
  "gpui-component-assets",
  "skie-extensions",
  "skie-podman",
+ "skie-release",
 ]
 
 [[package]]
@@ -5384,6 +5385,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "skie-release"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

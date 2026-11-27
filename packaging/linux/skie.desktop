@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Skie
+GenericName=Container Manager
+Comment=Native desktop app for managing Podman containers, images, pods and volumes
+Exec=skie
+Icon=skie
+Terminal=false
+Categories=Development;System;Utility;
+Keywords=podman;container;docker;pod;image;oci;
+StartupNotify=true
+StartupWMClass=skie

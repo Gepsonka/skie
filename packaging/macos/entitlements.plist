@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    Hardened-runtime entitlements for the notarized build. Skie is not sandboxed (it must reach
+    the podman machine socket under $TMPDIR and run `podman`), and it needs no JIT: GPUI
+    compiles Metal shaders through the system Metal framework and QuickJS is an interpreter.
+    Add entries here only when a notarized build demonstrably needs them.
+  -->
+</dict>
+</plist>

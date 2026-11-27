@@ -1,0 +1,102 @@
+# Packaging & release
+
+Everything here builds from a clean checkout and never needs credentials unless you ask it to
+sign. Outputs land in `dist/` (git-ignored). The version comes from `[workspace.package]` in the
+root `Cargo.toml`.
+
+| Platform | Artifact | Entry point |
+| --- | --- | --- |
+| macOS | `Skie.app`, `Skie-<v>-<arch>.dmg` | `macos/build-app.sh`, `macos/make-dmg.sh`, `macos/sign-notarize.sh` |
+| Linux | `.deb`, `.rpm` (nfpm), `.AppImage`, `.desktop` + AppStream metainfo | `linux/build-packages.sh`, `linux/build-appimage.sh` |
+| Windows | `.msi` (cargo-wix) | `windows/build-msi.ps1`, `crates/skie-app/wix/main.wxs` |
+
+`assets/gen_icon.py` renders the **placeholder** icon (stdlib only, slow at 1024px). `assets/skie-1024.png`,
+`assets/skie-512.png` and `assets/skie.ico` are its checked-in output; replace the artwork before a public release and keep
+the file names.
+
+## macOS
+
+```bash
+packaging/macos/build-app.sh                  # dist/Skie.app, native arm64 build
+ARCH=universal packaging/macos/build-app.sh   # arm64 + x86_64 via lipo (needs the x86_64 rust target)
+packaging/macos/sign-notarize.sh app          # sign (+ notarize if credentials are set)
+packaging/macos/make-dmg.sh                   # dist/Skie-<v>-<arch>.dmg
+packaging/macos/sign-notarize.sh dmg          # sign (+ notarize + staple) the disk image
+```
+
+With no environment variables set, `sign-notarize.sh` applies an **ad-hoc** signature so the bundle
+launches on the build machine, and skips notarization. A downloaded ad-hoc build will be blocked by
+Gatekeeper; only a Developer ID build that is notarized and stapled opens cleanly elsewhere.
+
+Environment variables (all optional):
+
+| Variable | Meaning |
+| --- | --- |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: Name (TEAMID)`. Unset/`-` = ad-hoc. |
+| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | CI: base64 `.p12` and its password. A temporary keychain is created and deleted again. |
+| `APPLE_API_KEY_PATH`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | Notarize with an App Store Connect API key (preferred). |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | Notarize with an Apple ID and app-specific password. |
+| `NOTARIZE=0` | Sign only. |
+| `ARCH`, `BUNDLE_ID`, `SKIP_BUILD`, `BUILD_NUMBER`, `DIST_DIR` | Build-script knobs; see the script headers. |
+
+Hardened-runtime entitlements live in `macos/entitlements.plist` (currently empty: Skie needs no
+JIT, sandbox exceptions or library-validation opt-outs).
+
+## Linux
+
+```bash
+packaging/linux/build-packages.sh    # needs nfpm; builds dist/*.deb and dist/*.rpm
+packaging/linux/build-appimage.sh    # needs appimagetool; builds dist/Skie-<v>-<arch>.AppImage
+```
+
+`linux/nfpm.yaml` declares the runtime libraries GPUI loads (Vulkan loader, xkbcommon, Wayland,
+fontconfig) and recommends `podman`. The AppImage bundles only the binary; graphics libraries come
+from the host on purpose. Install the `.desktop` file and icon from `linux/` and `assets/` if you
+package for a distro yourself.
+
+## Windows
+
+```powershell
+cargo install cargo-wix --locked
+.\packaging\windows\build-msi.ps1
+```
+
+The WiX source is at `crates/skie-app/wix/main.wxs` (cargo-wix's expected location). It has never
+been run on Windows: `skie-podman` needs a named-pipe transport first (see PLAN.md), so the release
+workflow's Windows job is off until the repository variable `SKIE_BUILD_WINDOWS` is `true`.
+
+## GitHub Actions
+
+- `.github/workflows/ci.yml`: rustfmt, clippy (`-D warnings`) and tests on macOS + Linux for every
+  push to `main` and every pull request.
+- `.github/workflows/release.yml`: on a `v*` tag, builds the universal macOS DMG, Linux
+  `.deb`/`.rpm`/AppImage (x86_64 and aarch64), then creates a GitHub release with the artifacts and
+  `SHA256SUMS.txt`. Run it by hand (workflow_dispatch) for a dry run that creates no release.
+
+Repository secrets used by the macOS job (all optional; map 1:1 to the variables above):
+`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY_P8`
+(contents of the `.p8`), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_ID`, `APPLE_TEAM_ID`,
+`APPLE_APP_PASSWORD`. Windows signing (once enabled): `WINDOWS_CERTIFICATE_PFX_BASE64`,
+`WINDOWS_CERTIFICATE_PASSWORD`.
+
+The Linux and Windows pipelines, and the universal macOS build, have not been exercised on real
+runners from this repository yet; treat the first tagged dry run as the test.
+
+## Updates and crash logs (opt-in)
+
+`crates/skie-release` provides both, gated by `~/.skie/privacy.json` (everything off by default;
+`SKIE_CHECK_UPDATES=1` / `SKIE_CRASH_REPORTS=1` override for testing):
+
+```json
+{ "check_updates": false, "crash_reports": false }
+```
+
+- **Update check** (`check_updates`): one `GET https://api.github.com/repos/<repo>/releases/latest`
+  at startup (via `curl`; no TLS stack linked). If a newer non-draft, non-prerelease tag exists, a
+  toast shows the version and release URL. Nothing is downloaded or installed. The repository
+  defaults to `skie-app/skie`; override with `SKIE_UPDATE_REPO=owner/name`. Update that default once
+  the real repository exists.
+- **Crash logs**: panics are *always* written to `~/.skie/crashes/panic-<time>-<pid>.log` (version,
+  OS/arch, thread, location, message, backtrace; the newest 20 are kept) and still print to stderr.
+  Nothing is uploaded. `crash_reports` is reserved for a future uploader and currently has no
+  effect on network behaviour.

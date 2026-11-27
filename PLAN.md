@@ -83,9 +83,12 @@ the `/libpod/events` stream.
 
 ### M3 — Polish & distribution
 - [ ] Light + dark themes, keyboard shortcuts, command palette (extension commands included)
-- [ ] Accessibility pass, scalable text
-- [ ] App bundle + code signing + notarization (macOS), `.deb`/`.rpm`/AppImage (Linux), MSI (Windows)
-- [ ] Auto-update, crash reporting (opt-in)
+- [x] Scalable text (cmd/ctrl `=`/`-`/`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus, contrast, screen reader are still open)
+- [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization (verified locally, ad-hoc signed); Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI config (cargo-wix, untested). See [packaging/README.md](packaging/README.md)
+- [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)
+- [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
+- [ ] Real icon artwork, real signing identity/secrets, first tagged dry run of the release workflow
+- [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)
 
 ## Platform notes
 
@@ -95,7 +98,32 @@ the `/libpod/events` stream.
 - **Linux:** GPUI uses Vulkan (blade) + Wayland/X11. Podman socket is `$XDG_RUNTIME_DIR/podman/podman.sock`
   (enable with `systemctl --user enable --now podman.socket`).
 - **Windows:** GPUI/Direct3D works; Podman uses named pipes, so `skie-podman` needs a named-pipe transport
-  behind the same `Client` API (not started).
+  behind the same `Client` API (not started). Design note below.
+
+### Design note: Windows named-pipe transport (not implemented)
+
+`skie-podman` today hard-wires `std::os::unix::net::UnixStream` (`http.rs`) and a `PathBuf` socket in
+`Client`, so the crate does not even compile on Windows. Plan:
+
+1. Replace `socket: PathBuf` with `enum Endpoint { Unix(PathBuf), Pipe(String) }`; `Client::new`
+   keeps accepting a path, `Endpoint::Pipe` is `cfg(windows)`-only. `http::request` takes an
+   `Endpoint` and gets a `connect(&Endpoint) -> Result<impl Read + Write>` seam; everything above
+   it (HTTP framing, streaming bodies, JSON models) is unchanged.
+2. Connecting: a named pipe opened with `OpenOptions::new().read(true).write(true).open(r"\\.\pipe\podman-machine-default")`
+   is a plain duplex byte stream, so no extra crates are needed for request/response. Retry on
+   `ERROR_PIPE_BUSY` (231) with a short `WaitNamedPipe`/sleep loop.
+3. Timeouts and cancellation: `File` handles have no read timeout, so reads run on a helper thread
+   with a channel timeout (or switch to overlapped I/O via the `windows-sys` crate if that proves
+   too coarse). Streaming endpoints (logs follow, events) need a way to close the handle from
+   another thread to unblock the reader (`CancelIoEx`).
+4. Discovery: `podman machine inspect` reports `ConnectionInfo.PodmanPipe.Path` (usually
+   `\\.\pipe\podman-machine-default`); `machine_socket` should prefer it on Windows. There is no
+   native engine on Windows, so `socket_candidates` returns only machine pipes.
+5. Tests: the fake-server tests use unix sockets; add a `cfg(windows)` twin using
+   `windows-sys` `CreateNamedPipeW`, or abstract the fake behind the same `Endpoint`.
+6. Then enable the `windows` job in `.github/workflows/release.yml` (repository variable
+   `SKIE_BUILD_WINDOWS=true`), run the MSI build, and add Windows to CI. Also audit `HOME`,
+   `$TMPDIR` and path assumptions (`~/.skie` already falls back to `USERPROFILE`).
 
 ## Risks / open questions
 

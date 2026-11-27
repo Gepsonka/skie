@@ -1,0 +1,49 @@
+# nfpm config for the .deb and .rpm packages (https://nfpm.goreleaser.com).
+#
+#   packaging/linux/build-packages.sh        # builds the release binary, then runs nfpm
+#
+# Requires VERSION (set by build-packages.sh from Cargo.toml) and ARCH (amd64|arm64) in the
+# environment. The binary is expected at target/release/skie.
+name: skie
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: devel
+priority: optional
+maintainer: Skie contributors <skie@users.noreply.github.com>
+description: |
+  Native desktop app for managing Podman.
+  Containers, images, pods, volumes, networks and machines in a fast GPU-rendered UI.
+homepage: https://github.com/skie-app/skie
+license: Apache-2.0
+
+contents:
+  - src: target/release/skie
+    dst: /usr/bin/skie
+    file_info:
+      mode: 0755
+  - src: packaging/linux/skie.desktop
+    dst: /usr/share/applications/skie.desktop
+  - src: packaging/linux/io.github.skie.Skie.metainfo.xml
+    dst: /usr/share/metainfo/io.github.skie.Skie.metainfo.xml
+  - src: packaging/assets/skie-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/skie.png
+
+# GPUI renders through Vulkan and talks to Wayland/X11; runtime libraries are loaded dynamically.
+overrides:
+  deb:
+    depends:
+      - libvulkan1
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libfontconfig1
+    recommends:
+      - podman
+  rpm:
+    depends:
+      - vulkan-loader
+      - libxkbcommon-x11
+      - libwayland-client
+      - fontconfig
+    recommends:
+      - podman
