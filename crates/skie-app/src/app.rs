@@ -11,7 +11,10 @@ use skie_podman::RunSpec;
 use crate::{
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms, theme,
+    forms,
+    sort::ListState,
+    tasks::TaskRecord,
+    theme,
     ui::{self, Kind, eid},
 };
 
@@ -24,11 +27,12 @@ pub enum Page {
     Volumes,
     Networks,
     Machines,
+    Tasks,
     Extensions,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Dashboard,
         Page::Containers,
         Page::Images,
@@ -36,6 +40,7 @@ impl Page {
         Page::Volumes,
         Page::Networks,
         Page::Machines,
+        Page::Tasks,
         Page::Extensions,
     ];
 
@@ -48,6 +53,7 @@ impl Page {
             Page::Volumes => "Volumes",
             Page::Networks => "Networks",
             Page::Machines => "Podman Machines",
+            Page::Tasks => "Tasks",
             Page::Extensions => "Extensions",
         }
     }
@@ -92,6 +98,8 @@ pub struct Skie {
     pub pull: Entity<InputState>,
     pub detail: Detail,
     pub run: Option<RunForm>,
+    /// Sort order and row selection of the list pages.
+    pub lists: ListState,
     _subs: Vec<Subscription>,
 }
 
@@ -144,6 +152,7 @@ impl Skie {
                 task: None,
             },
             run: None,
+            lists: ListState::default(),
             _subs: subs,
         };
         this.dev_open(window, cx);
@@ -206,6 +215,7 @@ impl Skie {
         self.detail.logs = None;
         self.detail.inspect = None;
         self.run = None;
+        self.lists.clear_selections();
         if let Route::Run(image) = &route {
             self.run = Some(RunForm {
                 image: cx.new(|cx| {
@@ -302,7 +312,10 @@ impl Skie {
         }
         self.pull.update(cx, |s, cx| s.set_value("", window, cx));
         self.engine.update(cx, |e, cx| {
-            e.run_op("pull", cx, move |c| c.pull_image(&reference));
+            let title = format!("Pull image {reference}");
+            e.run_task(title, vec!["pull".into()], cx, move |c| {
+                c.pull_image(&reference)
+            });
         });
     }
 
@@ -326,7 +339,10 @@ impl Skie {
         match spec {
             Ok(spec) => {
                 self.engine.update(cx, |e, cx| {
-                    e.run_op("run", cx, move |c| c.run_container(&spec, true).map(|_| ()));
+                    let title = format!("Run container from {}", spec.image);
+                    e.run_task(title, vec!["run".into()], cx, move |c| {
+                        c.run_container(&spec, true).map(|_| ())
+                    });
                 });
                 self.go(Route::Page(Page::Containers), window, cx);
             }
@@ -357,6 +373,7 @@ impl Skie {
                 Page::Volumes => Some(snap.volumes.len()),
                 Page::Networks => Some(snap.networks.len()),
                 Page::Extensions => Some(ext.list.len()),
+                Page::Tasks => Some(engine.tasks.running()).filter(|n| *n > 0),
                 _ => None,
             }
         };
@@ -364,7 +381,7 @@ impl Skie {
 
         let items = Page::ALL.into_iter().map(|p| {
             let active = active_page == p;
-            let show_count = p == Page::Extensions || engine.is_running();
+            let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
             div()
                 .id(eid(format!("nav-{}", p.label())))
                 .flex()
@@ -397,6 +414,7 @@ impl Skie {
         });
 
         let (dot, status) = connection_status(engine);
+        let running_tasks = engine.tasks.running();
         div()
             .flex()
             .flex_col()
@@ -444,6 +462,12 @@ impl Skie {
                             .text_color(theme::text_dim())
                             .child(t.clone())
                     }))
+                    .children((running_tasks > 0).then(|| {
+                        div().text_xs().text_color(theme::amber()).child(format!(
+                            "{running_tasks} task{} running…",
+                            if running_tasks == 1 { "" } else { "s" }
+                        ))
+                    }))
                     .child(ui::badge(status, dot))
                     .children(engine.podman_version.clone().map(|v| {
                         div()
@@ -477,6 +501,27 @@ impl Skie {
                         this.engine.update(cx, |e, cx| e.dismiss_error(cx));
                     },
                 )),
+            )
+        });
+        let failed: Vec<TaskRecord> = self
+            .engine
+            .read(cx)
+            .tasks
+            .undismissed_failures()
+            .cloned()
+            .collect();
+        let task_errors = failed.into_iter().map(|t| {
+            let msg = match &t.state {
+                crate::tasks::TaskState::Failed(m) => m.clone(),
+                _ => String::new(),
+            };
+            let id = t.id;
+            toast(theme::red(), format!("{} failed: {msg}", t.title)).child(
+                ui::button(format!("dismiss-task-{id}"), "Dismiss", Kind::Subtle, false).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.engine.update(cx, |e, cx| e.dismiss_task(id, cx));
+                    }),
+                ),
             )
         });
         let notices = self
@@ -515,12 +560,16 @@ impl Skie {
             .flex_col()
             .gap_2()
             .children(engine_err)
+            .children(task_errors)
             .children(notices)
     }
 }
 
 fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
     match &engine.connection {
+        Connection::Running if engine.events_live => {
+            (theme::green(), "Podman running · live".into())
+        }
         Connection::Running => (theme::green(), "Podman running".into()),
         Connection::Connecting => (theme::amber(), "Connecting…".into()),
         Connection::NoPodman => (theme::red(), "Podman not installed".into()),
@@ -532,6 +581,7 @@ fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
 
 impl Render for Skie {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prune_selection(cx);
         let engine = self.engine.read(cx);
         let content = match self.route.clone() {
             Route::Page(Page::Dashboard) => self.dashboard(engine, cx),
@@ -541,6 +591,7 @@ impl Render for Skie {
             Route::Page(Page::Volumes) => self.volumes(engine, cx),
             Route::Page(Page::Networks) => self.networks(engine, cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
+            Route::Page(Page::Tasks) => self.tasks_page(cx),
             Route::Page(Page::Extensions) => self.extensions_page(cx),
             Route::Container(id) => self.container_detail(&id, engine, cx),
             Route::Run(_) => self.run_form(cx),

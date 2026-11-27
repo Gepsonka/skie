@@ -5,18 +5,30 @@
 
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
+use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Task};
 use skie_podman::{
     Client,
+    events::{self, Update},
     machine::{self, Machine},
     models::{Container, Image, Info, Network, Pod, Volume},
 };
 
+use crate::tasks::TaskLog;
+
+/// How often to poll while the event stream is down (or the engine is not connected yet).
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// While `/libpod/events` is live, polling is only a safety net for anything events miss.
+const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// A burst of events (a container start emits several) triggers one refresh.
+const EVENT_DEBOUNCE: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Connection {
@@ -53,36 +65,133 @@ pub struct Engine {
     pub podman_version: Option<String>,
     /// Keys (e.g. `container:<id>`) of operations currently in flight.
     pub busy: HashSet<String>,
+    /// Long-running operations, shown on the Tasks page.
+    pub tasks: TaskLog,
+    /// Errors that are not tied to a task (form validation, no connection).
     pub last_error: Option<String>,
+    /// True while the `/libpod/events` stream is connected.
+    pub events_live: bool,
     client: Option<Client>,
-    /// The current connection, shared with the extension host thread.
+    /// The current connection, shared with the extension host and event threads.
     shared_client: Arc<Mutex<Option<Client>>>,
     refreshing: bool,
+    /// An event or action arrived while a refresh was in flight: refresh again when it ends.
+    stale: bool,
+    refresh_scheduled: bool,
+    stop_events: Arc<AtomicBool>,
     _poll: Task<()>,
+    _events: Task<()>,
 }
 
 impl Engine {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
-                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                let Ok(live) = this.update(cx, |this, cx| {
+                    this.refresh(cx);
+                    this.events_live
+                }) else {
                     break;
-                }
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                };
+                let wait = if live {
+                    FALLBACK_POLL_INTERVAL
+                } else {
+                    POLL_INTERVAL
+                };
+                cx.background_executor().timer(wait).await;
             }
         });
+
+        // The event stream blocks, so it lives on its own thread and reports through a channel.
+        let shared_client: Arc<Mutex<Option<Client>>> = Arc::default();
+        let stop_events = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = mpsc::unbounded::<Update>();
+        {
+            let (shared, stop) = (shared_client.clone(), stop_events.clone());
+            let spawned = std::thread::Builder::new()
+                .name("skie-events".into())
+                .spawn(move || {
+                    events::watch(
+                        || shared.lock().ok().and_then(|c| c.clone()),
+                        &stop,
+                        |update| {
+                            if tx.unbounded_send(update).is_err() {
+                                stop.store(true, Ordering::Relaxed);
+                            }
+                        },
+                    )
+                });
+            if let Err(e) = spawned {
+                eprintln!("skie: could not start the event thread: {e}; falling back to polling");
+            }
+        }
+        let events = cx.spawn(async move |this, cx| {
+            while let Some(update) = rx.next().await {
+                if this
+                    .update(cx, |this, cx| this.on_stream_update(update, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
         Self {
             connection: Connection::Connecting,
             snapshot: Snapshot::default(),
             machines: Vec::new(),
             podman_version: None,
             busy: HashSet::new(),
+            tasks: TaskLog::default(),
             last_error: None,
+            events_live: false,
             client: None,
-            shared_client: Arc::default(),
+            shared_client,
             refreshing: false,
+            stale: false,
+            refresh_scheduled: false,
+            stop_events,
             _poll: poll,
+            _events: events,
         }
+    }
+
+    fn on_stream_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Connected => {
+                self.events_live = true;
+                // Whatever happened while the stream was down is missed: resync from scratch.
+                self.refresh(cx);
+            }
+            Update::Event(ev) => {
+                if ev.affects_lists() {
+                    self.schedule_refresh(cx);
+                }
+            }
+            Update::Disconnected(_) => {
+                self.events_live = false;
+                // Probably the VM went away: find out now instead of at the next poll tick.
+                self.refresh(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Debounced refresh: collapses an event burst into a single snapshot fetch.
+    fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refresh_scheduled {
+            return;
+        }
+        self.refresh_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EVENT_DEBOUNCE).await;
+            this.update(cx, |this, cx| {
+                this.refresh_scheduled = false;
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn client(&self) -> Option<Client> {
@@ -110,9 +219,11 @@ impl Engine {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.refreshing {
+            self.stale = true;
             return;
         }
         self.refreshing = true;
+        self.stale = false;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -122,6 +233,9 @@ impl Engine {
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.apply(result);
+                if std::mem::take(&mut this.stale) {
+                    this.refresh(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -149,21 +263,38 @@ impl Engine {
     }
 
     /// Runs a blocking engine operation on a background thread, then refreshes.
+    /// The operation is recorded as a task, titled from its busy key. Prefer `run_task` with a
+    /// readable title; this stays for callers that only have a key.
+    #[allow(dead_code)]
     pub fn run_op(
         &mut self,
         key: impl Into<String>,
         cx: &mut Context<Self>,
         op: impl FnOnce(Client) -> skie_podman::Result<()> + Send + 'static,
     ) {
+        let key = key.into();
+        self.run_task(key.replace(':', " "), vec![key], cx, op);
+    }
+
+    /// Runs `op` as a tracked task. `keys` mark the objects it touches as busy (so their buttons
+    /// disable) until it finishes; the task is listed on the Tasks page and a failure toasts.
+    pub fn run_task<E: ToString + Send + 'static>(
+        &mut self,
+        title: impl Into<String>,
+        keys: Vec<String>,
+        cx: &mut Context<Self>,
+        op: impl FnOnce(Client) -> Result<(), E> + Send + 'static,
+    ) {
         let Some(client) = self.client.clone() else {
             self.last_error = Some("Podman is not connected".into());
             cx.notify();
             return;
         };
-        let key = key.into();
-        if !self.busy.insert(key.clone()) {
+        if keys.iter().any(|k| self.busy.contains(k)) {
             return;
         }
+        self.busy.extend(keys.iter().cloned());
+        let id = self.tasks.start(title);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -171,16 +302,26 @@ impl Engine {
                 .spawn(async move { op(client) })
                 .await;
             this.update(cx, |this, cx| {
-                this.busy.remove(&key);
-                if let Err(e) = result {
-                    this.last_error = Some(e.to_string());
+                for k in &keys {
+                    this.busy.remove(k);
                 }
+                this.tasks.finish(id, result.map_err(|e| e.to_string()));
                 this.refresh(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    pub fn dismiss_task(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.tasks.dismiss(id);
+        cx.notify();
+    }
+
+    pub fn clear_finished_tasks(&mut self, cx: &mut Context<Self>) {
+        self.tasks.clear_finished();
+        cx.notify();
     }
 
     pub fn set_machine_running(&mut self, name: String, start: bool, cx: &mut Context<Self>) {
@@ -191,6 +332,10 @@ impl Engine {
         if start {
             self.connection = Connection::MachineStarting(name.clone());
         }
+        let id = self.tasks.start(format!(
+            "{} machine {name}",
+            if start { "Start" } else { "Stop" }
+        ));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -205,9 +350,7 @@ impl Engine {
                 .await;
             this.update(cx, |this, cx| {
                 this.busy.remove(&key);
-                if let Err(e) = result {
-                    this.last_error = Some(e.to_string());
-                }
+                this.tasks.finish(id, result.map_err(|e| e.to_string()));
                 this.client = None;
                 this.refresh(cx);
                 cx.notify();
@@ -215,6 +358,12 @@ impl Engine {
             .ok();
         })
         .detach();
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop_events.store(true, Ordering::Relaxed);
     }
 }
 

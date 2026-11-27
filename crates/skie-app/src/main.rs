@@ -3,7 +3,11 @@ mod engine;
 mod extensions;
 mod fmt;
 mod forms;
+mod lists;
 mod pages;
+mod sort;
+mod task_ui;
+mod tasks;
 mod theme;
 mod ui;
 

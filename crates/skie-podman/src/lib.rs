@@ -2,6 +2,7 @@
 
 mod client;
 mod error;
+pub mod events;
 mod http;
 pub mod machine;
 pub mod models;
