@@ -14,7 +14,7 @@ use std::{
 
 use crate::error::{Error, Result};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
@@ -22,13 +22,19 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
-pub fn request(socket: &Path, method: &str, target: &str, body: Option<&[u8]>) -> Result<Response> {
+pub fn request(
+    socket: &Path,
+    method: &str,
+    target: &str,
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Response> {
     let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
     })?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
 
     let mut head = format!(
         "{method} {target} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\nAccept: application/json\r\nConnection: close\r\n"

@@ -1,14 +1,20 @@
-//! One function per sidebar page. Each reads the cached engine state and returns an element tree.
+//! One method per page, all on `Skie`. Each reads cached engine state and returns an element tree.
 
-use gpui::{App, ClickEvent, Context, Div, FontWeight, Window, div, prelude::*};
+use gpui::{App, ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui_component::{
+    Icon, IconName,
+    input::{Input, InputState},
+};
+use skie_extensions::ExtState;
 use skie_podman::{Client, models::ContainerState};
 
 use crate::{
-    app::Skie,
+    app::{DetailTab, Page, Route, Skie},
     engine::{Connection, Engine},
     fmt, theme,
     ui::{
-        Kind, W, badge, button, card, cell, empty, page, table, table_header, table_row, text_cell,
+        Kind, W, badge, button, card, cell, code_block, eid, empty, kv, page, table, table_header,
+        table_row, text_cell,
     },
 };
 
@@ -24,171 +30,199 @@ fn run(
     })
 }
 
-/// Shown on every page while the engine isn't connected.
-fn offline(engine: &Engine, cx: &Context<Skie>) -> Div {
-    match &engine.connection {
-        Connection::NoPodman => empty(
-            "Podman is not installed",
-            "Install Podman from https://podman.io, then reopen Skie.",
-        ),
-        Connection::MachineStopped(name) => {
-            let name = name.clone();
-            let busy = engine.is_busy(&format!("machine:{name}"));
-            empty(
-                &format!("Podman machine “{name}” is stopped"),
-                "Start the virtual machine to manage containers.",
-            )
-            .child(
-                div().mt_3().child(
-                    button(
-                        "start-machine-offline",
-                        "Start machine",
-                        Kind::Primary,
-                        busy,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let name = name.clone();
-                        this.engine
-                            .update(cx, |e, cx| e.set_machine_running(name, true, cx));
-                    })),
-                ),
-            )
-        }
-        Connection::MachineStarting(name) => {
-            empty(&format!("Starting “{name}”…"), "This can take a minute.")
-        }
-        Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg),
-        Connection::Connecting | Connection::Running => empty("Connecting to Podman…", ""),
+fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
+    match state {
+        ContainerState::Running => (theme::green(), "Running"),
+        ContainerState::Paused => (theme::amber(), "Paused"),
+        ContainerState::Created => (theme::amber(), "Created"),
+        ContainerState::Exited => (theme::gray(), "Exited"),
+        ContainerState::Other => (theme::gray(), "Unknown"),
     }
 }
 
-fn gated(
-    engine: &Engine,
-    cx: &Context<Skie>,
-    title: &str,
-    subtitle: impl FnOnce() -> String,
-    body: impl FnOnce() -> Div,
-) -> Div {
-    if engine.is_running() {
-        page(title, Some(subtitle()), div(), body())
-    } else {
-        page(title, None, div(), offline(engine, cx))
-    }
+fn matches_filter(query: &str, fields: &[&str]) -> bool {
+    query.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(query))
 }
 
-pub fn dashboard(engine: &Engine, cx: &Context<Skie>) -> Div {
-    if !engine.is_running() {
-        return page("Dashboard", None, div(), offline(engine, cx));
+impl Skie {
+    fn query(&self, cx: &Context<Self>) -> String {
+        self.filter.read(cx).value().trim().to_lowercase()
     }
-    let s = &engine.snapshot;
-    let running = s.containers.iter().filter(|c| c.is_running()).count();
-    let tile = |label: &str, value: String, hint: String| {
-        card()
-            .flex_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::text_dim())
-                    .child(label.to_uppercase()),
-            )
-            .child(
-                div()
-                    .text_3xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(value),
-            )
-            .child(div().text_xs().text_color(theme::text_faint()).child(hint))
-    };
-    let host = &s.info.host;
-    let kv = |k: &str, v: String| {
-        div()
-            .flex()
-            .justify_between()
-            .child(div().text_color(theme::text_dim()).child(k.to_owned()))
-            .child(div().child(v))
-    };
 
-    page(
-        "Dashboard",
-        Some(format!("Podman {}", s.info.version.version)),
-        div(),
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(tile(
-                        "Containers",
-                        s.containers.len().to_string(),
-                        format!("{running} running"),
-                    ))
-                    .child(tile(
-                        "Images",
-                        s.images.len().to_string(),
-                        fmt::bytes(s.images.iter().map(|i| i.size.max(0) as u64).sum()),
-                    ))
-                    .child(tile("Pods", s.pods.len().to_string(), String::new()))
-                    .child(tile("Volumes", s.volumes.len().to_string(), String::new()))
-                    .child(tile(
-                        "Networks",
-                        s.networks.len().to_string(),
-                        String::new(),
-                    )),
-            )
-            .child(
-                card()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Engine"))
-                    .child(kv("Host", host.hostname.clone()))
-                    .child(kv("System", format!("{} / {}", host.os, host.arch)))
-                    .child(kv("Kernel", host.kernel.clone()))
-                    .child(kv("CPUs", host.cpus.to_string()))
-                    .child(kv("Memory", fmt::bytes(host.mem_total)))
-                    .child(kv("API version", s.info.version.api_version.clone())),
+    fn search_box(&self) -> Div {
+        div().w(px(260.)).child(
+            Input::new(&self.filter)
+                .prefix(Icon::new(IconName::Search))
+                .cleanable(true),
+        )
+    }
+
+    /// Shown on every page while the engine isn't connected.
+    fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        match &engine.connection {
+            Connection::NoPodman => empty(
+                "Podman is not installed",
+                "Install Podman from https://podman.io, then reopen Skie.",
             ),
-    )
-}
+            Connection::MachineStopped(name) => {
+                let name = name.clone();
+                let busy = engine.is_busy(&format!("machine:{name}"));
+                empty(
+                    &format!("Podman machine “{name}” is stopped"),
+                    "Start the virtual machine to manage containers.",
+                )
+                .child(
+                    div().mt_3().child(
+                        button(
+                            "start-machine-offline",
+                            "Start machine",
+                            Kind::Primary,
+                            busy,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                let name = name.clone();
+                                this.engine
+                                    .update(cx, |e, cx| e.set_machine_running(name, true, cx));
+                            },
+                        )),
+                    ),
+                )
+            }
+            Connection::MachineStarting(name) => {
+                empty(&format!("Starting “{name}”…"), "This can take a minute.")
+            }
+            Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg),
+            Connection::Connecting | Connection::Running => empty("Connecting to Podman…", ""),
+        }
+    }
 
-pub fn containers(engine: &Engine, cx: &Context<Skie>) -> Div {
-    let s = &engine.snapshot;
-    gated(
-        engine,
-        cx,
-        "Containers",
-        || {
+    fn gated(
+        &self,
+        engine: &Engine,
+        cx: &Context<Self>,
+        title: &str,
+        subtitle: String,
+        actions: Div,
+        body: impl FnOnce() -> Div,
+    ) -> Div {
+        if engine.is_running() {
+            page(title, Some(subtitle), actions, body())
+        } else {
+            page(title, None, div(), self.offline(engine, cx))
+        }
+    }
+
+    pub fn dashboard(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        if !engine.is_running() {
+            return page("Dashboard", None, div(), self.offline(engine, cx));
+        }
+        let s = &engine.snapshot;
+        let running = s.containers.iter().filter(|c| c.is_running()).count();
+        let tile = |label: &str, value: String, hint: String| {
+            card()
+                .flex_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_dim())
+                        .child(label.to_uppercase()),
+                )
+                .child(
+                    div()
+                        .text_3xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(value),
+                )
+                .child(div().text_xs().text_color(theme::text_faint()).child(hint))
+        };
+        let host = &s.info.host;
+        let row = |k: &str, v: String| {
+            div()
+                .flex()
+                .justify_between()
+                .child(div().text_color(theme::text_dim()).child(k.to_owned()))
+                .child(div().child(v))
+        };
+        page(
+            "Dashboard",
+            Some(format!("Podman {}", s.info.version.version)),
+            div(),
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .gap_4()
+                        .child(tile(
+                            "Containers",
+                            s.containers.len().to_string(),
+                            format!("{running} running"),
+                        ))
+                        .child(tile(
+                            "Images",
+                            s.images.len().to_string(),
+                            fmt::bytes(s.images.iter().map(|i| i.size.max(0) as u64).sum()),
+                        ))
+                        .child(tile("Pods", s.pods.len().to_string(), String::new()))
+                        .child(tile("Volumes", s.volumes.len().to_string(), String::new()))
+                        .child(tile(
+                            "Networks",
+                            s.networks.len().to_string(),
+                            String::new(),
+                        )),
+                )
+                .child(
+                    card()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Engine"))
+                        .child(row("Host", host.hostname.clone()))
+                        .child(row("System", format!("{} / {}", host.os, host.arch)))
+                        .child(row("Kernel", host.kernel.clone()))
+                        .child(row("CPUs", host.cpus.to_string()))
+                        .child(row("Memory", fmt::bytes(host.mem_total)))
+                        .child(row("API version", s.info.version.api_version.clone())),
+                ),
+        )
+    }
+
+    pub fn containers(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        let s = &engine.snapshot;
+        let q = self.query(cx);
+        self.gated(
+            engine,
+            cx,
+            "Containers",
             format!(
                 "{} total, {} running",
                 s.containers.len(),
                 s.containers.iter().filter(|c| c.is_running()).count()
-            )
-        },
-        || {
-            if s.containers.is_empty() {
-                return empty("No containers", "Run an image to see it here.");
-            }
-            let cols = [
-                ("State", W::Fixed(110.)),
-                ("Name", W::Flex),
-                ("Image", W::Flex),
-                ("Ports", W::Fixed(150.)),
-                ("Created", W::Fixed(90.)),
-                ("", W::Fixed(220.)),
-            ];
-            let rows =
-                s.containers
+            ),
+            self.search_box(),
+            || {
+                if s.containers.is_empty() {
+                    return empty(
+                        "No containers",
+                        "Run an image from the Images page to see it here.",
+                    );
+                }
+                let cols = [
+                    ("State", W::Fixed(110.)),
+                    ("Name", W::Flex),
+                    ("Image", W::Flex),
+                    ("Ports", W::Fixed(150.)),
+                    ("Created", W::Fixed(90.)),
+                    ("", W::Fixed(220.)),
+                ];
+                let rows = s
+                    .containers
                     .iter()
+                    .filter(|c| matches_filter(&q, &[c.name(), &c.image, c.short_id()]))
                     .map(|c| {
                         let key = format!("container:{}", c.id);
                         let busy = engine.is_busy(&key);
-                        let (color, label) = match c.container_state() {
-                            ContainerState::Running => (theme::green(), "Running"),
-                            ContainerState::Paused => (theme::amber(), "Paused"),
-                            ContainerState::Created => (theme::amber(), "Created"),
-                            ContainerState::Exited => (theme::gray(), "Exited"),
-                            ContainerState::Other => (theme::gray(), "Unknown"),
-                        };
+                        let (color, label) = container_badge(c.container_state());
                         let ports = c
                             .ports
                             .iter()
@@ -217,15 +251,28 @@ pub fn containers(engine: &Engine, cx: &Context<Skie>) -> Div {
                                 run(cx, key.clone(), move |cl| cl.remove_container(&id, true)),
                             )
                         };
+                        let open_id = c.id.clone();
                         table_row()
                             .child(cell(cols[0].1, badge(label, color)))
                             .child(cell(
                                 cols[1].1,
                                 div()
+                                    .id(eid(format!("open-{}", c.id)))
                                     .flex()
                                     .flex_col()
                                     .overflow_hidden()
-                                    .child(div().truncate().child(c.name().to_owned()))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.go(Route::Container(open_id.clone()), window, cx);
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(theme::accent_hover())
+                                            .child(c.name().to_owned()),
+                                    )
                                     .child(
                                         div()
                                             .truncate()
@@ -251,316 +298,761 @@ pub fn containers(engine: &Engine, cx: &Context<Skie>) -> Div {
                             ))
                     })
                     .collect();
-            table("containers-table", table_header(&cols), rows)
-        },
-    )
-}
+                table("containers-table", table_header(&cols), rows)
+            },
+        )
+    }
 
-pub fn images(engine: &Engine, cx: &Context<Skie>) -> Div {
-    let s = &engine.snapshot;
-    gated(
-        engine,
-        cx,
-        "Images",
-        || format!("{} images", s.images.len()),
-        || {
-            if s.images.is_empty() {
-                return empty("No images", "Pull an image to get started.");
-            }
-            let cols = [
-                ("Repository", W::Flex),
-                ("Tag", W::Fixed(140.)),
-                ("Image ID", W::Fixed(130.)),
-                ("Size", W::Fixed(100.)),
-                ("Created", W::Fixed(90.)),
-                ("In use", W::Fixed(70.)),
-                ("", W::Fixed(90.)),
-            ];
-            let rows = s
-                .images
-                .iter()
-                .map(|i| {
-                    let (repo, tag) = i.primary_tag();
-                    let key = format!("image:{}", i.id);
-                    let id = i.id.clone();
-                    table_row()
-                        .child(text_cell(cols[0].1, repo))
-                        .child(text_cell(cols[1].1, tag))
-                        .child(text_cell(cols[2].1, i.short_id().to_owned()))
-                        .child(text_cell(cols[3].1, fmt::bytes(i.size.max(0) as u64)))
-                        .child(text_cell(cols[4].1, fmt::ago(i.created)))
-                        .child(text_cell(
-                            cols[5].1,
-                            if i.containers > 0 { "Yes" } else { "No" },
-                        ))
-                        .child(cell(
-                            cols[6].1,
-                            button(
-                                format!("rm-img-{}", i.id),
-                                "Delete",
-                                Kind::Danger,
-                                engine.is_busy(&key),
-                            )
-                            .on_click(run(cx, key, move |cl| cl.remove_image(&id, false))),
-                        ))
-                })
-                .collect();
-            table("images-table", table_header(&cols), rows)
-        },
-    )
-}
+    pub fn container_detail(&self, id: &str, engine: &Engine, cx: &Context<Self>) -> Div {
+        let back = button("back", "← Containers", Kind::Subtle, false).on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Containers), window, cx),
+        ));
+        let Some(c) = engine.snapshot.containers.iter().find(|c| c.id == id) else {
+            return page(
+                "Container",
+                None,
+                back,
+                if engine.is_running() {
+                    empty(
+                        "This container no longer exists",
+                        "It may have been removed.",
+                    )
+                } else {
+                    self.offline(engine, cx)
+                },
+            );
+        };
+        let key = format!("container:{}", c.id);
+        let busy = engine.is_busy(&key);
+        let (_, label) = container_badge(c.container_state());
 
-pub fn pods(engine: &Engine, cx: &Context<Skie>) -> Div {
-    let s = &engine.snapshot;
-    gated(
-        engine,
-        cx,
-        "Pods",
-        || format!("{} pods", s.pods.len()),
-        || {
-            if s.pods.is_empty() {
-                return empty("No pods", "Create a pod or play a Kubernetes YAML file.");
-            }
-            let cols = [
-                ("Status", W::Fixed(110.)),
-                ("Name", W::Flex),
-                ("ID", W::Fixed(130.)),
-                ("Containers", W::Fixed(100.)),
-                ("Created", W::Fixed(110.)),
-                ("", W::Fixed(170.)),
-            ];
-            let rows = s
-                .pods
-                .iter()
-                .map(|p| {
-                    let key = format!("pod:{}", p.id);
-                    let busy = engine.is_busy(&key);
-                    let running = p.status == "Running";
-                    let color = match p.status.as_str() {
-                        "Running" => theme::green(),
-                        "Degraded" | "Paused" => theme::amber(),
-                        _ => theme::gray(),
-                    };
-                    let id = p.id.clone();
-                    let toggle = if running {
-                        let id = id.clone();
-                        button(format!("stop-pod-{}", p.id), "Stop", Kind::Subtle, busy)
-                            .on_click(run(cx, key.clone(), move |cl| cl.stop_pod(&id)))
+        let cid = c.id.clone();
+        let toggle = if c.is_running() {
+            button("d-stop", "Stop", Kind::Subtle, busy)
+                .on_click(run(cx, key.clone(), move |cl| cl.stop_container(&cid)))
+        } else {
+            button("d-start", "Start", Kind::Primary, busy).on_click(run(
+                cx,
+                key.clone(),
+                move |cl| cl.start_container(&cid),
+            ))
+        };
+        let cid = c.id.clone();
+        let restart = button("d-restart", "Restart", Kind::Subtle, busy).on_click(run(
+            cx,
+            key.clone(),
+            move |cl| cl.restart_container(&cid),
+        ));
+        let cid = c.id.clone();
+        let delete = button("d-delete", "Delete", Kind::Danger, busy).on_click({
+            let remove = run(cx, key.clone(), move |cl| cl.remove_container(&cid, true));
+            cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                remove(ev, window, cx);
+                this.go(Route::Page(Page::Containers), window, cx);
+            })
+        });
+
+        let tabs = div().flex().gap_1().children(
+            [DetailTab::Summary, DetailTab::Logs, DetailTab::Inspect].map(|t| {
+                let active = self.detail.tab == t;
+                let name = match t {
+                    DetailTab::Summary => "Summary",
+                    DetailTab::Logs => "Logs",
+                    DetailTab::Inspect => "Inspect",
+                };
+                div()
+                    .id(eid(format!("tab-{name}")))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(if active {
+                        theme::text()
                     } else {
-                        let id = id.clone();
-                        button(format!("start-pod-{}", p.id), "Start", Kind::Subtle, busy)
-                            .on_click(run(cx, key.clone(), move |cl| cl.start_pod(&id)))
-                    };
-                    let delete = button(format!("rm-pod-{}", p.id), "Delete", Kind::Danger, busy)
-                        .on_click(run(cx, key.clone(), move |cl| cl.remove_pod(&id, true)));
-                    table_row()
-                        .child(cell(cols[0].1, badge(p.status.clone(), color)))
-                        .child(text_cell(cols[1].1, p.name.clone()))
-                        .child(text_cell(cols[2].1, p.short_id().to_owned()))
-                        .child(text_cell(cols[3].1, p.containers.len().to_string()))
-                        .child(text_cell(cols[4].1, fmt::date(&p.created)))
-                        .child(cell(
-                            cols[5].1,
-                            div().flex().gap_2().child(toggle).child(delete),
-                        ))
-                })
-                .collect();
-            table("pods-table", table_header(&cols), rows)
-        },
-    )
-}
+                        theme::text_dim()
+                    })
+                    .when(active, |d| d.bg(theme::surface_hover()))
+                    .hover(|s| s.bg(theme::surface_hover()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tab(t, cx)))
+                    .child(name)
+            }),
+        );
 
-pub fn volumes(engine: &Engine, cx: &Context<Skie>) -> Div {
-    let s = &engine.snapshot;
-    gated(
-        engine,
-        cx,
-        "Volumes",
-        || format!("{} volumes", s.volumes.len()),
-        || {
-            if s.volumes.is_empty() {
-                return empty("No volumes", "Volumes created by containers appear here.");
+        // Err carries (title, hint) for an empty-state placeholder.
+        let text_of = |r: &Option<Result<String, String>>, what: &str| match r {
+            None => Err((format!("Loading {what}…"), String::new())),
+            Some(Err(e)) => Err((format!("Couldn't load {what}"), e.clone())),
+            Some(Ok(t)) => Ok(t.clone()),
+        };
+        let body = match self.detail.tab {
+            DetailTab::Summary => {
+                let ports = c
+                    .ports
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{}:{} → {}/{}",
+                            p.host_ip_or_any(),
+                            p.host_port,
+                            p.container_port,
+                            p.protocol
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                card()
+                    .child(kv("State", label))
+                    .child(kv("Name", c.name()))
+                    .child(kv("ID", c.id.clone()))
+                    .child(kv("Image", c.image.clone()))
+                    .child(kv("Command", c.command.join(" ")))
+                    .child(kv(
+                        "Ports",
+                        if ports.is_empty() {
+                            "—".into()
+                        } else {
+                            ports
+                        },
+                    ))
+                    .child(kv(
+                        "Pod",
+                        if c.pod_name.is_empty() {
+                            "—".into()
+                        } else {
+                            c.pod_name.clone()
+                        },
+                    ))
+                    .child(kv("Created", fmt::ago(c.created_unix().unwrap_or(0))))
+                    .child(kv("Labels", c.labels.len().to_string()))
             }
-            let cols = [
-                ("Name", W::Flex),
-                ("Driver", W::Fixed(90.)),
-                ("Mountpoint", W::Flex),
-                ("Created", W::Fixed(110.)),
-                ("", W::Fixed(90.)),
-            ];
-            let rows = s
-                .volumes
-                .iter()
-                .map(|v| {
-                    let key = format!("volume:{}", v.name);
-                    let name = v.name.clone();
-                    table_row()
-                        .child(text_cell(cols[0].1, v.name.clone()))
-                        .child(text_cell(cols[1].1, v.driver.clone()))
-                        .child(text_cell(cols[2].1, v.mountpoint.clone()))
-                        .child(text_cell(cols[3].1, fmt::date(&v.created_at)))
-                        .child(cell(
-                            cols[4].1,
-                            button(
-                                format!("rm-vol-{}", v.name),
-                                "Delete",
-                                Kind::Danger,
-                                engine.is_busy(&key),
-                            )
-                            .on_click(run(cx, key, move |cl| cl.remove_volume(&name, false))),
-                        ))
-                })
-                .collect();
-            table("volumes-table", table_header(&cols), rows)
-        },
-    )
-}
+            DetailTab::Logs => match text_of(&self.detail.logs, "logs") {
+                Ok(t) if t.is_empty() => empty(
+                    "No output yet",
+                    "This container hasn't written to stdout or stderr.",
+                ),
+                Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
+                    "logs",
+                    &t,
+                    &self.detail.logs_scroll,
+                )),
+                Err((title, hint)) => empty(&title, &hint),
+            },
+            DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
+                Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
+                    "inspect",
+                    &t,
+                    &self.detail.inspect_scroll,
+                )),
+                Err((title, hint)) => empty(&title, &hint),
+            },
+        };
 
-pub fn networks(engine: &Engine, cx: &Context<Skie>) -> Div {
-    let s = &engine.snapshot;
-    gated(
-        engine,
-        cx,
-        "Networks",
-        || format!("{} networks", s.networks.len()),
-        || {
-            let cols = [
-                ("Name", W::Flex),
-                ("Driver", W::Fixed(90.)),
-                ("Subnet", W::Fixed(180.)),
-                ("DNS", W::Fixed(60.)),
-                ("Created", W::Fixed(110.)),
-                ("", W::Fixed(90.)),
-            ];
-            let rows = s
-                .networks
-                .iter()
-                .map(|n| {
-                    let key = format!("network:{}", n.name);
-                    let name = n.name.clone();
-                    // Podman refuses to delete its default network; hide the button for it.
-                    let removable = n.name != "podman";
-                    table_row()
-                        .child(text_cell(cols[0].1, n.name.clone()))
-                        .child(text_cell(cols[1].1, n.driver.clone()))
-                        .child(text_cell(
-                            cols[2].1,
-                            n.subnets
-                                .first()
-                                .map(|s| s.subnet.clone())
-                                .unwrap_or_default(),
-                        ))
-                        .child(text_cell(
-                            cols[3].1,
-                            if n.dns_enabled { "Yes" } else { "No" },
-                        ))
-                        .child(text_cell(cols[4].1, fmt::date(&n.created)))
-                        .child(cell(
-                            cols[5].1,
-                            div().children(removable.then(|| {
+        page(
+            c.name(),
+            Some(format!("{} · {}", label, c.short_id())),
+            div()
+                .flex()
+                .gap_2()
+                .child(back)
+                .child(toggle)
+                .child(restart)
+                .child(delete),
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap_3()
+                .child(tabs)
+                .child(body),
+        )
+    }
+
+    pub fn images(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        let s = &engine.snapshot;
+        let q = self.query(cx);
+        let pulling = engine.is_busy("pull");
+        let pull_bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().child(Input::new(&self.pull)))
+            .child(
+                button(
+                    "pull",
+                    if pulling { "Pulling…" } else { "Pull image" },
+                    Kind::Primary,
+                    pulling,
+                )
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.pull_image(window, cx)),
+                ),
+            );
+        self.gated(
+            engine,
+            cx,
+            "Images",
+            format!("{} images", s.images.len()),
+            self.search_box(),
+            || {
+                let cols = [
+                    ("Repository", W::Flex),
+                    ("Tag", W::Fixed(140.)),
+                    ("Image ID", W::Fixed(130.)),
+                    ("Size", W::Fixed(100.)),
+                    ("Created", W::Fixed(90.)),
+                    ("In use", W::Fixed(70.)),
+                    ("", W::Fixed(150.)),
+                ];
+                let rows = s
+                    .images
+                    .iter()
+                    .filter(|i| {
+                        let (repo, tag) = i.primary_tag();
+                        matches_filter(&q, &[&repo, &tag, i.short_id()])
+                    })
+                    .map(|i| {
+                        let (repo, tag) = i.primary_tag();
+                        let key = format!("image:{}", i.id);
+                        let id = i.id.clone();
+                        let run_ref = if tag == "<none>" {
+                            i.id.clone()
+                        } else {
+                            format!("{repo}:{tag}")
+                        };
+                        table_row()
+                            .child(text_cell(cols[0].1, repo))
+                            .child(text_cell(cols[1].1, tag))
+                            .child(text_cell(cols[2].1, i.short_id().to_owned()))
+                            .child(text_cell(cols[3].1, fmt::bytes(i.size.max(0) as u64)))
+                            .child(text_cell(cols[4].1, fmt::ago(i.created)))
+                            .child(text_cell(
+                                cols[5].1,
+                                if i.containers > 0 { "Yes" } else { "No" },
+                            ))
+                            .child(cell(
+                                cols[6].1,
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        button(
+                                            format!("run-img-{}", i.id),
+                                            "Run",
+                                            Kind::Primary,
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                                this.go(Route::Run(run_ref.clone()), window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            format!("rm-img-{}", i.id),
+                                            "Delete",
+                                            Kind::Danger,
+                                            engine.is_busy(&key),
+                                        )
+                                        .on_click(run(
+                                            cx,
+                                            key,
+                                            move |cl| cl.remove_image(&id, false),
+                                        )),
+                                    ),
+                            ))
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .child(pull_bar)
+                    .child(if s.images.is_empty() {
+                        empty("No images", "Pull an image above to get started.")
+                    } else {
+                        table("images-table", table_header(&cols), rows)
+                    })
+            },
+        )
+    }
+
+    pub fn run_form(&self, cx: &Context<Self>) -> Div {
+        let Some(form) = &self.run else {
+            return page("Run image", None, div(), empty("Nothing to run", ""));
+        };
+        let field = |label: &str, hint: &str, input: &gpui::Entity<InputState>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label.to_owned()),
+                )
+                .child(Input::new(input))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_faint())
+                        .child(hint.to_owned()),
+                )
+        };
+        let actions = div()
+            .flex()
+            .gap_2()
+            .child(
+                button("run-cancel", "Cancel", Kind::Subtle, false).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.go(Route::Page(Page::Images), window, cx)
+                    },
+                )),
+            )
+            .child(
+                button("run-go", "Run container", Kind::Primary, false).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.submit_run(window, cx)),
+                ),
+            );
+        page(
+            "Run image",
+            Some("Create and start a container".into()),
+            actions,
+            card()
+                .max_w(px(640.))
+                .gap_4()
+                .child(field(
+                    "Image",
+                    "Short names like nginx:alpine resolve to docker.io/library/…",
+                    &form.image,
+                ))
+                .child(field(
+                    "Container name",
+                    "Leave empty for a random name.",
+                    &form.name,
+                ))
+                .child(field(
+                    "Port mappings",
+                    "Comma-separated HOST:CONTAINER pairs.",
+                    &form.ports,
+                ))
+                .child(field(
+                    "Environment variables",
+                    "Comma-separated KEY=value pairs.",
+                    &form.env,
+                ))
+                .child(field(
+                    "Command",
+                    "Quotes are supported: sh -c 'echo hi'.",
+                    &form.command,
+                )),
+        )
+    }
+
+    pub fn pods(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        let s = &engine.snapshot;
+        let q = self.query(cx);
+        self.gated(
+            engine,
+            cx,
+            "Pods",
+            format!("{} pods", s.pods.len()),
+            self.search_box(),
+            || {
+                if s.pods.is_empty() {
+                    return empty("No pods", "Create a pod or play a Kubernetes YAML file.");
+                }
+                let cols = [
+                    ("Status", W::Fixed(110.)),
+                    ("Name", W::Flex),
+                    ("ID", W::Fixed(130.)),
+                    ("Containers", W::Fixed(100.)),
+                    ("Created", W::Fixed(110.)),
+                    ("", W::Fixed(170.)),
+                ];
+                let rows = s
+                    .pods
+                    .iter()
+                    .filter(|p| matches_filter(&q, &[&p.name, p.short_id()]))
+                    .map(|p| {
+                        let key = format!("pod:{}", p.id);
+                        let busy = engine.is_busy(&key);
+                        let running = p.status == "Running";
+                        let color = match p.status.as_str() {
+                            "Running" => theme::green(),
+                            "Degraded" | "Paused" => theme::amber(),
+                            _ => theme::gray(),
+                        };
+                        let id = p.id.clone();
+                        let toggle = if running {
+                            let id = id.clone();
+                            button(format!("stop-pod-{}", p.id), "Stop", Kind::Subtle, busy)
+                                .on_click(run(cx, key.clone(), move |cl| cl.stop_pod(&id)))
+                        } else {
+                            let id = id.clone();
+                            button(format!("start-pod-{}", p.id), "Start", Kind::Subtle, busy)
+                                .on_click(run(cx, key.clone(), move |cl| cl.start_pod(&id)))
+                        };
+                        let delete =
+                            button(format!("rm-pod-{}", p.id), "Delete", Kind::Danger, busy)
+                                .on_click(run(cx, key.clone(), move |cl| cl.remove_pod(&id, true)));
+                        table_row()
+                            .child(cell(cols[0].1, badge(p.status.clone(), color)))
+                            .child(text_cell(cols[1].1, p.name.clone()))
+                            .child(text_cell(cols[2].1, p.short_id().to_owned()))
+                            .child(text_cell(cols[3].1, p.containers.len().to_string()))
+                            .child(text_cell(cols[4].1, fmt::date(&p.created)))
+                            .child(cell(
+                                cols[5].1,
+                                div().flex().gap_2().child(toggle).child(delete),
+                            ))
+                    })
+                    .collect();
+                table("pods-table", table_header(&cols), rows)
+            },
+        )
+    }
+
+    pub fn volumes(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        let s = &engine.snapshot;
+        let q = self.query(cx);
+        self.gated(
+            engine,
+            cx,
+            "Volumes",
+            format!("{} volumes", s.volumes.len()),
+            self.search_box(),
+            || {
+                if s.volumes.is_empty() {
+                    return empty("No volumes", "Volumes created by containers appear here.");
+                }
+                let cols = [
+                    ("Name", W::Flex),
+                    ("Driver", W::Fixed(90.)),
+                    ("Mountpoint", W::Flex),
+                    ("Created", W::Fixed(110.)),
+                    ("", W::Fixed(90.)),
+                ];
+                let rows = s
+                    .volumes
+                    .iter()
+                    .filter(|v| matches_filter(&q, &[&v.name, &v.mountpoint]))
+                    .map(|v| {
+                        let key = format!("volume:{}", v.name);
+                        let name = v.name.clone();
+                        table_row()
+                            .child(text_cell(cols[0].1, v.name.clone()))
+                            .child(text_cell(cols[1].1, v.driver.clone()))
+                            .child(text_cell(cols[2].1, v.mountpoint.clone()))
+                            .child(text_cell(cols[3].1, fmt::date(&v.created_at)))
+                            .child(cell(
+                                cols[4].1,
                                 button(
-                                    format!("rm-net-{}", n.name),
+                                    format!("rm-vol-{}", v.name),
                                     "Delete",
                                     Kind::Danger,
                                     engine.is_busy(&key),
                                 )
                                 .on_click(run(
                                     cx,
-                                    key.clone(),
-                                    move |cl| cl.remove_network(&name, false),
-                                ))
-                            })),
-                        ))
-                })
-                .collect();
-            table("networks-table", table_header(&cols), rows)
-        },
-    )
-}
-
-pub fn machines(engine: &Engine, cx: &Context<Skie>) -> Div {
-    let body = if engine.machines.is_empty() {
-        empty(
-            "No Podman machines",
-            "On Linux Podman runs natively. On macOS and Windows, create one with `podman machine init`.",
+                                    key,
+                                    move |cl| cl.remove_volume(&name, false),
+                                )),
+                            ))
+                    })
+                    .collect();
+                table("volumes-table", table_header(&cols), rows)
+            },
         )
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(engine.machines.iter().map(|m| {
-                let name = m.name.clone();
-                let busy = engine.is_busy(&format!("machine:{name}")) || m.starting;
-                let (color, label) = if m.starting {
-                    (theme::amber(), "Starting")
-                } else if m.running {
-                    (theme::green(), "Running")
-                } else {
-                    (theme::gray(), "Stopped")
-                };
-                let running = m.running;
-                card().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+    }
+
+    pub fn networks(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        let s = &engine.snapshot;
+        let q = self.query(cx);
+        self.gated(
+            engine,
+            cx,
+            "Networks",
+            format!("{} networks", s.networks.len()),
+            self.search_box(),
+            || {
+                let cols = [
+                    ("Name", W::Flex),
+                    ("Driver", W::Fixed(90.)),
+                    ("Subnet", W::Fixed(180.)),
+                    ("DNS", W::Fixed(60.)),
+                    ("Created", W::Fixed(110.)),
+                    ("", W::Fixed(90.)),
+                ];
+                let rows = s
+                    .networks
+                    .iter()
+                    .filter(|n| matches_filter(&q, &[&n.name, &n.driver]))
+                    .map(|n| {
+                        let key = format!("network:{}", n.name);
+                        let name = n.name.clone();
+                        // Podman refuses to delete its default network; hide the button for it.
+                        let removable = n.name != "podman";
+                        table_row()
+                            .child(text_cell(cols[0].1, n.name.clone()))
+                            .child(text_cell(cols[1].1, n.driver.clone()))
+                            .child(text_cell(
+                                cols[2].1,
+                                n.subnets
+                                    .first()
+                                    .map(|s| s.subnet.clone())
+                                    .unwrap_or_default(),
+                            ))
+                            .child(text_cell(
+                                cols[3].1,
+                                if n.dns_enabled { "Yes" } else { "No" },
+                            ))
+                            .child(text_cell(cols[4].1, fmt::date(&n.created)))
+                            .child(cell(
+                                cols[5].1,
+                                div().children(removable.then(|| {
+                                    button(
+                                        format!("rm-net-{}", n.name),
+                                        "Delete",
+                                        Kind::Danger,
+                                        engine.is_busy(&key),
+                                    )
+                                    .on_click(run(
+                                        cx,
+                                        key.clone(),
+                                        move |cl| cl.remove_network(&name, false),
+                                    ))
+                                })),
+                            ))
+                    })
+                    .collect();
+                table("networks-table", table_header(&cols), rows)
+            },
+        )
+    }
+
+    pub fn machines(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+        let body = if engine.machines.is_empty() {
+            empty(
+                "No Podman machines",
+                "On Linux Podman runs natively. On macOS and Windows, create one with `podman machine init`.",
+            )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(engine.machines.iter().map(|m| {
+                    let name = m.name.clone();
+                    let busy = engine.is_busy(&format!("machine:{name}")) || m.starting;
+                    let (color, label) = if m.starting {
+                        (theme::amber(), "Starting")
+                    } else if m.running {
+                        (theme::green(), "Running")
+                    } else {
+                        (theme::gray(), "Stopped")
+                    };
+                    let running = m.running;
+                    card().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(m.name.clone()),
+                                            )
+                                            .child(badge(label, color))
+                                            .children(m.default.then(|| {
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme::text_faint())
+                                                    .child("default")
+                                            })),
+                                    )
+                                    .child(div().text_xs().text_color(theme::text_dim()).child(
+                                        format!(
+                                            "{} · {} CPUs · {} memory · {} disk",
+                                            m.vm_type,
+                                            m.cpus,
+                                            fmt::bytes(m.memory),
+                                            fmt::bytes(m.disk_size)
+                                        ),
+                                    )),
+                            )
+                            .child(
+                                button(
+                                    format!("machine-toggle-{}", m.name),
+                                    if running { "Stop" } else { "Start" },
+                                    if running { Kind::Subtle } else { Kind::Primary },
+                                    busy,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        let name = name.clone();
+                                        this.engine.update(cx, |e, cx| {
+                                            e.set_machine_running(name, !running, cx)
+                                        });
+                                    },
+                                )),
+                            ),
+                    )
+                }))
+        };
+        page(
+            "Podman Machines",
+            Some(format!("{} machine(s)", engine.machines.len())),
+            div(),
+            body,
+        )
+    }
+
+    pub fn extensions_page(&self, cx: &Context<Self>) -> Div {
+        let ext = self.extensions.read(cx);
+        let reload =
+            button("ext-reload", "Reload extensions", Kind::Subtle, false).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| this.extensions.update(cx, |e, cx| e.reload(cx)),
+            ));
+
+        let body = if ext.list.is_empty() {
+            empty(
+                "No extensions installed",
+                &format!(
+                    "Drop an extension folder (with a package.json) into {} and reload.",
+                    ext.dir.display()
+                ),
+            )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(ext.list.iter().map(|x| {
+                    let (color, state) = match &x.state {
+                        ExtState::Active => (theme::green(), "Active".to_owned()),
+                        ExtState::Failed(_) => (theme::red(), "Failed".to_owned()),
+                    };
+                    let commands = x.commands.iter().map(|c| {
+                        let (ext_id, cmd) = (x.id.clone(), c.id.clone());
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().child(c.title.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::text_faint())
+                                            .child(c.id.clone()),
+                                    ),
+                            )
+                            .child(
+                                button(
+                                    format!("run-{}-{}", x.id, c.id),
+                                    "Run",
+                                    Kind::Subtle,
+                                    !c.registered,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        let (e, c) = (ext_id.clone(), cmd.clone());
+                                        this.extensions.update(cx, |x, cx| x.run_command(e, c, cx));
+                                    },
+                                )),
+                            )
+                    });
+                    card()
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap_1()
+                                .items_center()
+                                .gap_3()
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(m.name.clone()),
-                                        )
-                                        .child(badge(label, color))
-                                        .children(m.default.then(|| {
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme::text_faint())
-                                                .child("default")
-                                        })),
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(x.name.clone()),
                                 )
-                                .child(div().text_xs().text_color(theme::text_dim()).child(
-                                    format!(
-                                        "{} · {} CPUs · {} memory · {} disk",
-                                        m.vm_type,
-                                        m.cpus,
-                                        fmt::bytes(m.memory),
-                                        fmt::bytes(m.disk_size)
-                                    ),
-                                )),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::text_faint())
+                                        .child(format!("v{}", x.version)),
+                                )
+                                .child(badge(state, color)),
                         )
                         .child(
-                            button(
-                                format!("machine-toggle-{}", m.name),
-                                if running { "Stop" } else { "Start" },
-                                if running { Kind::Subtle } else { Kind::Primary },
-                                busy,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    let name = name.clone();
-                                    this.engine.update(cx, |e, cx| {
-                                        e.set_machine_running(name, !running, cx)
-                                    });
-                                },
-                            )),
-                        ),
-                )
-            }))
-    };
-    page(
-        "Podman Machines",
-        Some(format!("{} machine(s)", engine.machines.len())),
-        div(),
-        body,
-    )
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_faint())
+                                .child(x.id.clone()),
+                        )
+                        .children((!x.description.is_empty()).then(|| {
+                            div()
+                                .text_color(theme::text_dim())
+                                .child(x.description.clone())
+                        }))
+                        .children(match &x.state {
+                            ExtState::Failed(msg) => {
+                                Some(div().text_xs().text_color(theme::red()).child(msg.clone()))
+                            }
+                            ExtState::Active => None,
+                        })
+                        .children((!x.commands.is_empty()).then(|| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .mt_2()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(theme::border())
+                                .children(commands)
+                        }))
+                }))
+        };
+        page(
+            "Extensions",
+            Some(format!(
+                "{} installed · {}",
+                ext.list.len(),
+                ext.dir.display()
+            )),
+            reload,
+            body,
+        )
+    }
+}
+
+trait HostIp {
+    fn host_ip_or_any(&self) -> String;
+}
+
+impl HostIp for skie_podman::models::PortMapping {
+    fn host_ip_or_any(&self) -> String {
+        if self.host_ip.is_empty() {
+            "0.0.0.0".into()
+        } else {
+            self.host_ip.clone()
+        }
+    }
 }

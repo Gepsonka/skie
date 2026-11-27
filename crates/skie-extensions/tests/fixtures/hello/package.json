@@ -1,0 +1,14 @@
+{
+  "name": "hello",
+  "publisher": "skie",
+  "displayName": "Hello Extension",
+  "version": "0.1.0",
+  "description": "Smallest possible Skie/Podman Desktop-style extension",
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "hello.say", "title": "Hello: Say hello" },
+      { "command": "hello.count", "title": "Hello: Count containers" }
+    ]
+  }
+}

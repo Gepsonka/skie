@@ -42,7 +42,17 @@ pub fn page(
                 )
                 .child(actions),
         )
-        .child(div().flex_1().min_h_0().px_6().pb_6().child(body))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .px_6()
+                .pb_6()
+                .gap_3()
+                .child(body),
+        )
 }
 
 pub fn card() -> Div {
@@ -167,7 +177,7 @@ pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
     div()
         .flex()
         .flex_col()
-        .size_full()
+        .flex_1()
         .min_h_0()
         .rounded_lg()
         .bg(theme::surface())
@@ -184,4 +194,48 @@ pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
                 .overflow_y_scroll()
                 .children(rows),
         )
+}
+
+pub fn eid(id: impl Into<SharedString>) -> ElementId {
+    ElementId::Name(id.into())
+}
+
+pub const MONO: &str = "Menlo";
+
+/// Monospace, scrollable text block (logs, JSON). Pass a `ScrollHandle` to control scrolling.
+pub fn code_block(id: &'static str, text: &str, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .p_3()
+        .rounded_lg()
+        .bg(theme::sidebar())
+        .border_1()
+        .border_color(theme::border())
+        .font_family(MONO)
+        .text_xs()
+        .children(text.lines().map(|l| {
+            div().child(if l.is_empty() {
+                "\u{a0}".to_owned()
+            } else {
+                l.to_owned()
+            })
+        }))
+}
+
+pub fn kv(k: &str, v: impl Into<String>) -> Div {
+    div()
+        .flex()
+        .gap_4()
+        .child(
+            div()
+                .w(px(120.))
+                .flex_none()
+                .text_color(theme::text_dim())
+                .child(k.to_owned()),
+        )
+        .child(div().flex_1().min_w_0().child(v.into()))
 }

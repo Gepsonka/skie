@@ -12,4 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 gpui.workspace = true
+gpui-component = "=0.5.1"
+gpui-component-assets = "=0.5.1"
+skie-extensions = { version = "0.1.0", path = "../skie-extensions" }
 skie-podman.workspace = true

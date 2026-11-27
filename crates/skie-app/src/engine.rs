@@ -3,7 +3,11 @@
 //! All blocking I/O (CLI + socket) happens on GPUI's background executor; views only ever read
 //! the cached [`Snapshot`] and call `run_op` / `start_machine` / `stop_machine` to mutate things.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use gpui::{Context, Task};
 use skie_podman::{
@@ -51,6 +55,8 @@ pub struct Engine {
     pub busy: HashSet<String>,
     pub last_error: Option<String>,
     client: Option<Client>,
+    /// The current connection, shared with the extension host thread.
+    shared_client: Arc<Mutex<Option<Client>>>,
     refreshing: bool,
     _poll: Task<()>,
 }
@@ -73,9 +79,20 @@ impl Engine {
             busy: HashSet::new(),
             last_error: None,
             client: None,
+            shared_client: Arc::default(),
             refreshing: false,
             _poll: poll,
         }
+    }
+
+    pub fn client(&self) -> Option<Client> {
+        self.client.clone()
+    }
+
+    /// A provider closure for the extension host.
+    pub fn client_provider(&self) -> skie_extensions::EngineProvider {
+        let shared = self.shared_client.clone();
+        Arc::new(move || shared.lock().ok().and_then(|c| c.clone()))
     }
 
     pub fn is_running(&self) -> bool {
@@ -115,6 +132,9 @@ impl Engine {
     fn apply(&mut self, r: PollResult) {
         self.connection = r.connection;
         self.client = r.client;
+        if let Ok(mut shared) = self.shared_client.lock() {
+            *shared = self.client.clone();
+        }
         if r.podman_version.is_some() {
             self.podman_version = r.podman_version;
         }

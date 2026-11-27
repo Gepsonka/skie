@@ -20,10 +20,11 @@ skie/
 ├── crates/
 │   ├── skie-podman/   libpod REST client (blocking, unix socket), models, `podman machine` helpers
 │   ├── skie-app/      GPUI binary: window, navigation, views, theme, app state
+│   ├── skie-extensions/ QuickJS host for Podman Desktop-style JS extensions
 │   └── (later)
 │       ├── skie-engine/     engine abstraction (Podman, Docker-compat, Kubernetes) + event stream
 │       ├── skie-terminal/   PTY + terminal emulator view (exec / shell into containers)
-│       └── skie-extensions/ extension host (WASM) for third-party providers
+│       └── skie-wasm/       WASM extension host (wasmtime)
 └── PLAN.md
 ```
 
@@ -46,25 +47,29 @@ the `/libpod/events` stream.
 
 ## Milestones
 
-### M0 — Foundation ✅/🚧
+### M0 — Foundation ✅
 - [x] git repo, cargo workspace, toolchain pin
 - [x] `skie-podman`: HTTP-over-unix-socket client, models, machine helpers, tests
-- [ ] GPUI app shell: window, sidebar navigation, theme tokens
-- [ ] Engine model with polling + connection states
-- [ ] Containers, Images, Pods, Volumes, Networks list pages (read-only) + Dashboard
-- [ ] Start/stop/restart/remove container actions
+- [x] GPUI app shell: window, sidebar navigation, theme tokens (gpui-component 0.5.1 for inputs/icons)
+- [x] Engine model with polling + connection states
+- [x] Dashboard, Containers, Images, Pods, Volumes, Networks, Podman Machines pages
+- [x] Start/stop/restart/remove for containers and pods; remove for images, volumes, networks
 
-### M1 — Daily-driver basics
-- [ ] Podman machine management: start/stop, create/remove, resources (CPU/RAM/disk), set default
-- [ ] Container details: summary, inspect, logs (streaming), terminal (exec), kube YAML view
-- [ ] Pull image (with progress), delete, tag, push, build from Containerfile
-- [ ] Run image dialog: name, ports, env vars, volumes, network, command
-- [ ] Search/filter, sort, multi-select with bulk actions on every list
-- [ ] Toasts / task manager for long-running operations
-- [ ] Events stream instead of polling
+### M1 — Daily-driver basics 🚧
+- [x] Search/filter on every list
+- [x] Container details: summary, live-refreshing logs, inspect JSON
+- [x] Pull image (blocking, with in-band error reporting)
+- [x] Run image form: name, ports, env vars, command
+- [x] Extension host (QuickJS, Podman Desktop-style API subset) + Extensions page — see docs/extensions.md
+- [ ] Podman machine create/remove, resources (CPU/RAM/disk), set default
+- [ ] Container terminal (exec) and streaming logs (follow)
+- [ ] Pull progress, push, tag, build from Containerfile; run form volumes + network
+- [ ] Sort, multi-select with bulk actions
+- [ ] Task manager for long-running operations
+- [ ] Events stream (`/libpod/events`) instead of polling
 
 ### M2 — Parity with Podman Desktop core
-- [ ] Pods: create, start/stop, details; "Generate Kube" / "Play Kube"
+- [ ] Pods: create, details; "Generate Kube" / "Play Kube"
 - [ ] Volumes & networks: create, inspect, prune
 - [ ] Compose: detect `compose` projects, group containers, up/down
 - [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
@@ -73,13 +78,14 @@ the `/libpod/events` stream.
 - [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
 - [ ] Onboarding: detect/install Podman, create the first machine
 - [ ] Docker compatibility mode status/toggle
+- [ ] Extensions: providers API, configuration contributions, tray/menus, enable/disable, install from OCI image
+- [ ] WASM extension kind (wasmtime + WIT host API), alongside the JS host
 
 ### M3 — Polish & distribution
-- [ ] Light + dark themes, keyboard shortcuts, command palette
+- [ ] Light + dark themes, keyboard shortcuts, command palette (extension commands included)
 - [ ] Accessibility pass, scalable text
 - [ ] App bundle + code signing + notarization (macOS), `.deb`/`.rpm`/AppImage (Linux), MSI (Windows)
 - [ ] Auto-update, crash reporting (opt-in)
-- [ ] Extension API (WASM) for third-party providers (Kind, Minikube, Lima, …)
 
 ## Platform notes
 
@@ -96,6 +102,6 @@ the `/libpod/events` stream.
 - **GPUI maturity.** Public `gpui` on crates.io lags Zed's main; API churn is expected. We pin `gpui` and
   upgrade deliberately. If we need widgets (text input, tables, virtual lists) we'll evaluate
   `gpui-component` once it can share our `gpui` version, rather than hand-rolling everything.
-- **Text input & terminal emulation** are the biggest UI-side costs (no built-in text field; terminal needs a VT parser
-  such as `alacritty_terminal`).
+- **Terminal emulation** is the biggest remaining UI-side cost (needs a VT parser such as `alacritty_terminal`). Text input comes from `gpui-component`, pinned to 0.5.1, the last release that builds on `gpui` 0.2.x.
+- **Extension compatibility.** Real Podman Desktop extensions bundle Node built-ins and Svelte webviews; the QuickJS host covers the API surface listed in docs/extensions.md, not Node.
 - **Windows named pipes** and **extension ABI** are deferred until the macOS/Linux core is solid.

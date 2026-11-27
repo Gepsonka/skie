@@ -17,6 +17,39 @@ fn main() {
             println!("pods={:?}", c.pods().map(|v| v.len()));
             println!("volumes={:?}", c.volumes().map(|v| v.len()));
             println!("networks={:?}", c.networks().map(|v| v.len()));
+            if std::env::args().any(|a| a == "--write") {
+                write_checks(&c);
+            }
         }
     }
+}
+
+/// Exercises the write paths end to end: `cargo run -p skie-podman --example probe -- --write`.
+fn write_checks(c: &Client) {
+    use skie_podman::RunSpec;
+    println!("pull={:?}", c.pull_image("alpine:3.20"));
+    let spec = RunSpec {
+        image: "alpine:3.20".into(),
+        name: "skie-probe".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            "echo hello-from-probe; sleep 30".into(),
+        ],
+        remove_on_exit: false,
+        ..Default::default()
+    };
+    match c.run_container(&spec, true) {
+        Ok(id) => {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            println!("logs={:?}", c.container_logs(&id, 50));
+            println!(
+                "inspect_len={:?}",
+                c.inspect_container(&id).map(|s| s.len())
+            );
+            println!("remove={:?}", c.remove_container(&id, true));
+        }
+        Err(e) => println!("run failed: {e}"),
+    }
+    println!("pull_bad={:?}", c.pull_image("skie-does-not-exist-xyz"));
 }
