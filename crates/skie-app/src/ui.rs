@@ -90,7 +90,7 @@ pub fn button(
     disabled: bool,
 ) -> Stateful<Div> {
     let (bg, hover, fg) = match kind {
-        Kind::Primary => (theme::accent(), theme::accent_hover(), theme::text()),
+        Kind::Primary => (theme::accent(), theme::accent_hover(), theme::on_accent()),
         Kind::Subtle => (theme::surface_hover(), theme::border(), theme::text()),
         Kind::Danger => (theme::surface_hover(), theme::red(), theme::text()),
     };

@@ -76,14 +76,14 @@ the `/libpod/events` stream.
 - [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
 - [ ] Container stats (CPU/mem charts) and dashboard resource usage
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
-- [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
+- [x] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence (`settings.json` in the OS config dir; polling interval + startup page too)
 - [x] Docker compatibility mode status/guidance + real Docker engine detection (`skie_podman::docker_compat`); toggling stays manual (needs root)
 - [x] Onboarding: detect/install Podman (install guidance), create the first machine
 - [ ] Extensions: providers API, configuration contributions, tray/menus, enable/disable, install from OCI image
 - [ ] WASM extension kind (wasmtime + WIT host API), alongside the JS host
 
 ### M3 — Polish & distribution
-- [ ] Light + dark themes, keyboard shortcuts, command palette (extension commands included)
+- [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)
 - [x] Scalable text (cmd/ctrl `=`/`-`/`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus, contrast, screen reader are still open)
 - [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization (verified locally, ad-hoc signed); Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI config (cargo-wix, untested). See [packaging/README.md](packaging/README.md)
 - [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)

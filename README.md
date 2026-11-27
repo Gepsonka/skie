@@ -21,7 +21,7 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 - `crates/skie-release` – opt-in update check and local crash logs
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect]` / `SKIE_OPEN=run:<image>` open a view directly; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
 
 ## Extensions
 
@@ -57,3 +57,15 @@ The **Kubernetes** page reads `$KUBECONFIG` (else `~/.kube/config`), lists conte
 ## Docker compatibility
 
 The **Docker Compatibility** page probes `$DOCKER_HOST`, `/var/run/docker.sock` and the usual Docker Desktop / Colima / Rancher Desktop / OrbStack sockets with `GET /version` and tells you whether `docker` talks to Podman, a real Docker engine, or nothing, with copy-paste steps (`sudo podman-mac-helper install` on macOS, `podman.socket` + `podman-docker` on Linux). Detection is read-only; real Docker daemons are collected in `docker_compat::Compat::docker_engines()` so the engine abstraction can target them later.
+## Settings, themes and shortcuts
+
+Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light* or *Dark*; every color goes through `theme.rs` tokens, which resolve against the active palette.
+
+| Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
+| --- | --- |
+| ⌘K / ⌘⇧P | Command palette: fuzzy search over pages, container/image actions, appearance, and extension commands (↑/↓, Enter, Esc) |
+| ⌘1 … ⌘9 | Go to the n-th sidebar page |
+| ⌘, | Settings |
+| ⌘F | Focus the list search box |
+| ⌘R | Refresh now |
+| ⌘Q | Quit |

@@ -1,0 +1,646 @@
+//! User preferences: the persisted [`Settings`] model, the global store, and the Settings page.
+//!
+//! Preferences live in `<config dir>/skie/settings.json` (e.g. `~/Library/Application
+//! Support/skie` on macOS, `~/.config/skie` on Linux; `SKIE_CONFIG_DIR` overrides the folder).
+//! They are loaded once at startup into a GPUI global and written back on every change.
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, Render, Subscription,
+    Window, WindowAppearance, div, prelude::*,
+};
+use gpui_component::{
+    Theme, ThemeMode,
+    input::{Input, InputEvent, InputState},
+};
+use serde::{Deserialize, Serialize};
+use skie_podman::machine;
+
+use crate::{
+    app::Page,
+    engine::Engine,
+    theme,
+    ui::{self, Kind, card, eid, page},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// Follow the OS light/dark setting, live.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    /// Whether the dark palette applies, given what the OS currently reports.
+    pub fn is_dark(self, system: WindowAppearance) -> bool {
+        match self {
+            Appearance::Dark => true,
+            Appearance::Light => false,
+            Appearance::System => matches!(
+                system,
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Proxy {
+    pub http: String,
+    pub https: String,
+    pub no_proxy: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: Appearance,
+    /// Path to the `podman` binary. Empty = auto-detect.
+    pub podman_path: String,
+    /// Path to the Podman API unix socket. Empty = auto-discover.
+    pub socket_path: String,
+    pub proxy: Proxy,
+    /// How often the engine snapshot is refreshed, in seconds.
+    pub poll_interval_secs: u64,
+    /// Slug of the page shown at launch (see [`Page::slug`]).
+    pub startup_page: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            podman_path: String::new(),
+            socket_path: String::new(),
+            proxy: Proxy::default(),
+            poll_interval_secs: Self::DEFAULT_POLL_SECS,
+            startup_page: Page::Dashboard.slug().to_owned(),
+        }
+    }
+}
+
+impl Settings {
+    pub const DEFAULT_POLL_SECS: u64 = 3;
+    pub const POLL_CHOICES: [u64; 6] = [1, 2, 3, 5, 10, 30];
+
+    /// Reads settings from `path`. A missing or unparsable file yields the defaults (a corrupt
+    /// file is reported on stderr and left in place until the next save).
+    pub fn load_from(path: &Path) -> Settings {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                eprintln!("skie: ignoring invalid {}: {e}", path.display());
+                Settings::default()
+            }),
+            Err(_) => Settings::default(),
+        }
+    }
+
+    /// Writes settings atomically (temp file + rename) as pretty JSON.
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(&tmp, json + "\n")?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// The refresh interval, clamped to a sane range so a hand-edited file can't spin the CPU.
+    pub fn poll_interval(&self) -> Duration {
+        Duration::from_secs(self.poll_interval_secs.clamp(1, 300))
+    }
+
+    pub fn podman_path_override(&self) -> Option<PathBuf> {
+        non_empty(&self.podman_path).map(PathBuf::from)
+    }
+
+    pub fn socket_override(&self) -> Option<PathBuf> {
+        non_empty(&self.socket_path).map(|s| PathBuf::from(s.strip_prefix("unix://").unwrap_or(s)))
+    }
+
+    /// Proxy environment variables for `podman` invocations (both cases, as tools disagree).
+    pub fn proxy_env(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        for (name, value) in [
+            ("HTTP_PROXY", &self.proxy.http),
+            ("HTTPS_PROXY", &self.proxy.https),
+            ("NO_PROXY", &self.proxy.no_proxy),
+        ] {
+            if let Some(v) = non_empty(value) {
+                env.push((name.to_owned(), v.to_owned()));
+                env.push((name.to_lowercase(), v.to_owned()));
+            }
+        }
+        env
+    }
+
+    pub fn startup(&self) -> Page {
+        Page::from_slug(&self.startup_page).unwrap_or(Page::Dashboard)
+    }
+}
+
+fn non_empty(s: &str) -> Option<&str> {
+    let s = s.trim();
+    (!s.is_empty()).then_some(s)
+}
+
+/// `<config dir>/skie/settings.json`, or `$SKIE_CONFIG_DIR/settings.json`.
+pub fn config_path() -> Option<PathBuf> {
+    let dir = match std::env::var_os("SKIE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => dirs::config_dir()?.join("skie"),
+    };
+    Some(dir.join("settings.json"))
+}
+
+/// The global holder: current settings plus where they are persisted.
+pub struct Store {
+    pub settings: Settings,
+    path: Option<PathBuf>,
+}
+
+impl Global for Store {}
+
+/// Loads settings, installs the global and applies engine-side overrides. Call once at startup.
+pub fn init(cx: &mut App) {
+    let path = config_path();
+    let settings = path.as_deref().map(Settings::load_from).unwrap_or_default();
+    apply_overrides(&settings);
+    cx.set_global(Store { settings, path });
+    // The window doesn't exist yet; `apply_appearance` runs again once it does.
+    let dark = get(cx).appearance.is_dark(cx.window_appearance());
+    theme::set_dark(dark);
+    Theme::change(mode(dark), None, cx);
+}
+
+pub fn get(cx: &App) -> &Settings {
+    &cx.global::<Store>().settings
+}
+
+/// Mutates settings and persists them if anything changed. Returns whether it changed.
+pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) -> bool {
+    let store = cx.global_mut::<Store>();
+    let before = store.settings.clone();
+    f(&mut store.settings);
+    if store.settings == before {
+        return false;
+    }
+    if let Some(path) = &store.path
+        && let Err(e) = store.settings.save_to(path)
+    {
+        eprintln!("skie: could not save {}: {e}", path.display());
+    }
+    true
+}
+
+fn mode(dark: bool) -> ThemeMode {
+    if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    }
+}
+
+/// Pushes the Podman binary and proxy preferences into `skie-podman`.
+pub fn apply_overrides(settings: &Settings) {
+    machine::set_podman_path(settings.podman_path_override());
+    machine::set_proxy_env(settings.proxy_env());
+}
+
+/// Resolves the appearance preference (consulting the OS for "System") and switches both Skie's
+/// palette and gpui-component's theme.
+pub fn apply_appearance(window: &mut Window, cx: &mut App) {
+    let dark = get(cx).appearance.is_dark(window.appearance());
+    theme::set_dark(dark);
+    Theme::change(mode(dark), Some(window), cx);
+}
+
+/// The Settings page. Owns the text inputs; the values themselves live in the global [`Store`].
+pub struct SettingsView {
+    engine: Entity<Engine>,
+    podman: Entity<InputState>,
+    socket: Entity<InputState>,
+    http: Entity<InputState>,
+    https: Entity<InputState>,
+    no_proxy: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+
+impl SettingsView {
+    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let s = get(cx).clone();
+        let input = |window: &mut Window, cx: &mut Context<Self>, value: &str, hint: &str| {
+            let (value, hint) = (value.to_owned(), hint.to_owned());
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(value)
+                    .placeholder(hint)
+            })
+        };
+        let podman = input(
+            window,
+            cx,
+            &s.podman_path,
+            "Auto-detect, e.g. /opt/podman/bin/podman",
+        );
+        let socket = input(
+            window,
+            cx,
+            &s.socket_path,
+            "Auto-discover, e.g. /run/user/1000/podman/podman.sock",
+        );
+        let http = input(window, cx, &s.proxy.http, "http://proxy.example.com:3128");
+        let https = input(window, cx, &s.proxy.https, "http://proxy.example.com:3128");
+        let no_proxy = input(
+            window,
+            cx,
+            &s.proxy.no_proxy,
+            "localhost,127.0.0.1,.internal",
+        );
+
+        let subs = [&podman, &socket, &http, &https, &no_proxy]
+            .into_iter()
+            .map(|state| {
+                cx.subscribe_in(state, window, |this, _, ev: &InputEvent, _, cx| match ev {
+                    // Persist as you type; touch the engine only once editing settles.
+                    InputEvent::Change => {
+                        this.sync_inputs(cx);
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => this.apply_engine(cx),
+                    InputEvent::Focus => {}
+                })
+            })
+            .collect();
+
+        Self {
+            engine,
+            podman,
+            socket,
+            http,
+            https,
+            no_proxy,
+            _subs: subs,
+        }
+    }
+
+    /// Copies the input boxes into the persisted settings.
+    fn sync_inputs(&mut self, cx: &mut Context<Self>) {
+        let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
+        let (podman, socket) = (read(&self.podman), read(&self.socket));
+        let (http, https, no_proxy) = (read(&self.http), read(&self.https), read(&self.no_proxy));
+        update(cx, |s| {
+            s.podman_path = podman;
+            s.socket_path = socket;
+            s.proxy = Proxy {
+                http,
+                https,
+                no_proxy,
+            };
+        });
+        cx.notify();
+    }
+
+    /// Re-applies binary/proxy/socket overrides and reconnects to the engine.
+    fn apply_engine(&mut self, cx: &mut Context<Self>) {
+        let settings = get(cx).clone();
+        apply_overrides(&settings);
+        self.engine.update(cx, |e, cx| e.reconnect(cx));
+        cx.notify();
+    }
+
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        update(cx, |s| *s = Settings::default());
+        for state in [
+            &self.podman,
+            &self.socket,
+            &self.http,
+            &self.https,
+            &self.no_proxy,
+        ] {
+            state.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        apply_appearance(window, cx);
+        self.apply_engine(cx);
+    }
+}
+
+/// A selectable pill, used for single-choice settings.
+fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(eid(id))
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .cursor_pointer()
+        .border_1()
+        .when(selected, |d| {
+            d.bg(theme::accent())
+                .border_color(theme::accent())
+                .text_color(theme::on_accent())
+        })
+        .when(!selected, |d| {
+            d.bg(theme::surface())
+                .border_color(theme::border())
+                .text_color(theme::text())
+                .hover(|s| s.bg(theme::surface_hover()))
+        })
+        .child(label.to_owned())
+}
+
+fn section(title: &str, hint: &str) -> Div {
+    card().gap_3().child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_dim())
+                    .child(hint.to_owned()),
+            ),
+    )
+}
+
+fn field(label: &str, input: &Entity<InputState>, note: Option<(String, gpui::Rgba)>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme::text_dim())
+                .child(label.to_owned()),
+        )
+        .child(Input::new(input))
+        .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = get(cx).clone();
+
+        let appearance = div().flex().gap_2().children(Appearance::ALL.map(|a| {
+            chip(
+                format!("appearance-{}", a.label()),
+                a.label(),
+                s.appearance == a,
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                update(cx, |s| s.appearance = a);
+                apply_appearance(window, cx);
+                cx.notify();
+            }))
+        }));
+
+        let poll = div()
+            .flex()
+            .gap_2()
+            .children(Settings::POLL_CHOICES.map(|secs| {
+                chip(
+                    format!("poll-{secs}"),
+                    &format!("{secs}s"),
+                    s.poll_interval_secs == secs,
+                )
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    update(cx, |s| s.poll_interval_secs = secs);
+                    cx.notify();
+                }))
+            }));
+
+        let startup = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(Page::ALL.map(|p| {
+                chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        update(cx, |s| s.startup_page = p.slug().to_owned());
+                        cx.notify();
+                    }),
+                )
+            }));
+
+        let podman_note = match (s.podman_path_override(), machine::find_podman()) {
+            (Some(want), Some(found)) if found == want => {
+                Some((format!("Using {}", found.display()), theme::green()))
+            }
+            (Some(want), found) => Some((
+                format!(
+                    "{} is not a file — {}",
+                    want.display(),
+                    found.map_or("podman was not found".to_owned(), |f| format!(
+                        "falling back to {}",
+                        f.display()
+                    ))
+                ),
+                theme::amber(),
+            )),
+            (None, Some(found)) => Some((
+                format!("Auto-detected {}", found.display()),
+                theme::text_faint(),
+            )),
+            (None, None) => Some(("Podman was not found on this machine".into(), theme::red())),
+        };
+        let socket_note = s.socket_override().map(|p| {
+            if p.exists() {
+                (format!("Using {}", p.display()), theme::green())
+            } else {
+                (format!("{} does not exist", p.display()), theme::amber())
+            }
+        });
+
+        let config_note = config_path()
+            .map(|p| format!("Saved automatically to {}", p.display()))
+            .unwrap_or_else(|| "No config directory available; settings are not persisted".into());
+
+        let reset = ui::button("settings-reset", "Reset to defaults", Kind::Subtle, false)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reset(window, cx)));
+
+        let body = div()
+            .id("settings-scroll")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                section("Appearance", "\"System\" follows your OS and switches live when it changes.")
+                    .child(appearance),
+            )
+            .child(
+                section(
+                    "Podman engine",
+                    "Overrides for locating Podman. Leave empty to auto-detect. Press Enter or leave the field to apply.",
+                )
+                .child(field("Podman binary", &self.podman, podman_note))
+                .child(field("API socket", &self.socket, socket_note)),
+            )
+            .child(
+                section(
+                    "Proxy",
+                    "Passed as HTTP_PROXY / HTTPS_PROXY / NO_PROXY to the podman commands Skie runs.",
+                )
+                .child(field("HTTP proxy", &self.http, None))
+                .child(field("HTTPS proxy", &self.https, None))
+                .child(field("No proxy", &self.no_proxy, None)),
+            )
+            .child(
+                section("Refresh interval", "How often containers, images and the rest are re-read from Podman.")
+                    .child(poll),
+            )
+            .child(section("Startup page", "The page Skie opens on launch.").child(startup))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .pb_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme::text_faint())
+                            .child(config_note),
+                    )
+                    .child(div().flex_none().child(reset)),
+            );
+
+        page("Settings", None, div(), body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("skie-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("settings.json")
+    }
+
+    #[test]
+    fn defaults_are_sensible() {
+        let s = Settings::default();
+        assert_eq!(s.appearance, Appearance::System);
+        assert_eq!(s.poll_interval(), Duration::from_secs(3));
+        assert_eq!(s.startup(), Page::Dashboard);
+        assert!(s.proxy_env().is_empty());
+        assert_eq!(s.podman_path_override(), None);
+    }
+
+    #[test]
+    fn json_round_trip() {
+        let s = Settings {
+            appearance: Appearance::Light,
+            podman_path: "/opt/podman/bin/podman".into(),
+            socket_path: "unix:///tmp/p.sock".into(),
+            proxy: Proxy {
+                http: "http://proxy:3128".into(),
+                https: String::new(),
+                no_proxy: "localhost".into(),
+            },
+            poll_interval_secs: 10,
+            startup_page: "containers".into(),
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"appearance\":\"light\""));
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.startup(), Page::Containers);
+        assert_eq!(back.socket_override(), Some(PathBuf::from("/tmp/p.sock")));
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"appearance":"dark"}"#).unwrap();
+        assert_eq!(s.appearance, Appearance::Dark);
+        assert_eq!(s.poll_interval_secs, Settings::DEFAULT_POLL_SECS);
+        // Unknown keys (e.g. from a newer version) are ignored.
+        let s: Settings = serde_json::from_str(r#"{"future":1,"proxy":{"http":"h"}}"#).unwrap();
+        assert_eq!(s.proxy.http, "h");
+        assert_eq!(s.proxy.https, "");
+    }
+
+    #[test]
+    fn unknown_startup_page_and_wild_interval_are_tamed() {
+        let s: Settings =
+            serde_json::from_str(r#"{"startup_page":"nope","poll_interval_secs":0}"#).unwrap();
+        assert_eq!(s.startup(), Page::Dashboard);
+        assert_eq!(s.poll_interval(), Duration::from_secs(1));
+        let s: Settings = serde_json::from_str(r#"{"poll_interval_secs":99999}"#).unwrap();
+        assert_eq!(s.poll_interval(), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn proxy_env_sets_both_cases_and_skips_blanks() {
+        let mut s = Settings::default();
+        s.proxy.http = " http://p:1 ".into();
+        s.proxy.no_proxy = "   ".into();
+        let env = s.proxy_env();
+        assert!(env.contains(&("HTTP_PROXY".into(), "http://p:1".into())));
+        assert!(env.contains(&("http_proxy".into(), "http://p:1".into())));
+        assert!(!env.iter().any(|(k, _)| k.eq_ignore_ascii_case("no_proxy")));
+    }
+
+    #[test]
+    fn save_then_load_and_bad_files() {
+        let path = temp_path("save");
+        let s = Settings {
+            appearance: Appearance::Dark,
+            poll_interval_secs: 5,
+            ..Settings::default()
+        };
+        s.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), s);
+
+        // Missing file -> defaults.
+        assert_eq!(
+            Settings::load_from(&path.with_file_name("absent.json")),
+            Settings::default()
+        );
+        // Corrupt file -> defaults, no panic.
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn appearance_resolves_against_the_os() {
+        assert!(Appearance::Dark.is_dark(WindowAppearance::Light));
+        assert!(!Appearance::Light.is_dark(WindowAppearance::Dark));
+        assert!(Appearance::System.is_dark(WindowAppearance::Dark));
+        assert!(Appearance::System.is_dark(WindowAppearance::VibrantDark));
+        assert!(!Appearance::System.is_dark(WindowAppearance::Light));
+    }
+}
