@@ -22,6 +22,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(3);
 pub enum Connection {
     Connecting,
     NoPodman,
+    /// Podman is installed, but this platform needs a VM and none exists yet.
+    NoMachine,
     MachineStopped(String),
     MachineStarting(String),
     Unreachable(String),
@@ -183,6 +185,35 @@ impl Engine {
         .detach();
     }
 
+    /// Runs a blocking `podman machine` operation (create, remove, set…) in the background,
+    /// marking `key` busy meanwhile, then reconnects. Errors surface through `last_error`.
+    pub fn machine_op(
+        &mut self,
+        key: impl Into<String>,
+        cx: &mut Context<Self>,
+        op: impl FnOnce() -> skie_podman::Result<()> + Send + 'static,
+    ) {
+        let key = key.into();
+        if !self.busy.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { op() }).await;
+            this.update(cx, |this, cx| {
+                this.busy.remove(&key);
+                if let Err(e) = result {
+                    this.last_error = Some(e.to_string());
+                }
+                this.client = None;
+                this.refresh(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn set_machine_running(&mut self, name: String, start: bool, cx: &mut Context<Self>) {
         let key = format!("machine:{name}");
         if !self.busy.insert(key.clone()) {
@@ -254,6 +285,7 @@ fn poll(previous: Option<Client>) -> PollResult {
     let Some(client) = client else {
         let default = machines.iter().find(|m| m.default).or(machines.first());
         let connection = match default {
+            None if machine::machines_supported() => Connection::NoMachine,
             Some(m) if m.starting => Connection::MachineStarting(m.name.clone()),
             Some(m) if !m.running => Connection::MachineStopped(m.name.clone()),
             _ => Connection::Unreachable("The Podman API socket could not be reached.".into()),

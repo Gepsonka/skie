@@ -9,7 +9,7 @@ cargo run            # launches the GPUI app (default member)
 cargo test --workspace
 ```
 
-Requires Podman (`podman machine start` on macOS/Windows). The toolchain is pinned in `rust-toolchain.toml`.
+Requires Podman. If it is missing, Skie shows install instructions; on macOS/Windows with no machine yet, it offers to create one (Podman Machines page: create, edit CPU/memory/disk, set default, remove). The toolchain is pinned in `rust-toolchain.toml`.
 GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to compile.
 
 ## Layout

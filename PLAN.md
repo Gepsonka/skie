@@ -42,7 +42,7 @@ skie/
 ```
 
 `Engine` is a single GPUI entity that owns the latest snapshot (`containers`, `images`, …), the
-connection state (`Connecting | NoPodman | MachineStopped | Running | Error`) and a poll loop.
+connection state (`Connecting | NoPodman | NoMachine | MachineStopped | Running | Error`) and a poll loop.
 Actions spawn background work, then trigger an immediate refresh. Later, polling is replaced by
 the `/libpod/events` stream.
 
@@ -62,7 +62,7 @@ the `/libpod/events` stream.
 - [x] Pull image (blocking, with in-band error reporting)
 - [x] Run image form: name, ports, env vars, command
 - [x] Extension host (QuickJS, Podman Desktop-style API subset) + Extensions page — see docs/extensions.md
-- [ ] Podman machine create/remove, resources (CPU/RAM/disk), set default
+- [x] Podman machine create/remove, resources (CPU/RAM/disk), set default
 - [ ] Container terminal (exec) and streaming logs (follow)
 - [ ] Pull progress, push, tag, build from Containerfile; run form volumes + network
 - [ ] Sort, multi-select with bulk actions
@@ -77,8 +77,8 @@ the `/libpod/events` stream.
 - [ ] Container stats (CPU/mem charts) and dashboard resource usage
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
 - [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
-- [ ] Onboarding: detect/install Podman, create the first machine
 - [x] Docker compatibility mode status/guidance + real Docker engine detection (`skie_podman::docker_compat`); toggling stays manual (needs root)
+- [x] Onboarding: detect/install Podman (install guidance), create the first machine
 - [ ] Extensions: providers API, configuration contributions, tray/menus, enable/disable, install from OCI image
 - [ ] WASM extension kind (wasmtime + WIT host API), alongside the JS host
 

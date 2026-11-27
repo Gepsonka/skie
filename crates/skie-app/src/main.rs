@@ -6,6 +6,7 @@ mod extensions;
 mod fmt;
 mod forms;
 mod kube;
+mod machines;
 mod pages;
 mod theme;
 mod ui;

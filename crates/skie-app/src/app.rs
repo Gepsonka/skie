@@ -15,6 +15,7 @@ use crate::{
     extensions::Extensions,
     forms,
     kube::KubeView,
+    machines::MachinesView,
     theme,
     ui::{self, Kind, eid},
 };
@@ -99,6 +100,7 @@ pub struct Skie {
     pub extensions: Entity<Extensions>,
     kube: Entity<KubeView>,
     docker: Entity<DockerView>,
+    pub machines_view: Entity<MachinesView>,
     pub route: Route,
     pub filter: Entity<InputState>,
     pub pull: Entity<InputState>,
@@ -119,6 +121,7 @@ impl Skie {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let pull = cx
             .new(|cx| InputState::new(window, cx).placeholder("Image to pull, e.g. nginx:alpine"));
+        let machines_view = cx.new(|cx| MachinesView::new(engine.clone(), window, cx));
         let subs = vec![
             cx.observe(&engine, |_, _, cx| cx.notify()),
             cx.observe(&extensions, |_, _, cx| cx.notify()),
@@ -150,6 +153,7 @@ impl Skie {
             extensions,
             kube,
             docker,
+            machines_view,
             route: Route::Page(page),
             filter,
             pull,
@@ -581,6 +585,7 @@ fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
         Connection::Running => (theme::green(), "Podman running".into()),
         Connection::Connecting => (theme::amber(), "Connecting…".into()),
         Connection::NoPodman => (theme::red(), "Podman not installed".into()),
+        Connection::NoMachine => (theme::amber(), "No machine".into()),
         Connection::MachineStopped(_) => (theme::gray(), "Machine stopped".into()),
         Connection::MachineStarting(_) => (theme::amber(), "Machine starting…".into()),
         Connection::Unreachable(_) => (theme::red(), "Engine unreachable".into()),

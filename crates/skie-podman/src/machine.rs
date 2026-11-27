@@ -30,6 +30,9 @@ pub struct Machine {
     pub disk_size: u64,
     #[serde(skip)]
     pub socket: Option<PathBuf>,
+    /// Whether containers run as root inside the VM (from `machine inspect`).
+    #[serde(skip)]
+    pub rootful: bool,
 }
 
 /// Podman versions disagree on whether sizes are JSON numbers or numeric strings.
@@ -68,9 +71,10 @@ pub fn find_podman() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn podman(args: &[&str]) -> Result<String> {
+fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let bin = find_podman().ok_or(Error::PodmanNotInstalled)?;
-    let out = Command::new(bin).args(args).output()?;
+    let out = Command::new(bin).args(&args).output()?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -92,17 +96,31 @@ pub fn list_machines() -> Result<Vec<Machine>> {
         serde_json::from_str(&podman(&["machine", "list", "--format", "json"])?)?;
     for m in &mut machines {
         m.name = m.name.trim_end_matches('*').to_owned();
-        m.socket = machine_socket(&m.name);
+        if let Some((socket, rootful)) = inspect_machine(&m.name) {
+            m.socket = socket;
+            m.rootful = rootful;
+        }
     }
     Ok(machines)
 }
 
-fn machine_socket(name: &str) -> Option<PathBuf> {
+/// Host-side API socket and rootful flag from `podman machine inspect`.
+fn inspect_machine(name: &str) -> Option<(Option<PathBuf>, bool)> {
     let json = podman(&["machine", "inspect", name]).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
-    v.pointer("/0/ConnectionInfo/PodmanSocket/Path")
+    parse_inspect(&json)
+}
+
+fn parse_inspect(json: &str) -> Option<(Option<PathBuf>, bool)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let socket = v
+        .pointer("/0/ConnectionInfo/PodmanSocket/Path")
         .and_then(|p| p.as_str())
-        .map(PathBuf::from)
+        .map(PathBuf::from);
+    let rootful = v
+        .pointer("/0/Rootful")
+        .and_then(|r| r.as_bool())
+        .unwrap_or(false);
+    Some((socket, rootful))
 }
 
 pub fn start_machine(name: &str) -> Result<()> {
@@ -111,6 +129,162 @@ pub fn start_machine(name: &str) -> Result<()> {
 
 pub fn stop_machine(name: &str) -> Result<()> {
     podman(&["machine", "stop", name]).map(|_| ())
+}
+
+/// Whether this platform runs Podman inside a VM managed by `podman machine`.
+/// On Linux Podman is native and no machine is needed.
+pub const fn machines_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Parameters for `podman machine init`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineSpec {
+    pub name: String,
+    pub cpus: u32,
+    /// Memory in MiB.
+    pub memory_mib: u64,
+    /// Disk size in GiB.
+    pub disk_gib: u64,
+    pub rootful: bool,
+    /// Start the machine as soon as it has been created.
+    pub start_now: bool,
+}
+
+impl Default for MachineSpec {
+    fn default() -> Self {
+        Self {
+            name: "podman-machine-default".into(),
+            cpus: 4,
+            memory_mib: 4096,
+            disk_gib: 100,
+            rootful: false,
+            start_now: true,
+        }
+    }
+}
+
+impl MachineSpec {
+    /// Checks the spec before shelling out so the user gets a precise message.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        validate_name(&self.name)?;
+        if self.cpus == 0 {
+            return Err("CPUs must be at least 1".into());
+        }
+        if self.memory_mib < 512 {
+            return Err("Memory must be at least 512 MiB".into());
+        }
+        if self.disk_gib == 0 {
+            return Err("Disk size must be at least 1 GiB".into());
+        }
+        Ok(())
+    }
+
+    /// The argument vector for `podman machine init`.
+    pub fn init_args(&self) -> Vec<String> {
+        let mut a: Vec<String> = ["machine", "init"].map(String::from).into();
+        a.push(format!("--cpus={}", self.cpus));
+        a.push(format!("--memory={}", self.memory_mib));
+        a.push(format!("--disk-size={}", self.disk_gib));
+        if self.rootful {
+            a.push("--rootful".into());
+        }
+        if self.start_now {
+            a.push("--now".into());
+        }
+        a.push(self.name.clone());
+        a
+    }
+}
+
+/// Resources that can be changed on an existing machine with `podman machine set`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineResources {
+    pub cpus: u32,
+    pub memory_mib: u64,
+    pub disk_gib: u64,
+    pub rootful: bool,
+}
+
+impl MachineResources {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        MachineSpec {
+            cpus: self.cpus,
+            memory_mib: self.memory_mib,
+            disk_gib: self.disk_gib,
+            ..MachineSpec::default()
+        }
+        .validate()
+    }
+
+    /// The argument vector for `podman machine set`.
+    pub fn set_args(&self, name: &str) -> Vec<String> {
+        vec![
+            "machine".into(),
+            "set".into(),
+            format!("--cpus={}", self.cpus),
+            format!("--memory={}", self.memory_mib),
+            format!("--disk-size={}", self.disk_gib),
+            format!("--rootful={}", self.rootful),
+            name.to_owned(),
+        ]
+    }
+}
+
+/// Machine names become file names and connection names: letters, digits, `_`, `.` and `-`,
+/// starting with an alphanumeric character.
+pub fn validate_name(name: &str) -> std::result::Result<(), String> {
+    let mut chars = name.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err("Name may only contain letters, digits, `_`, `.` and `-`, and must start with a letter or digit".into())
+    }
+}
+
+/// Creates a machine. Downloads the VM image on first use, so this can take minutes.
+pub fn create_machine(spec: &MachineSpec) -> Result<()> {
+    spec.validate().map_err(|stderr| Error::Command {
+        command: "machine init".into(),
+        stderr,
+    })?;
+    podman(&spec.init_args()).map(|_| ())
+}
+
+/// Deletes a machine (stopping it first if needed) together with its disk.
+pub fn remove_machine(name: &str) -> Result<()> {
+    podman(&["machine", "rm", "--force", name]).map(|_| ())
+}
+
+/// Changes CPUs / memory / disk / rootful of a stopped machine.
+pub fn set_machine_resources(name: &str, res: &MachineResources) -> Result<()> {
+    res.validate().map_err(|stderr| Error::Command {
+        command: "machine set".into(),
+        stderr,
+    })?;
+    podman(&res.set_args(name)).map(|_| ())
+}
+
+/// The `podman system connection` that points at a machine: rootful machines use `<name>-root`.
+pub fn connection_name(machine: &str, rootful: bool) -> String {
+    if rootful {
+        format!("{machine}-root")
+    } else {
+        machine.to_owned()
+    }
+}
+
+/// Makes a machine the default target of the `podman` CLI.
+pub fn set_default_connection(name: &str, rootful: bool) -> Result<()> {
+    podman(&[
+        "system".to_owned(),
+        "connection".into(),
+        "default".into(),
+        connection_name(name, rootful),
+    ])
+    .map(|_| ())
 }
 
 /// Where the Podman API socket should be on this host, best guess first.
@@ -148,5 +322,154 @@ mod tests {
         assert_eq!(ms[0].memory, 4_000_000_000);
         assert_eq!(ms[0].disk_size, 50_000_000_000);
         assert!(!ms[0].running);
+    }
+
+    #[test]
+    fn init_args_full() {
+        let spec = MachineSpec {
+            name: "skie-test".into(),
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 20,
+            rootful: true,
+            start_now: true,
+        };
+        assert_eq!(
+            spec.init_args(),
+            [
+                "machine",
+                "init",
+                "--cpus=2",
+                "--memory=2048",
+                "--disk-size=20",
+                "--rootful",
+                "--now",
+                "skie-test"
+            ]
+        );
+    }
+
+    #[test]
+    fn init_args_minimal() {
+        let spec = MachineSpec {
+            rootful: false,
+            start_now: false,
+            ..MachineSpec::default()
+        };
+        let args = spec.init_args();
+        assert!(!args.contains(&"--rootful".to_owned()));
+        assert!(!args.contains(&"--now".to_owned()));
+        assert_eq!(args.last().unwrap(), "podman-machine-default");
+    }
+
+    #[test]
+    fn set_args_pass_explicit_rootful_value() {
+        let res = MachineResources {
+            cpus: 3,
+            memory_mib: 3000,
+            disk_gib: 60,
+            rootful: false,
+        };
+        assert_eq!(
+            res.set_args("m"),
+            [
+                "machine",
+                "set",
+                "--cpus=3",
+                "--memory=3000",
+                "--disk-size=60",
+                "--rootful=false",
+                "m"
+            ]
+        );
+    }
+
+    #[test]
+    fn validation() {
+        assert!(MachineSpec::default().validate().is_ok());
+        let bad = |f: fn(&mut MachineSpec)| {
+            let mut s = MachineSpec::default();
+            f(&mut s);
+            s.validate().is_err()
+        };
+        assert!(bad(|s| s.name = String::new()));
+        assert!(bad(|s| s.name = "has space".into()));
+        assert!(bad(|s| s.name = "-lead".into()));
+        assert!(bad(|s| s.cpus = 0));
+        assert!(bad(|s| s.memory_mib = 100));
+        assert!(bad(|s| s.disk_gib = 0));
+        assert!(validate_name("skie-test_1.a").is_ok());
+    }
+
+    #[test]
+    fn connection_names() {
+        assert_eq!(connection_name("m", false), "m");
+        assert_eq!(connection_name("m", true), "m-root");
+    }
+
+    #[test]
+    fn parses_inspect() {
+        let json = r#"[{"ConnectionInfo":{"PodmanSocket":{"Path":"/tmp/a.sock"}},"Rootful":true}]"#;
+        let (socket, rootful) = parse_inspect(json).unwrap();
+        assert_eq!(socket, Some(PathBuf::from("/tmp/a.sock")));
+        assert!(rootful);
+        assert_eq!(parse_inspect("[{}]").unwrap(), (None, false));
+        assert!(parse_inspect("nope").is_none());
+    }
+
+    /// Real-podman lifecycle check on a throwaway machine. Run explicitly with
+    /// `cargo test -p skie-podman -- --ignored machine_lifecycle`. Never starts the machine
+    /// (only one can run at a time) and never touches other machines.
+    #[test]
+    #[ignore]
+    fn machine_lifecycle() {
+        const NAME: &str = "skie-test";
+        let find = || {
+            list_machines()
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == NAME)
+        };
+        assert!(find().is_none(), "{NAME} already exists; remove it first");
+        let default_before = list_machines()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.default)
+            .map(|m| (m.name, m.rootful));
+
+        let spec = MachineSpec {
+            name: NAME.into(),
+            cpus: 1,
+            memory_mib: 1024,
+            disk_gib: 10,
+            rootful: false,
+            start_now: false,
+        };
+        let result = (|| -> Result<()> {
+            create_machine(&spec)?;
+            let m = find().expect("machine listed after create");
+            assert_eq!(m.cpus, 1);
+            assert!(!m.running);
+            set_machine_resources(
+                NAME,
+                &MachineResources {
+                    cpus: 2,
+                    memory_mib: 2048,
+                    disk_gib: 12,
+                    rootful: true,
+                },
+            )?;
+            let m = find().unwrap();
+            assert_eq!((m.cpus, m.memory, m.rootful), (2, 2048 * 1024 * 1024, true));
+            Ok(())
+        })();
+        // Always clean up, then restore the previous default connection if creation changed it.
+        let removed = remove_machine(NAME);
+        if let Some((name, rootful)) = default_before {
+            set_default_connection(&name, rootful).unwrap();
+        }
+        result.unwrap();
+        removed.unwrap();
+        assert!(find().is_none());
     }
 }

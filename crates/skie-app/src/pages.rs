@@ -11,7 +11,9 @@ use skie_podman::{Client, models::ContainerState};
 use crate::{
     app::{DetailTab, Page, Route, Skie},
     engine::{Connection, Engine},
-    fmt, theme,
+    fmt,
+    machines::{install_guidance, welcome_card},
+    theme,
     ui::{
         Kind, W, badge, button, card, cell, code_block, eid, empty, kv, page, table, table_header,
         table_row, text_cell,
@@ -60,9 +62,19 @@ impl Skie {
     /// Shown on every page while the engine isn't connected.
     fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
         match &engine.connection {
-            Connection::NoPodman => empty(
-                "Podman is not installed",
-                "Install Podman from https://podman.io, then reopen Skie.",
+            Connection::NoPodman => install_guidance(&self.engine, cx),
+            Connection::NoMachine => welcome_card(
+                button(
+                    "onboarding-create-machine",
+                    "Create Podman machine",
+                    Kind::Primary,
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.go(Route::Page(Page::Machines), window, cx);
+                    this.machines_view
+                        .update(cx, |v, cx| v.open_create(window, cx));
+                })),
             ),
             Connection::MachineStopped(name) => {
                 let name = name.clone();
@@ -836,91 +848,8 @@ impl Skie {
         )
     }
 
-    pub fn machines(&self, engine: &Engine, cx: &Context<Self>) -> Div {
-        let body = if engine.machines.is_empty() {
-            empty(
-                "No Podman machines",
-                "On Linux Podman runs natively. On macOS and Windows, create one with `podman machine init`.",
-            )
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(engine.machines.iter().map(|m| {
-                    let name = m.name.clone();
-                    let busy = engine.is_busy(&format!("machine:{name}")) || m.starting;
-                    let (color, label) = if m.starting {
-                        (theme::amber(), "Starting")
-                    } else if m.running {
-                        (theme::green(), "Running")
-                    } else {
-                        (theme::gray(), "Stopped")
-                    };
-                    let running = m.running;
-                    card().child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_3()
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(m.name.clone()),
-                                            )
-                                            .child(badge(label, color))
-                                            .children(m.default.then(|| {
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme::text_faint())
-                                                    .child("default")
-                                            })),
-                                    )
-                                    .child(div().text_xs().text_color(theme::text_dim()).child(
-                                        format!(
-                                            "{} · {} CPUs · {} memory · {} disk",
-                                            m.vm_type,
-                                            m.cpus,
-                                            fmt::bytes(m.memory),
-                                            fmt::bytes(m.disk_size)
-                                        ),
-                                    )),
-                            )
-                            .child(
-                                button(
-                                    format!("machine-toggle-{}", m.name),
-                                    if running { "Stop" } else { "Start" },
-                                    if running { Kind::Subtle } else { Kind::Primary },
-                                    busy,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        let name = name.clone();
-                                        this.engine.update(cx, |e, cx| {
-                                            e.set_machine_running(name, !running, cx)
-                                        });
-                                    },
-                                )),
-                            ),
-                    )
-                }))
-        };
-        page(
-            "Podman Machines",
-            Some(format!("{} machine(s)", engine.machines.len())),
-            div(),
-            body,
-        )
+    pub fn machines(&self, _engine: &Engine, _cx: &Context<Self>) -> Div {
+        div().size_full().child(self.machines_view.clone())
     }
 
     pub fn extensions_page(&self, cx: &Context<Self>) -> Div {
