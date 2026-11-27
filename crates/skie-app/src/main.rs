@@ -1,3 +1,4 @@
+mod a11y;
 mod app;
 mod engine;
 mod extensions;
@@ -18,10 +19,13 @@ use crate::{app::Skie, engine::Engine, extensions::Extensions};
 actions!(skie, [Quit]);
 
 fn main() {
+    // Panics are always logged locally (~/.skie/crashes); nothing is uploaded.
+    skie_release::crash::install(env!("CARGO_PKG_VERSION"));
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            a11y::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
@@ -44,6 +48,7 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
+                    a11y::apply(window);
                     let engine = cx.new(Engine::new);
                     let provider = engine.read(cx).client_provider();
                     let extensions = cx.new(|cx| Extensions::new(provider, cx));

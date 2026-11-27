@@ -1,0 +1,88 @@
+<?xml version='1.0' encoding='windows-1252'?>
+<!--
+  WiX 3 source for the Skie MSI, in the layout cargo-wix expects (crates/skie-app/wix/main.wxs).
+
+    cargo install cargo-wix
+    cargo wix -p skie-app -N        (from the repo root, on Windows)
+
+  See packaging/README.md. NOTE: Skie on Windows additionally needs a named-pipe transport in
+  skie-podman before it can talk to Podman (see PLAN.md, "Windows"); this installer is ready
+  ahead of that work and has not been exercised on a Windows machine yet.
+
+  The UpgradeCode GUID must never change between releases. Component GUIDs are fixed for the
+  same reason.
+-->
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+  <Product
+    Id='*'
+    Name='Skie'
+    UpgradeCode='2A19B510-F2F0-4F59-A220-598B9D1AA42A'
+    Manufacturer='Skie contributors'
+    Language='1033'
+    Codepage='1252'
+    Version='$(var.Version)'>
+
+    <Package Id='*'
+      Keywords='Installer'
+      Description='Native desktop app for managing Podman'
+      Manufacturer='Skie contributors'
+      InstallerVersion='450'
+      Languages='1033'
+      Compressed='yes'
+      InstallScope='perMachine'
+      SummaryCodepage='1252'/>
+
+    <MajorUpgrade
+      Schedule='afterInstallInitialize'
+      DowngradeErrorMessage='A newer version of Skie is already installed. Setup will now exit.'/>
+
+    <Media Id='1' Cabinet='media1.cab' EmbedCab='yes' DiskPrompt='CD-ROM #1'/>
+    <Property Id='DiskPrompt' Value='Skie Installation'/>
+
+    <Directory Id='TARGETDIR' Name='SourceDir'>
+      <Directory Id='ProgramFiles64Folder' Name='PFiles'>
+        <Directory Id='APPLICATIONFOLDER' Name='Skie'>
+          <Component Id='binary0' Guid='1D84E216-EF95-428D-AC33-72A931B23EB4' Win64='yes'>
+            <File
+              Id='skieEXE'
+              Name='skie.exe'
+              DiskId='1'
+              Source='$(var.CargoTargetBinDir)\skie.exe'
+              KeyPath='yes'/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id='ProgramMenuFolder'>
+        <Component Id='StartMenuShortcut' Guid='0A367848-E77B-4A8B-B33C-47DE869CE78C' Win64='yes'>
+          <Shortcut
+            Id='SkieShortcut'
+            Name='Skie'
+            Description='Native desktop app for managing Podman'
+            Target='[#skieEXE]'
+            WorkingDirectory='APPLICATIONFOLDER'
+            Icon='SkieIcon'/>
+          <RemoveFolder Id='RemoveStartMenuShortcut' On='uninstall'/>
+          <RegistryValue Root='HKCU' Key='Software\Skie' Name='installed' Type='integer' Value='1' KeyPath='yes'/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature
+      Id='Binaries'
+      Title='Application'
+      Description='Installs skie.exe.'
+      Level='1'
+      ConfigurableDirectory='APPLICATIONFOLDER'
+      AllowAdvertise='no'
+      Display='expand'
+      Absent='disallow'>
+      <ComponentRef Id='binary0'/>
+      <ComponentRef Id='StartMenuShortcut'/>
+    </Feature>
+
+    <Icon Id='SkieIcon' SourceFile='wix\skie.ico'/>
+    <Property Id='ARPPRODUCTICON' Value='SkieIcon'/>
+
+    <UIRef Id='WixUI_FeatureTree'/>
+  </Product>
+</Wix>

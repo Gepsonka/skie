@@ -2,11 +2,12 @@
 
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription,
-    Task, Window, WindowControlArea, div, prelude::*, px,
+    Task, Window, WindowControlArea, div, prelude::*, px, rems,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
 use skie_podman::RunSpec;
+use skie_release::{Prefs, UpdateInfo};
 
 use crate::{
     engine::{Connection, Engine},
@@ -92,6 +93,8 @@ pub struct Skie {
     pub pull: Entity<InputState>,
     pub detail: Detail,
     pub run: Option<RunForm>,
+    /// A newer release found by the opt-in update check (shown as a dismissable toast).
+    pub update: Option<UpdateInfo>,
     _subs: Vec<Subscription>,
 }
 
@@ -144,10 +147,34 @@ impl Skie {
                 task: None,
             },
             run: None,
+            update: None,
             _subs: subs,
         };
+        this.check_for_update(cx);
         this.dev_open(window, cx);
         this
+    }
+
+    /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists.
+    /// It only shows a notice; Skie never downloads or installs updates itself.
+    fn check_for_update(&mut self, cx: &mut Context<Self>) {
+        if !Prefs::load().check_updates {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { skie_release::check_for_update(env!("CARGO_PKG_VERSION")) })
+                .await;
+            if let Ok(Some(info)) = found {
+                this.update(cx, |this, cx| {
+                    this.update = Some(info);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Dev convenience for screenshots: `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect]`.
@@ -506,6 +533,20 @@ impl Skie {
                     )),
                 )
             });
+        let update = self.update.clone().map(|info| {
+            toast(
+                theme::accent(),
+                format!("Skie {} is available: {}", info.version, info.url),
+            )
+            .child(
+                ui::button("dismiss-update", "Dismiss", Kind::Subtle, false).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.update = None;
+                        cx.notify();
+                    },
+                )),
+            )
+        });
         div()
             .absolute()
             .bottom_4()
@@ -514,6 +555,7 @@ impl Skie {
             .flex()
             .flex_col()
             .gap_2()
+            .children(update)
             .children(engine_err)
             .children(notices)
     }
@@ -552,7 +594,7 @@ impl Render for Skie {
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .child(self.sidebar(cx))
             .child(
                 div()

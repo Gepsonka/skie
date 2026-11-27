@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.skie.Skie</id>
+  <name>Skie</name>
+  <summary>Native desktop app for managing Podman</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>Skie is a fast, GPU-rendered desktop app for managing Podman containers, images, pods,
+    volumes, networks and machines, written in Rust with GPUI.</p>
+  </description>
+  <launchable type="desktop-id">skie.desktop</launchable>
+  <categories>
+    <category>Development</category>
+    <category>System</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

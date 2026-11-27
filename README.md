@@ -17,9 +17,33 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 - `crates/skie-podman` – libpod REST client over the unix socket, models, `podman machine` helpers
 - `crates/skie-extensions` – QuickJS extension host
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
+- `crates/skie-release` – opt-in update check and local crash logs
+- `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
 Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect]` / `SKIE_OPEN=run:<image>` open a view directly; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
 
 ## Extensions
 
 JavaScript extensions (Podman Desktop-style `package.json` + CommonJS entry) load from `~/.skie/extensions`. See [docs/extensions.md](docs/extensions.md).
+
+## Distribution
+
+```bash
+packaging/macos/build-app.sh && packaging/macos/make-dmg.sh   # dist/Skie.app and a DMG
+```
+
+Linux (`.deb`/`.rpm`/AppImage), Windows (MSI), signing/notarization env vars and the GitHub Actions
+workflows are described in [packaging/README.md](packaging/README.md). CI runs fmt, clippy and tests on
+macOS and Linux; pushing a `v*` tag builds and attaches release artifacts.
+
+## Privacy: updates and crash logs
+
+Skie makes no network requests of its own except those you trigger. Two opt-ins live in
+`~/.skie/privacy.json` (both default to `false`): `check_updates` asks GitHub's releases API whether a
+newer version exists and only shows a notice (nothing is downloaded or installed), and `crash_reports`
+is reserved for a future uploader. Panics are always written to `~/.skie/crashes/` locally.
+
+## Accessibility
+
+Text scales with cmd/ctrl `=` / `-` / `0` (or `SKIE_TEXT_SCALE=1.25`). Known gaps are listed in
+[docs/accessibility.md](docs/accessibility.md).
