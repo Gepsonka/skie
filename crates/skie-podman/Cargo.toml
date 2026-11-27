@@ -7,9 +7,21 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 httparse.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+
+# Credentials live in the OS keychain; pick the native store per platform. (On Linux this is the
+# kernel keyutils store for now; Secret Service needs a newer openssl than the registry offers.)
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { workspace = true, features = ["windows-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { workspace = true, features = ["linux-native"] }

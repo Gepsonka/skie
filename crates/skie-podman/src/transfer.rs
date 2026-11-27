@@ -54,6 +54,16 @@ impl Client {
     pub fn pull_image_with_progress(
         &self,
         reference: &str,
+        on_progress: impl FnMut(&TransferProgress),
+    ) -> Result<TransferProgress> {
+        self.pull_image_with_progress_auth(reference, None, on_progress)
+    }
+
+    /// Like [`Client::pull_image_with_progress`], authenticating with stored registry credentials.
+    pub fn pull_image_with_progress_auth(
+        &self,
+        reference: &str,
+        auth: Option<&crate::registry::RegistryAuth>,
         mut on_progress: impl FnMut(&TransferProgress),
     ) -> Result<TransferProgress> {
         let reference = qualify_image_ref(reference);
@@ -61,7 +71,11 @@ impl Client {
             "{API_PREFIX}/images/create?fromImage={}",
             url_encode(&reference)
         );
-        self.run_transfer("POST", &target, &[], &mut on_progress)
+        let headers: Vec<(&str, String)> = auth
+            .iter()
+            .map(|a| ("X-Registry-Auth", a.header_value()))
+            .collect();
+        self.run_transfer("POST", &target, &headers, &mut on_progress)
     }
 
     /// Pushes `source` to a registry, reporting progress as it streams.

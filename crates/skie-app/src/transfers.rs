@@ -157,8 +157,15 @@ impl Transfers {
             TransferProgress::default(),
             cx,
             move |slot| {
+                // Stored keychain credentials for this registry, if any.
+                let auth = skie_podman::registry::Credentials::system()
+                    .auth_for_reference(&reference)
+                    .ok()
+                    .flatten();
                 client
-                    .pull_image_with_progress(&reference, |p| lock(&slot).value = p.clone())
+                    .pull_image_with_progress_auth(&reference, auth.as_ref(), |p| {
+                        lock(&slot).value = p.clone()
+                    })
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             },

@@ -1,5 +1,6 @@
 mod a11y;
 mod app;
+mod compose;
 mod docker;
 mod engine;
 mod extensions;
@@ -14,9 +15,11 @@ mod networks;
 mod pages;
 mod palette;
 mod pods;
+mod registries;
 mod resources;
 mod settings;
 mod sort;
+mod stats;
 mod task_ui;
 mod tasks;
 mod theme;

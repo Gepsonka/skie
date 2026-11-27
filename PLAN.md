@@ -75,9 +75,9 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 ### M2 — Parity with Podman Desktop core
 - [x] Pods: create (name, ports, adopt existing containers), details (containers, inspect), "Generate Kube" (view / copy / save), "Play Kube" (paste or open a file)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
-- [ ] Compose: detect `compose` projects, group containers, up/down
-- [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
-- [ ] Container stats (CPU/mem charts) and dashboard resource usage
+- [x] Compose: detect `compose` projects from labels, group containers, up/down (via `podman compose`) and start/stop/restart/remove (API)
+- [x] Registries: credentials (system keychain), `X-Registry-Auth` for pull/push, search Docker Hub / Quay, pull from search
+- [x] Container stats (CPU/mem/network charts) and dashboard resource usage (polled)
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
 - [x] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence (`settings.json` in the OS config dir; polling interval + startup page too)
 - [x] Docker compatibility mode status/guidance + real Docker engine detection (`skie_podman::docker_compat`); toggling stays manual (needs root)

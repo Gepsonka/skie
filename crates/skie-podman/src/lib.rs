@@ -3,6 +3,7 @@
 mod body_stream;
 mod build;
 mod client;
+pub mod compose;
 pub mod docker_compat;
 mod error;
 pub mod events;
@@ -14,7 +15,9 @@ pub mod models;
 mod networks;
 mod pods;
 mod progress;
+pub mod registry;
 mod run_spec;
+pub mod stats;
 mod stream;
 #[cfg(test)]
 mod testutil;

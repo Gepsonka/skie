@@ -207,8 +207,23 @@ impl Client {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<http::Response> {
+        self.send_with_headers(method, target, &[], body, timeout)
+    }
+
+    pub(crate) fn send_with_headers(
+        &self,
+        method: &str,
+        target: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<http::Response> {
         let target = format!("{API_PREFIX}{target}");
-        let resp = http::request(&self.socket, method, &target, body, timeout)?;
+        let resp = if headers.is_empty() {
+            http::request(&self.socket, method, &target, body, timeout)?
+        } else {
+            http::request_with_headers(&self.socket, method, &target, headers, body, timeout)?
+        };
         Self::check(resp)
     }
 

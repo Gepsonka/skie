@@ -195,6 +195,7 @@ impl Skie {
                             String::new(),
                         )),
                 )
+                .child(self.dashboard_usage(engine, cx))
                 .child(
                     card()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Engine"))
@@ -488,7 +489,7 @@ impl Skie {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                card()
+                let details = card()
                     .child(kv("State", label))
                     .child(kv("Name", c.name()))
                     .child(kv("ID", c.id.clone()))
@@ -511,7 +512,19 @@ impl Skie {
                         },
                     ))
                     .child(kv("Created", fmt::ago(c.created_unix().unwrap_or(0))))
-                    .child(kv("Labels", c.labels.len().to_string()))
+                    .child(kv("Labels", c.labels.len().to_string()));
+                div().flex().flex_col().flex_1().min_h_0().child(
+                    div()
+                        .id("summary")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .gap_3()
+                        .child(self.container_stats_panel(&c.id, c.is_running(), cx))
+                        .child(details),
+                )
             }
             DetailTab::Logs => self.container_logs(cx),
             DetailTab::Terminal => match &self.detail.terminal {

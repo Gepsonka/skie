@@ -28,9 +28,11 @@ use crate::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, OpenPalette, OpenSettings, Palette, Refresh,
     },
+    registries::Registries,
     resources::Resources,
     settings::{self, SettingsView},
     sort::ListState,
+    stats::StatsStore,
     tasks::TaskRecord,
     theme,
     transfers::Transfers,
@@ -51,10 +53,12 @@ pub enum Page {
     Tasks,
     Extensions,
     Settings,
+    Compose,
+    Registries,
 }
 
 impl Page {
-    pub const ALL: [Page; 12] = [
+    pub const ALL: [Page; 14] = [
         Page::Dashboard,
         Page::Containers,
         Page::Images,
@@ -65,6 +69,8 @@ impl Page {
         Page::Kubernetes,
         Page::Docker,
         Page::Tasks,
+        Page::Compose,
+        Page::Registries,
         Page::Extensions,
         Page::Settings,
     ];
@@ -81,6 +87,8 @@ impl Page {
             Page::Kubernetes => "Kubernetes",
             Page::Docker => "Docker Compatibility",
             Page::Tasks => "Tasks",
+            Page::Compose => "Compose",
+            Page::Registries => "Registries",
             Page::Extensions => "Extensions",
             Page::Settings => "Settings",
         }
@@ -99,6 +107,8 @@ impl Page {
             Page::Kubernetes => "kubernetes",
             Page::Docker => "docker",
             Page::Tasks => "tasks",
+            Page::Compose => "compose",
+            Page::Registries => "registries",
             Page::Extensions => "extensions",
             Page::Settings => "settings",
         }
@@ -191,6 +201,8 @@ pub struct Skie {
     pub transfers: Entity<Transfers>,
     /// Pods / volumes / networks pages: forms, detail tabs, loaded text (see resources.rs).
     pub res: Resources,
+    pub registries: Entity<Registries>,
+    pub stats: Entity<StatsStore>,
     _subs: Vec<Subscription>,
 }
 
@@ -208,6 +220,9 @@ impl Skie {
         let settings_view = cx.new(|cx| SettingsView::new(engine.clone(), window, cx));
         let focus = cx.focus_handle();
         let transfers = cx.new(|_| Transfers::new());
+        let registries = cx.new(|cx| Registries::new(window, cx));
+        let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
+        let search_input = registries.read(cx).search.clone();
         let subs = vec![
             // Follow the OS light/dark switch live while the preference is "System".
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -215,6 +230,13 @@ impl Skie {
             }),
             cx.observe(&engine, |_, _, cx| cx.notify()),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
+            cx.observe(&registries, |_, _, cx| cx.notify()),
+            cx.observe(&stats, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.search_registry(cx);
+                }
+            }),
             cx.observe(&extensions, |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |_, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -266,11 +288,14 @@ impl Skie {
             ops_form: None,
             transfers,
             res: Resources::default(),
+            registries,
+            stats,
             _subs: subs,
         };
         settings::apply_appearance(window, cx);
         this.focus.focus(window);
         this.check_for_update(cx);
+        this.sync_stats(cx);
         this.dev_open(window, cx);
         this
     }
@@ -387,6 +412,7 @@ impl Skie {
             _ => None,
         };
         self.route = route;
+        self.sync_stats(cx);
         if let Some(id) = container {
             self.watch_container(id, cx);
         }
@@ -614,6 +640,7 @@ impl Skie {
                 Page::Pods => Some(snap.pods.len()),
                 Page::Volumes => Some(snap.volumes.len()),
                 Page::Networks => Some(snap.networks.len()),
+                Page::Compose => Some(crate::compose::project_count(engine)),
                 Page::Extensions => Some(ext.list.len()),
                 Page::Tasks => Some(engine.tasks.running()).filter(|n| *n > 0),
                 _ => None,
@@ -876,6 +903,8 @@ impl Render for Skie {
             Route::Page(Page::Kubernetes) => div().size_full().child(self.kube.clone()),
             Route::Page(Page::Docker) => div().size_full().child(self.docker.clone()),
             Route::Page(Page::Tasks) => self.tasks_page(cx),
+            Route::Page(Page::Compose) => self.compose_page(engine, cx),
+            Route::Page(Page::Registries) => self.registries_page(engine, cx),
             Route::Page(Page::Extensions) => self.extensions_page(cx),
             Route::Page(Page::Settings) => div().size_full().child(self.settings.clone()),
             Route::Container(id) => self.container_detail(&id, engine, cx),
