@@ -69,8 +69,8 @@ the `/libpod/events` stream.
 - [ ] Events stream (`/libpod/events`) instead of polling
 
 ### M2 — Parity with Podman Desktop core
-- [ ] Pods: create, details; "Generate Kube" / "Play Kube"
-- [ ] Volumes & networks: create, inspect, prune
+- [x] Pods: create (name, ports, adopt existing containers), details (containers, inspect), "Generate Kube" (view / copy / save), "Play Kube" (paste or open a file)
+- [x] Volumes & networks: create, details (inspect, used-by containers), prune
 - [ ] Compose: detect `compose` projects, group containers, up/down
 - [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
 - [ ] Container stats (CPU/mem charts) and dashboard resource usage

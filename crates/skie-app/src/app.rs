@@ -11,7 +11,9 @@ use skie_podman::RunSpec;
 use crate::{
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms, theme,
+    forms,
+    resources::Resources,
+    theme,
     ui::{self, Kind, eid},
 };
 
@@ -58,6 +60,13 @@ pub enum Route {
     Page(Page),
     Container(String),
     Run(String),
+    Pod(String),
+    PodCreate,
+    PlayKube,
+    Volume(String),
+    VolumeCreate,
+    Network(String),
+    NetworkCreate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +101,8 @@ pub struct Skie {
     pub pull: Entity<InputState>,
     pub detail: Detail,
     pub run: Option<RunForm>,
+    /// Pods / volumes / networks pages: forms, detail tabs, loaded text (see resources.rs).
+    pub res: Resources,
     _subs: Vec<Subscription>,
 }
 
@@ -144,13 +155,15 @@ impl Skie {
                 task: None,
             },
             run: None,
+            res: Resources::default(),
             _subs: subs,
         };
         this.dev_open(window, cx);
         this
     }
 
-    /// Dev convenience for screenshots: `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect]`.
+    /// Dev convenience for screenshots: `SKIE_OPEN=run:nginx`, `container:<name>[:logs|inspect]`,
+    /// `volume:<name>`, `network:<name>`, `pod-create`, `play-kube`, `volume-create`, `network-create`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -158,6 +171,12 @@ impl Skie {
         let mut parts = spec.splitn(3, ':');
         match (parts.next(), parts.next()) {
             (Some("run"), Some(image)) => self.go(Route::Run(image.to_owned()), window, cx),
+            (Some("pod-create"), _) => self.go(Route::PodCreate, window, cx),
+            (Some("play-kube"), _) => self.go(Route::PlayKube, window, cx),
+            (Some("volume-create"), _) => self.go(Route::VolumeCreate, window, cx),
+            (Some("network-create"), _) => self.go(Route::NetworkCreate, window, cx),
+            (Some("volume"), Some(name)) => self.go(Route::Volume(name.to_owned()), window, cx),
+            (Some("network"), Some(name)) => self.go(Route::Network(name.to_owned()), window, cx),
             (Some("container"), Some(name)) => {
                 let tab = match parts.next() {
                     Some("logs") => DetailTab::Logs,
@@ -206,6 +225,7 @@ impl Skie {
         self.detail.logs = None;
         self.detail.inspect = None;
         self.run = None;
+        self.res = Resources::default();
         if let Route::Run(image) = &route {
             self.run = Some(RunForm {
                 image: cx.new(|cx| {
@@ -232,6 +252,7 @@ impl Skie {
         if let Some(id) = container {
             self.watch_container(id, cx);
         }
+        self.enter_resource_route(window, cx);
         cx.notify();
     }
 
@@ -342,6 +363,9 @@ impl Skie {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
             Route::Run(_) => Page::Images,
+            Route::Pod(_) | Route::PodCreate | Route::PlayKube => Page::Pods,
+            Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
+            Route::Network(_) | Route::NetworkCreate => Page::Networks,
         }
     }
 
@@ -544,6 +568,13 @@ impl Render for Skie {
             Route::Page(Page::Extensions) => self.extensions_page(cx),
             Route::Container(id) => self.container_detail(&id, engine, cx),
             Route::Run(_) => self.run_form(cx),
+            Route::Pod(id) => self.pod_detail(&id, engine, cx),
+            Route::PodCreate => self.pod_create(engine, cx),
+            Route::PlayKube => self.play_kube_form(cx),
+            Route::Volume(name) => self.volume_detail(&name, engine, cx),
+            Route::VolumeCreate => self.volume_create(cx),
+            Route::Network(name) => self.network_detail(&name, engine, cx),
+            Route::NetworkCreate => self.network_create(cx),
         };
 
         div()

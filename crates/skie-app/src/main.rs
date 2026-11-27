@@ -3,9 +3,13 @@ mod engine;
 mod extensions;
 mod fmt;
 mod forms;
+mod networks;
 mod pages;
+mod pods;
+mod resources;
 mod theme;
 mod ui;
+mod volumes;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,

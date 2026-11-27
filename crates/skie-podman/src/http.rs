@@ -29,6 +29,18 @@ pub fn request(
     body: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Response> {
+    request_typed(socket, method, target, body, "application/json", timeout)
+}
+
+/// Like [`request`], with an explicit `Content-Type` for the body (e.g. `application/yaml`).
+pub fn request_typed(
+    socket: &Path,
+    method: &str,
+    target: &str,
+    body: Option<&[u8]>,
+    content_type: &str,
+    timeout: Duration,
+) -> Result<Response> {
     let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
@@ -41,7 +53,7 @@ pub fn request(
     );
     match body {
         Some(b) => head.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
             b.len()
         )),
         None if matches!(method, "POST" | "PUT") => head.push_str("Content-Length: 0\r\n\r\n"),
