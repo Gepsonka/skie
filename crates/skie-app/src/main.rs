@@ -1,5 +1,6 @@
 mod a11y;
 mod app;
+mod background;
 mod compose;
 mod docker;
 mod engine;
@@ -38,57 +39,79 @@ use gpui::{
 };
 use gpui_component::Root;
 
-use crate::{app::Skie, engine::Engine, extensions::Extensions};
+use crate::{app::Skie, background::Core, engine::Engine, extensions::Extensions};
 
 actions!(skie, [Quit]);
+
+/// Opens the main window onto the shared engine and extension host. The engine outlives any one
+/// window, so closing and reopening it loses nothing.
+pub(crate) fn open_main_window(cx: &mut App) {
+    let core = cx.global::<Core>().clone();
+    let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(820.), px(520.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Skie".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(18.))),
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            a11y::apply(window);
+            settings::apply_appearance(window, cx);
+            let view = cx.new(|cx| Skie::new(core.engine, core.extensions, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    );
+    if let Err(e) = opened {
+        eprintln!("skie: failed to open the main window: {e}");
+    }
+}
 
 fn main() {
     // Panics are always logged locally (~/.skie/crashes); nothing is uploaded.
     skie_release::crash::install(env!("CARGO_PKG_VERSION"));
-    Application::new()
-        .with_assets(gpui_component_assets::Assets)
-        .run(|cx: &mut App| {
-            gpui_component::init(cx);
-            a11y::init(cx);
-            settings::init(cx);
+    let app = Application::new().with_assets(gpui_component_assets::Assets);
+    // Clicking the dock icon with no window open brings one back.
+    app.on_reopen(background::show_window);
+    app.run(|cx: &mut App| {
+        gpui_component::init(cx);
+        a11y::init(cx);
+        settings::init(cx);
 
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
-            palette::bind_keys(cx);
-            cx.set_menus(vec![Menu {
-                name: "Skie".into(),
-                items: vec![MenuItem::action("Quit Skie", Quit)],
-            }]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+        palette::bind_keys(cx);
+        cx.set_menus(vec![Menu {
+            name: "Skie".into(),
+            items: vec![MenuItem::action("Quit Skie", Quit)],
+        }]);
 
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(820.), px(520.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Skie".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.), px(18.))),
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    a11y::apply(window);
-                    let engine = cx.new(Engine::new);
-                    let provider = engine.read(cx).client_provider();
-                    let extensions = cx.new(|cx| Extensions::new(provider, cx));
-                    let view = cx.new(|cx| Skie::new(engine, extensions, window, cx));
-                    cx.new(|cx| Root::new(view, window, cx))
-                },
-            )
-            .expect("failed to open the main window");
+        let engine = cx.new(Engine::new);
+        let provider = engine.read(cx).client_provider();
+        let extensions = cx.new(|cx| Extensions::new(provider, cx));
+        background::init(cx, Core { engine, extensions });
 
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+        let args: Vec<String> = std::env::args().collect();
+        if !background::start_hidden(&args, background::tray_active(cx)) {
+            open_main_window(cx);
+        }
+
+        cx.on_window_closed(|cx| {
+            let run_in_background = settings::get(cx).run_in_background;
+            if cx.windows().is_empty()
+                && background::quit_when_last_window_closes(
+                    run_in_background,
+                    background::tray_active(cx),
+                )
+            {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
 }

@@ -84,9 +84,13 @@ The **Kubernetes** page reads `$KUBECONFIG` (else `~/.kube/config`), lists conte
 ## Docker compatibility
 
 The **Docker Compatibility** page probes `$DOCKER_HOST`, `/var/run/docker.sock` and the usual Docker Desktop / Colima / Rancher Desktop / OrbStack sockets with `GET /version` and tells you whether `docker` talks to Podman, a real Docker engine, or nothing, with copy-paste steps (`sudo podman-mac-helper install` on macOS, `podman.socket` + `podman-docker` on Linux). Detection is read-only; real Docker daemons are collected in `docker_compat::Compat::docker_engines()` so the engine abstraction can target them later.
+## Background mode
+
+Like Podman Desktop, Skie can keep working with its window closed. On macOS and Windows a tray (menu bar) icon shows Podman's status — hollow ring when the engine is down, filled when it is running — with a menu to show the window, start or stop each Podman machine, and quit. Closing the window leaves Skie running (the engine, event stream and running tasks live at app level, so reopening loses nothing); on macOS the dock icon also reopens it. Optional **start at login** installs a launchd agent (macOS), an XDG autostart entry (Linux) or a `Run` registry value (Windows), with **start hidden** to go straight to the tray (`skie --background`). While Skie isn't focused you get a desktop notification when a long task finishes or fails and when Podman stops. All of it is under **Settings → Background**; Linux has no tray, so there Skie quits when its window closes.
+
 ## Settings, themes and shortcuts
 
-Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light* or *Dark*; every color goes through `theme.rs` tokens, which resolve against the active palette.
+Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page, background mode) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light* or *Dark*; every color goes through `theme.rs` tokens, which resolve against the active palette.
 
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |

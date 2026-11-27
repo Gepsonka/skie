@@ -16,12 +16,14 @@ use gpui::{
 use gpui_component::{
     Theme, ThemeMode,
     input::{Input, InputEvent, InputState},
+    switch::Switch,
 };
 use serde::{Deserialize, Serialize};
 use skie_podman::machine;
 
 use crate::{
     app::Page,
+    background,
     engine::Engine,
     theme,
     ui::{self, Kind, card, eid, page},
@@ -82,6 +84,16 @@ pub struct Settings {
     pub poll_interval_secs: u64,
     /// Slug of the page shown at launch (see [`Page::slug`]).
     pub startup_page: String,
+    /// Closing the window leaves Skie running (tray / menu bar, or the dock on macOS).
+    pub run_in_background: bool,
+    /// Show the tray (menu bar) icon. Ignored on platforms without one.
+    pub show_tray_icon: bool,
+    /// Launch Skie when you log in.
+    pub start_at_login: bool,
+    /// When launched at login, go straight to the tray without opening a window.
+    pub start_hidden: bool,
+    /// Desktop notifications for finished tasks and engine changes while Skie isn't focused.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -93,6 +105,11 @@ impl Default for Settings {
             proxy: Proxy::default(),
             poll_interval_secs: Self::DEFAULT_POLL_SECS,
             startup_page: Page::Dashboard.slug().to_owned(),
+            run_in_background: true,
+            show_tray_icon: true,
+            start_at_login: false,
+            start_hidden: false,
+            notifications: true,
         }
     }
 }
@@ -246,6 +263,8 @@ pub struct SettingsView {
     http: Entity<InputState>,
     https: Entity<InputState>,
     no_proxy: Entity<InputState>,
+    /// Why the last background change (login item) didn't apply, if it didn't.
+    background_note: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -302,6 +321,7 @@ impl SettingsView {
             http,
             https,
             no_proxy,
+            background_note: None,
             _subs: subs,
         }
     }
@@ -344,7 +364,50 @@ impl SettingsView {
         }
         apply_appearance(window, cx);
         self.apply_engine(cx);
+        self.apply_background(cx);
     }
+
+    /// Applies tray / login-item changes and remembers a failure to show under the toggles.
+    fn apply_background(&mut self, cx: &mut Context<Self>) {
+        self.background_note = background::settings_changed(cx).err();
+        cx.notify();
+    }
+}
+
+/// A labelled switch row. `id` doubles as the test selector.
+fn toggle(
+    id: &str,
+    label: &str,
+    hint: &str,
+    on: bool,
+    handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    let selector = id.to_owned();
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().text_sm().child(label.to_owned()))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_dim())
+                        .child(hint.to_owned()),
+                ),
+        )
+        .child(
+            div().flex_none().debug_selector(move || selector).child(
+                Switch::new(eid(id.to_owned()))
+                    .checked(on)
+                    .on_click(handler),
+            ),
+        )
 }
 
 /// A selectable pill, used for single-choice settings.
@@ -453,6 +516,73 @@ impl Render for SettingsView {
                 )
             }));
 
+        let bg_toggle =
+            |id: &'static str, label: &str, hint: &str, on: bool, set: fn(&mut Settings, bool)| {
+                toggle(
+                    id,
+                    label,
+                    hint,
+                    on,
+                    cx.listener(move |this, checked: &bool, _, cx| {
+                        let checked = *checked;
+                        update(cx, |s| set(s, checked));
+                        this.apply_background(cx);
+                    }),
+                )
+            };
+        let tray_word = if cfg!(target_os = "macos") {
+            "menu bar"
+        } else {
+            "system tray"
+        };
+        let mut background = section(
+            "Background",
+            "Keep Skie working with its window closed, like Podman Desktop.",
+        )
+        .child(bg_toggle(
+            "bg-run",
+            "Keep running when the window closes",
+            "Tasks finish and Podman stays watched; reopen from the tray or dock.",
+            s.run_in_background,
+            |s, v| s.run_in_background = v,
+        ));
+        if background::Tray::supported() {
+            background = background.child(bg_toggle(
+                "bg-tray",
+                &format!("Show {tray_word} icon"),
+                "Shows Podman's status and lets you start or stop machines.",
+                s.show_tray_icon,
+                |s, v| s.show_tray_icon = v,
+            ));
+        }
+        background = background
+            .child(bg_toggle(
+                "bg-login",
+                "Start Skie at login",
+                "Adds a login item for this app.",
+                s.start_at_login,
+                |s, v| s.start_at_login = v,
+            ))
+            .child(bg_toggle(
+                "bg-hidden",
+                "Start hidden",
+                "At login, open straight to the tray without a window.",
+                s.start_hidden,
+                |s, v| s.start_hidden = v,
+            ))
+            .child(bg_toggle(
+                "bg-notify",
+                "Desktop notifications",
+                "Tell me when a long task finishes or fails and when Podman stops, while Skie is in the background.",
+                s.notifications,
+                |s, v| s.notifications = v,
+            ))
+            .children(
+                self.background_note
+                    .clone()
+                    .map(|n| div().text_xs().text_color(theme::red()).child(n)),
+            );
+
         let podman_note = match (s.podman_path_override(), machine::find_podman()) {
             (Some(want), Some(found)) if found == want => {
                 Some((format!("Using {}", found.display()), theme::green()))
@@ -500,6 +630,7 @@ impl Render for SettingsView {
                 section("Appearance", "\"System\" follows your OS and switches live when it changes.")
                     .child(appearance),
             )
+            .child(background)
             .child(
                 section(
                     "Podman engine",
@@ -561,6 +692,8 @@ mod tests {
         assert_eq!(s.appearance, Appearance::System);
         assert_eq!(s.poll_interval(), Duration::from_secs(3));
         assert_eq!(s.startup(), Page::Dashboard);
+        assert!(s.run_in_background && s.show_tray_icon && s.notifications);
+        assert!(!s.start_at_login && !s.start_hidden);
         assert!(s.proxy_env().is_empty());
         assert_eq!(s.podman_path_override(), None);
     }
@@ -578,6 +711,11 @@ mod tests {
             },
             poll_interval_secs: 10,
             startup_page: "containers".into(),
+            run_in_background: false,
+            show_tray_icon: false,
+            start_at_login: true,
+            start_hidden: true,
+            notifications: false,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"appearance\":\"light\""));

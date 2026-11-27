@@ -241,6 +241,8 @@ fn isolate_environment() {
         unsafe {
             std::env::set_var("KUBECONFIG", &kubeconfig);
             std::env::set_var("SKIE_EXTENSIONS_DIR", dir.join("extensions"));
+            // Never touch the real login items.
+            std::env::set_var("SKIE_AUTOSTART_DIR", dir.join("autostart"));
         }
     });
 }

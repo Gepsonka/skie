@@ -24,5 +24,9 @@ skie-podman.workspace = true
 skie-release = { version = "0.1.0", path = "../skie-release" }
 skie-terminal = { path = "../skie-terminal" }
 
+# System tray / menu bar icon. Linux has no GTK in this stack, so it runs without a tray there.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = { version = "0.21", default-features = false }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

@@ -463,6 +463,31 @@ async fn appearance_choice_updates_the_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn background_switches_update_the_settings(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Settings));
+
+    // Defaults: stay running and notify; no login item.
+    let read = |cx: &TestAppContext| cx.read(|cx| crate::settings::get(cx).clone());
+    let s = read(cx);
+    assert!(s.run_in_background && s.notifications);
+    assert!(!s.start_at_login && !s.start_hidden);
+
+    click(&mut vcx, "bg-run");
+    click(&mut vcx, "bg-notify");
+    click(&mut vcx, "bg-login");
+    click(&mut vcx, "bg-hidden");
+    let s = read(cx);
+    assert!(!s.run_in_background && !s.notifications);
+    assert!(s.start_at_login && s.start_hidden);
+
+    // And back again.
+    click(&mut vcx, "bg-run");
+    assert!(read(cx).run_in_background);
+}
+
+#[gpui::test]
 async fn failed_tasks_show_on_the_tasks_page_and_can_be_cleared(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     fake.route(

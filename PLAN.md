@@ -84,7 +84,8 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Onboarding: detect/install Podman (install guidance), create the first machine
 - [x] Extensions: providers API (Dashboard card), `contributes.configuration` (Settings UI, persisted), `contributes.menus` on container/image rows, clickable status area, enable/disable (persisted), install from folder or OCI image, uninstall
 - [x] WASM extension kind (wasmtime component model + WIT host API, `skie-wasm`), alongside the JS host
-- [ ] Extensions follow-ups: system tray (needs a GPUI/platform tray API), `when` clauses in menus, config-change events for WASM, zstd image layers, registry/auth providers
+- [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`; macOS + Windows tray, Linux has none)
+- [ ] Extensions follow-ups: extension tray items (the tray itself now exists), `when` clauses in menus, config-change events for WASM, zstd image layers, registry/auth providers
 
 ### M3 — Polish & distribution
 - [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)
