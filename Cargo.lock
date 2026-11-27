@@ -6357,6 +6357,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "skie-podman",
+ "skie-quadlet",
  "thiserror 2.0.21",
 ]
 

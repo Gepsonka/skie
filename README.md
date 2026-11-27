@@ -17,7 +17,7 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 - `crates/skie-podman` – libpod REST client over the unix socket (incl. streaming/followed logs and hijacked exec connections), models, `podman machine` helpers
 - `crates/skie-extensions` – extension host (QuickJS for JS extensions; install, enable/disable, settings, providers)
 - `crates/skie-wasm` – wasmtime host and WIT API for WASM extensions
-- `crates/skie-kube` – kubeconfig parsing, resource summaries, `kubectl` runner (list, inspect, delete, scale, restart, namespaces, apply)
+- `crates/skie-kube` – kubeconfig parsing and editing, resource summaries, `kubectl` runner (list, inspect, delete, scale, restart, namespaces, apply), the local k3s cluster lifecycle and port-forwarding
 - `crates/skie-quadlet` – Quadlet manager: list, edit, lint, save and run Podman Quadlet units, locally or inside a Podman machine
 - `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
@@ -78,7 +78,13 @@ Text scales with cmd/ctrl `=` / `-` / `0` (or `SKIE_TEXT_SCALE=1.25`). Known gap
 [docs/accessibility.md](docs/accessibility.md).
 ## Kubernetes
 
-The **Kubernetes** page reads `$KUBECONFIG` (else `~/.kube/config`), lists contexts, and — only after you click one — manages its namespaces, pods, deployments, services and nodes. It drives the cluster through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
+Skie runs its own **local Kubernetes cluster**, like OrbStack: press **Enable Kubernetes** on the Kubernetes page and it starts a single-node [k3s](https://k3s.io) in a privileged container inside your Podman machine (or directly on Linux). The API is published on `127.0.0.1:6443` only, state lives in the `skie-k3s-data` volume (so Stop/Start keep your workloads), and a `skie` context is merged into your kubeconfig (`$KUBECONFIG`'s first file, else `~/.kube/config`; a one-time `.skie-backup` copy is kept and your `current-context` is never changed). Delete removes the container, its data and the context.
+
+- **First run:** pulls the k3s image (~80 MB). Rootless Podman machines don't delegate the `cpuset` cgroup controller to the user session, which Kubernetes needs, so Skie asks once (*"Update machine and restart"*), adds it to the machine's `user@.service.d` drop-in and restarts the machine. Running containers stop during that restart; it is not needed again.
+- **Local images:** the image page has **Load into Kubernetes**, which streams the image into the cluster's containerd, so pods can use it with `imagePullPolicy: IfNotPresent` (or `Never`) and no registry.
+- **Services on localhost:** the Services tab has **Forward**, which runs `kubectl port-forward` on `127.0.0.1` (port 80 becomes 8080, 443 becomes 8443, a busy port falls back to a free one). Active forwards are listed with **Open** and **Stop** and end when you quit Skie.
+
+The page also browses and manages **any** cluster in your kubeconfig, but only after you click its context. It drives clusters through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
 
 - **Inspect:** click any name for its YAML, `describe` output (with events) or, for pods, the last 500 log lines of all containers.
 - **Manage:** delete pods, deployments, services and namespaces (a second click confirms), scale a deployment with − / +, rolling-restart it, create namespaces. `default` and `kube-*` namespaces can't be deleted from here, nodes are read-only, and object names are validated so they can never be read as flags.

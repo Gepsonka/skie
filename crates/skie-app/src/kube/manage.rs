@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{ClickEvent, Context, Div, FontWeight, Stateful, Window, div, prelude::*};
 use gpui_component::input::Input;
-use skie_kube::{Kubectl, ResourceKind, Runner, Target, resources};
+use skie_kube::{Kubectl, ResourceKind, Runner, Target, portforward, resources};
 
 use super::{KubeView, health, list_or_state, now_unix};
 use crate::{
@@ -265,6 +265,142 @@ impl KubeView {
         };
         self.new_ns.update(cx, |s, cx| s.set_value("", window, cx));
         self.act(cx, move |k| k.create_namespace(&ctx, &name), |_, _| {});
+    }
+
+    // ---- port forwarding ----------------------------------------------------------------
+
+    /// Forwards `remote` of a service or pod to a local port and records it.
+    pub(super) fn start_forward(
+        &mut self,
+        kind: ResourceKind,
+        name: String,
+        ns: String,
+        remote: u16,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.context.clone() else {
+            return;
+        };
+        if self
+            .forwards
+            .list()
+            .iter()
+            .any(|f| f.kind == kind && f.name == name && f.namespace == ns && f.remote == remote)
+        {
+            return;
+        }
+        let id = self.forwards.next_id();
+        #[cfg(test)]
+        let bin = cx
+            .try_global::<KubectlOverride>()
+            .and_then(|_| std::env::var_os("SKIE_TEST_KUBECTL").map(std::path::PathBuf::from));
+        #[cfg(not(test))]
+        let bin: Option<std::path::PathBuf> = None;
+        let bin = bin.or_else(skie_kube::kubectl::find_kubectl);
+        self.notice = None;
+        let (n2, ns2) = (name.clone(), ns.clone());
+        self.spawn_kube(
+            cx,
+            move |_| {
+                let bin = bin.ok_or(skie_kube::Error::KubectlNotFound)?;
+                let target = Target::new(ctx, Some(ns))?;
+                portforward::spawn(
+                    &bin,
+                    id,
+                    &target,
+                    kind,
+                    &name,
+                    remote,
+                    portforward::suggested_local(remote),
+                )
+            },
+            move |this, r, _| match r {
+                Ok((forward, child)) => {
+                    this.notice = Some(Ok(format!(
+                        "Forwarding {} → {}",
+                        forward.label(),
+                        forward.url()
+                    )));
+                    this.forwards.add(forward, child);
+                }
+                Err(e) => {
+                    this.notice = Some(Err(format!("Could not forward {kind:?} {ns2}/{n2}: {e}")))
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// How many port-forwards are running.
+    #[cfg(test)]
+    pub fn forward_count(&self) -> usize {
+        self.forwards.list().len()
+    }
+
+    pub(super) fn forward_strip(&self, cx: &Context<Self>) -> Option<Div> {
+        let list = self.forwards.list();
+        if list.is_empty() {
+            return None;
+        }
+        Some(
+            card()
+                .flex_none()
+                .gap_1p5()
+                .children(list.into_iter().map(|f| {
+                    let (id, url) = (f.id, f.url());
+                    let open_url = url.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(badge("forwarding", theme::green()))
+                                .child(div().text_sm().child(format!(
+                                    "{}/{} · {}",
+                                    f.namespace,
+                                    f.label(),
+                                    url
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    button(
+                                        format!("kube-fwd-open-{id}"),
+                                        "Open",
+                                        Kind::Primary,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |_, _: &ClickEvent, _, _| {
+                                            crate::ui::open_url(&open_url)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        format!("kube-fwd-stop-{id}"),
+                                        "Stop",
+                                        Kind::Subtle,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, cx| {
+                                            this.forwards.stop(id);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                })),
+        )
     }
 
     // ---- apply YAML ---------------------------------------------------------------------
@@ -716,14 +852,13 @@ impl KubeView {
     pub(super) fn pods_table(&self, cx: &Context<Self>) -> Div {
         list_or_state("pods", &self.pods, self.pending, |items| {
             let cols = [
-                ("Status", W::Fixed(140.)),
+                ("Status", W::Fixed(105.)),
                 ("Name", W::Flex),
-                ("Namespace", W::Fixed(130.)),
-                ("Ready", W::Fixed(60.)),
-                ("Restarts", W::Fixed(70.)),
-                ("Node", W::Fixed(130.)),
-                ("Age", W::Fixed(50.)),
-                ("", W::Fixed(140.)),
+                ("Namespace", W::Fixed(100.)),
+                ("Ready", W::Fixed(50.)),
+                ("Restarts", W::Fixed(72.)),
+                ("Age", W::Fixed(45.)),
+                ("", W::Fixed(128.)),
             ];
             let now = now_unix();
             let rows = items
@@ -741,10 +876,9 @@ impl KubeView {
                         .child(text_cell(cols[2].1, p.namespace.clone()))
                         .child(text_cell(cols[3].1, p.ready.clone()))
                         .child(text_cell(cols[4].1, p.restarts.to_string()))
-                        .child(text_cell(cols[5].1, p.node.clone()))
-                        .child(text_cell(cols[6].1, resources::age(&p.created, now)))
+                        .child(text_cell(cols[5].1, resources::age(&p.created, now)))
                         .child(cell(
-                            cols[7].1,
+                            cols[6].1,
                             div()
                                 .flex()
                                 .gap_1p5()
@@ -765,13 +899,12 @@ impl KubeView {
     pub(super) fn deployments_table(&self, cx: &Context<Self>) -> Div {
         list_or_state("deployments", &self.deployments, self.pending, |items| {
             let cols = [
-                ("Status", W::Fixed(110.)),
+                ("Status", W::Fixed(105.)),
                 ("Name", W::Flex),
-                ("Namespace", W::Fixed(120.)),
-                ("Ready", W::Fixed(70.)),
-                ("Up-to-date", W::Fixed(90.)),
-                ("Age", W::Fixed(50.)),
-                ("", W::Fixed(250.)),
+                ("Namespace", W::Fixed(100.)),
+                ("Ready", W::Fixed(55.)),
+                ("Age", W::Fixed(45.)),
+                ("", W::Fixed(230.)),
             ];
             let now = now_unix();
             let rows = items
@@ -794,10 +927,9 @@ impl KubeView {
                         ))
                         .child(text_cell(cols[2].1, d.namespace.clone()))
                         .child(text_cell(cols[3].1, format!("{}/{}", d.ready, d.desired)))
-                        .child(text_cell(cols[4].1, d.updated.to_string()))
-                        .child(text_cell(cols[5].1, resources::age(&d.created, now)))
+                        .child(text_cell(cols[4].1, resources::age(&d.created, now)))
                         .child(cell(
-                            cols[6].1,
+                            cols[5].1,
                             self.deployment_actions(&d.name, &d.namespace, d.desired, cx),
                         ))
                 })
@@ -810,18 +942,36 @@ impl KubeView {
         list_or_state("services", &self.services, self.pending, |items| {
             let cols = [
                 ("Name", W::Flex),
-                ("Namespace", W::Fixed(130.)),
-                ("Type", W::Fixed(100.)),
-                ("Cluster IP", W::Fixed(110.)),
-                ("External", W::Fixed(110.)),
-                ("Ports", W::Fixed(150.)),
-                ("Age", W::Fixed(50.)),
-                ("", W::Fixed(80.)),
+                ("Namespace", W::Fixed(100.)),
+                ("Cluster IP", W::Fixed(100.)),
+                ("Ports", W::Fixed(120.)),
+                ("Age", W::Fixed(45.)),
+                ("", W::Fixed(140.)),
             ];
             let now = now_unix();
             let rows = items
                 .iter()
                 .map(|s| {
+                    let forward = portforward::tcp_ports(&s.ports).first().map(|p| {
+                        let (name, ns, port) = (s.name.clone(), s.namespace.clone(), p.port);
+                        button(
+                            format!("kube-forward-{}", s.name),
+                            "Forward",
+                            Kind::Subtle,
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.start_forward(
+                                    ResourceKind::Service,
+                                    name.clone(),
+                                    ns.clone(),
+                                    port,
+                                    cx,
+                                )
+                            },
+                        ))
+                    });
                     table_row()
                         .child(self.name_link(
                             cols[0].1,
@@ -831,21 +981,21 @@ impl KubeView {
                             cx,
                         ))
                         .child(text_cell(cols[1].1, s.namespace.clone()))
-                        .child(text_cell(cols[2].1, s.kind.clone()))
-                        .child(text_cell(cols[3].1, s.cluster_ip.clone()))
-                        .child(text_cell(
-                            cols[4].1,
-                            if s.external.is_empty() {
-                                "—".to_owned()
-                            } else {
-                                s.external.clone()
-                            },
-                        ))
-                        .child(text_cell(cols[5].1, s.ports.clone()))
-                        .child(text_cell(cols[6].1, resources::age(&s.created, now)))
+                        .child(text_cell(cols[2].1, s.cluster_ip.clone()))
+                        .child(text_cell(cols[3].1, s.ports.clone()))
+                        .child(text_cell(cols[4].1, resources::age(&s.created, now)))
                         .child(cell(
-                            cols[7].1,
-                            self.delete_button(ResourceKind::Service, &s.name, &s.namespace, cx),
+                            cols[5].1,
+                            div()
+                                .flex()
+                                .gap_1p5()
+                                .children(forward)
+                                .child(self.delete_button(
+                                    ResourceKind::Service,
+                                    &s.name,
+                                    &s.namespace,
+                                    cx,
+                                )),
                         ))
                 })
                 .collect();

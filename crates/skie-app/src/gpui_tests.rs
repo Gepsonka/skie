@@ -1108,3 +1108,178 @@ async fn kubernetes_apply_yaml_validates_then_confirms(cx: &mut TestAppContext) 
         applies(&kubectl) == 1
     });
 }
+
+// ---- Local Kubernetes cluster ---------------------------------------------------------------
+
+fn cluster_app(
+    cx: &mut TestAppContext,
+    fake: std::sync::Arc<crate::test_support::fake_cluster::FakeCluster>,
+) -> (Harness, VisualTestContext) {
+    use crate::test_support::fake_cluster::{FakeVm, Shared};
+    let podman = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &podman);
+    vcx.update(|_, cx| {
+        cx.set_global(crate::kube::ClusterOverride(
+            std::sync::Arc::new(Shared(fake.clone())),
+            std::sync::Arc::new(FakeVm(fake)),
+        ))
+    });
+    go(&h, &mut vcx, Route::Page(Page::Kubernetes));
+    (h, vcx)
+}
+
+#[gpui::test]
+async fn enabling_kubernetes_creates_the_cluster_and_selects_its_context(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cluster::FakeCluster;
+    let fake = std::sync::Arc::new(FakeCluster::default());
+    let (_h, mut vcx) = cluster_app(cx, fake.clone());
+    wait_for_element(cx, &mut vcx, "k8s-enable");
+
+    click(&mut vcx, "k8s-enable");
+    wait_until(cx, "the cluster to be created", |_| {
+        vcx.run_until_parked();
+        fake.saw("run -d --name skie-k3s") && fake.state() == "running"
+    });
+    // The image was pulled first, and the skie context shows up and is selected.
+    assert!(fake.saw("pull docker.io/rancher/k3s"));
+    wait_for_element(cx, &mut vcx, "ctx-skie");
+    wait_for_element(cx, &mut vcx, "k8s-stop");
+
+    // Stop, then start again: the same container, no second `run`.
+    click(&mut vcx, "k8s-stop");
+    wait_until(cx, "the cluster to stop", |_| {
+        vcx.run_until_parked();
+        fake.state() == "exited"
+    });
+    wait_for_element(cx, &mut vcx, "k8s-start");
+    click(&mut vcx, "k8s-start");
+    wait_until(cx, "the cluster to start again", |_| {
+        vcx.run_until_parked();
+        fake.state() == "running"
+    });
+    let runs = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.starts_with("run "))
+        .count();
+    assert_eq!(runs, 1);
+    wait_for_element(cx, &mut vcx, "k8s-delete");
+
+    // Delete asks first, then removes the container, its volume and the context.
+    click(&mut vcx, "k8s-delete");
+    vcx.run_until_parked();
+    assert_eq!(fake.state(), "running", "the first click only asks");
+    wait_for_element(cx, &mut vcx, "k8s-cancel");
+    click(&mut vcx, "k8s-delete");
+    wait_until(cx, "the cluster to be deleted", |_| {
+        vcx.run_until_parked();
+        fake.state() == "none" && fake.saw("volume rm -f skie-k3s-data")
+    });
+    wait_for_element(cx, &mut vcx, "k8s-enable");
+    let kubeconfig = std::fs::read_to_string(std::env::var("KUBECONFIG").unwrap()).unwrap();
+    assert!(
+        !kubeconfig.contains("name: skie"),
+        "the context is gone again"
+    );
+    assert!(
+        kubeconfig.contains("test-ctx"),
+        "other contexts are untouched"
+    );
+}
+
+#[gpui::test]
+async fn kubernetes_asks_before_restarting_the_machine(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cluster::FakeCluster;
+    let fake = std::sync::Arc::new(FakeCluster::default());
+    *fake.prereq.lock().unwrap() = "missing";
+    let (_h, mut vcx) = cluster_app(cx, fake.clone());
+    wait_for_element(cx, &mut vcx, "k8s-enable");
+
+    click(&mut vcx, "k8s-enable");
+    wait_for_element(cx, &mut vcx, "k8s-confirm-restart");
+    // Nothing was changed or pulled while waiting for the answer.
+    assert!(!fake.saw("pull") && !fake.saw("run "));
+    assert_eq!(fake.state(), "none");
+
+    // Cancel returns to the plain Enable button.
+    click(&mut vcx, "k8s-cancel");
+    wait_for_element(cx, &mut vcx, "k8s-enable");
+    assert!(!fake.saw("pull"));
+}
+
+#[gpui::test]
+async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::test_support::fake_kube::FakeKubectl;
+    // A stand-in kubectl that reports it is forwarding and then stays alive.
+    let dir = std::env::temp_dir().join(format!("skie-fwd-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("kubectl");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args\"\necho 'Forwarding from 127.0.0.1:8080 -> 80'\nexec sleep 60\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: only this test reads the variable, before it starts any forward.
+    unsafe { std::env::set_var("SKIE_TEST_KUBECTL", &bin) };
+
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (_h, mut vcx) = kube_app(cx, kubectl);
+    kube_tab(cx, &mut vcx, "Services", "kube-forward-web");
+
+    click(&mut vcx, "kube-forward-web");
+    wait_for_element(cx, &mut vcx, "kube-fwd-stop-1");
+    wait_for_element(cx, &mut vcx, "kube-fwd-open-1");
+    let args = std::fs::read_to_string(dir.join("args")).unwrap();
+    assert!(
+        args.contains("--context=test-ctx")
+            && args.contains("--namespace=web")
+            && args.contains("port-forward")
+            && args.contains("--address=127.0.0.1")
+            && args.contains("service/web"),
+        "{args}"
+    );
+
+    let view = _h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 1);
+
+    // Stopping removes the forward (and its process).
+    click(&mut vcx, "kube-fwd-stop-1");
+    vcx.run_until_parked();
+    assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+async fn images_can_be_loaded_into_the_local_cluster(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cluster::{FakeCluster, FakeVm, Shared};
+    let fake = std::sync::Arc::new(FakeCluster::default());
+    *fake.container.lock().unwrap() = "running";
+    let podman = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &podman);
+    vcx.update(|_, cx| {
+        cx.set_global(crate::kube::ClusterOverride(
+            std::sync::Arc::new(Shared(fake.clone())),
+            std::sync::Arc::new(FakeVm(fake.clone())),
+        ))
+    });
+    // The Kubernetes view reads the cluster state when its page first renders.
+    go(&h, &mut vcx, Route::Page(Page::Kubernetes));
+    wait_for_element(cx, &mut vcx, "k8s-stop");
+    go(
+        &h,
+        &mut vcx,
+        Route::Image("docker.io/library/nginx:alpine".into()),
+    );
+    wait_for_element(cx, &mut vcx, "ops-load-k8s");
+
+    click(&mut vcx, "ops-load-k8s");
+    wait_until(cx, "the image to be imported", |_| {
+        vcx.run_until_parked();
+        fake.saw("import docker.io/library/nginx:alpine")
+    });
+}

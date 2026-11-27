@@ -10,4 +10,6 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng = "0.10"
+skie-podman.workspace = true
+skie-quadlet = { path = "../skie-quadlet" }
 thiserror.workspace = true

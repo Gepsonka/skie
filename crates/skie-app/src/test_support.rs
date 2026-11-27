@@ -502,6 +502,7 @@ pub mod fake_kube {
 
     const POD: &str = r#"{"items":[{"metadata":{"name":"api-0","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"n1","containers":[{"name":"c"}]},"status":{"phase":"Running","containerStatuses":[{"name":"c","ready":true,"restartCount":0,"state":{"running":{}}}]}}]}"#;
     const DEPLOY: &str = r#"{"items":[{"metadata":{"name":"api","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"replicas":2},"status":{"replicas":2,"readyReplicas":2,"updatedReplicas":2,"availableReplicas":2}}]}"#;
+    const SERVICE: &str = r#"{"items":[{"metadata":{"name":"web","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"type":"ClusterIP","clusterIP":"10.43.0.9","ports":[{"port":80,"protocol":"TCP"}]}}]}"#;
     const NAMESPACES: &str = r#"{"items":[{"metadata":{"name":"default"},"status":{"phase":"Active"}},{"metadata":{"name":"web"},"status":{"phase":"Active"}}]}"#;
 
     impl Runner for FakeKubectl {
@@ -517,7 +518,9 @@ pub mod fake_kube {
                 POD.into()
             } else if has("get") && has("deployments") {
                 DEPLOY.into()
-            } else if has("get") && (has("services") || has("nodes")) {
+            } else if has("get") && has("services") {
+                SERVICE.into()
+            } else if has("get") && has("nodes") {
                 r#"{"items":[]}"#.into()
             } else if has("yaml") {
                 "apiVersion: v1\nkind: Pod\n".into()
@@ -528,6 +531,123 @@ pub mod fake_kube {
             } else {
                 "done\n".into()
             })
+        }
+    }
+}
+
+/// A scripted `podman` + VM for the local Kubernetes cluster card.
+pub mod fake_cluster {
+    use std::sync::Mutex;
+
+    use skie_kube::{Error, Result, cluster::Podman};
+    use skie_quadlet::{Shell, shell::Output};
+
+    pub struct FakeCluster {
+        /// "none" | "running" | "exited"
+        pub container: Mutex<&'static str>,
+        pub calls: Mutex<Vec<String>>,
+        /// What the VM's cgroup check answers ("ok" or "missing").
+        pub prereq: Mutex<&'static str>,
+    }
+
+    impl Default for FakeCluster {
+        fn default() -> Self {
+            FakeCluster {
+                container: Mutex::new("none"),
+                calls: Mutex::default(),
+                prereq: Mutex::new("ok"),
+            }
+        }
+    }
+
+    pub const K3S_YAML: &str = "apiVersion: v1\nclusters:\n- cluster: {server: 'https://127.0.0.1:6443', certificate-authority-data: Q0E=}\n  name: default\nusers:\n- name: default\n  user: {client-certificate-data: Q0VSVA==, client-key-data: S0VZ}\ncontexts:\n- context: {cluster: default, user: default}\n  name: default\ncurrent-context: default\n";
+
+    impl FakeCluster {
+        pub fn saw(&self, prefix: &str) -> bool {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with(prefix))
+        }
+
+        pub fn state(&self) -> &'static str {
+            *self.container.lock().unwrap()
+        }
+    }
+
+    impl Podman for FakeCluster {
+        fn import_image(&self, reference: &str) -> Result<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("import {reference}"));
+            Ok("imported".into())
+        }
+
+        fn run(&self, args: &[String]) -> Result<String> {
+            let line = args.join(" ");
+            self.calls.lock().unwrap().push(line.clone());
+            let mut st = self.container.lock().unwrap();
+            if line.starts_with("container inspect") {
+                return match *st {
+                    "none" => Err(Error::Podman {
+                        command: "container".into(),
+                        stderr: "no such container".into(),
+                    }),
+                    s => Ok(s.to_owned()),
+                };
+            }
+            if line.starts_with("exec skie-k3s sh -c") {
+                return if *st == "running" {
+                    Ok(String::new())
+                } else {
+                    Err(Error::Invalid("not ready".into()))
+                };
+            }
+            if line.starts_with("exec skie-k3s cat") {
+                return Ok(K3S_YAML.into());
+            }
+            if line.starts_with("run ") || line.starts_with("start ") {
+                *st = "running";
+            } else if line.starts_with("stop ") {
+                *st = "exited";
+            } else if line.starts_with("rm ") {
+                *st = "none";
+            }
+            Ok(String::new())
+        }
+    }
+
+    /// The VM side: answers the cgroup prerequisite check.
+    pub struct FakeVm(pub std::sync::Arc<FakeCluster>);
+
+    impl Shell for FakeVm {
+        fn sh(&self, script: &str, stdin: Option<&str>) -> skie_quadlet::Result<Output> {
+            self.0
+                .calls
+                .lock()
+                .unwrap()
+                .push(format!("vm: {}", script.lines().next().unwrap_or_default()));
+            let _ = stdin;
+            Ok(Output {
+                ok: true,
+                stdout: format!("{}\n", self.0.prereq.lock().unwrap()),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    /// `Podman` for an `Arc<FakeCluster>`, so the same fake can sit behind the VM shell too.
+    pub struct Shared(pub std::sync::Arc<FakeCluster>);
+
+    impl Podman for Shared {
+        fn run(&self, args: &[String]) -> Result<String> {
+            self.0.run(args)
+        }
+
+        fn import_image(&self, reference: &str) -> Result<String> {
+            self.0.import_image(reference)
         }
     }
 }

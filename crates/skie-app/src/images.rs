@@ -708,6 +708,46 @@ impl Skie {
                     ),
             );
 
+        let (k8s_ready, k8s_busy, k8s_result) = {
+            let k = self.kube.read(cx);
+            (k.cluster_running(), k.cluster_busy(), k.last_result())
+        };
+        let k8s_source = form.source.clone();
+        let k8s_card = card()
+            .max_w(px(640.))
+            .gap_3()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Kubernetes"),
+            )
+            .child(div().text_xs().text_color(theme::text_dim()).child(
+                if k8s_ready {
+                    "Loads this image into Skie's local cluster, so pods can use it without a registry (set imagePullPolicy to IfNotPresent or Never)."
+                } else {
+                    "Enable Kubernetes on the Kubernetes page to load images into the local cluster."
+                },
+            ))
+            .child(
+                div().flex().items_center().gap_3().child(
+                    button(
+                        "ops-load-k8s",
+                        if k8s_busy { "Loading…" } else { "Load into Kubernetes" },
+                        Kind::Subtle,
+                        !k8s_ready || k8s_busy,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let image = k8s_source.clone();
+                        this.kube.update(cx, |k, cx| k.load_image(image, cx));
+                    })),
+                ),
+            )
+            .children(k8s_result.map(|r| match r {
+                Ok(t) => div().text_xs().text_color(theme::green()).child(t),
+                Err(e) => div().text_xs().text_color(theme::red()).child(e),
+            }));
+
         let progress = t.push.clone().map(|view| {
             transfer_card(
                 "push",
@@ -733,6 +773,7 @@ impl Skie {
                 .overflow_y_scroll()
                 .child(tag_card)
                 .child(push_card)
+                .child(k8s_card)
                 .children(progress),
         )
     }

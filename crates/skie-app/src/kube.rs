@@ -17,7 +17,11 @@ use skie_kube::{
     resources::{Deployment, Health, Namespace, Node, Pod, Service},
 };
 
+mod local;
 mod manage;
+#[cfg(test)]
+pub use local::ClusterOverride;
+use local::Local;
 #[cfg(test)]
 pub use manage::KubectlOverride;
 use manage::{ApplyState, DynRunner, Inspect};
@@ -114,6 +118,9 @@ pub struct KubeView {
     pub(crate) new_ns: Entity<InputState>,
     pub(crate) manifest: Entity<InputState>,
     apply: ApplyState,
+    local: Local,
+    /// Running `kubectl port-forward` processes; stopped when the view is dropped.
+    forwards: skie_kube::portforward::Forwards,
 }
 
 impl KubeView {
@@ -155,6 +162,8 @@ impl KubeView {
             new_ns,
             manifest,
             apply: ApplyState::default(),
+            local: Local::default(),
+            forwards: Default::default(),
         }
     }
 
@@ -191,6 +200,8 @@ impl KubeView {
         self.armed = None;
         self.acting = false;
         self.apply = ApplyState::default();
+        // Forwards belong to the cluster they were started against.
+        self.forwards.stop_all();
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
@@ -443,7 +454,7 @@ impl KubeView {
     fn contexts_panel(&self, cx: &Context<Self>) -> Div {
         let rows = self.config.contexts.iter().map(|c| self.context_row(c, cx));
         card()
-            .w(px(280.))
+            .w(px(210.))
             .flex_none()
             .min_h_0()
             .child(
@@ -649,6 +660,9 @@ impl KubeView {
             .child(self.tab_bar(cx));
         if self.tab.namespaced() {
             col = col.child(self.namespace_chips(cx));
+        }
+        if let Some(strip) = self.forward_strip(cx) {
+            col = col.child(strip);
         }
         if self.inspect.is_some() {
             return col.child(self.inspect_panel(cx));
@@ -890,6 +904,14 @@ fn list_or_state<T>(
 
 impl Render for KubeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_local_loaded(cx);
+        for gone in self.forwards.reap() {
+            self.notice = Some(Err(format!(
+                "Port-forward to {} ended (127.0.0.1:{}).",
+                gone.label(),
+                gone.local
+            )));
+        }
         let subtitle = match &self.context {
             Some(c) => format!("Connected to {c}"),
             None => "No context selected".to_owned(),
@@ -908,7 +930,10 @@ impl Render for KubeView {
                     Kind::Subtle,
                     self.context.is_none() || self.pending > 0,
                 )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.refresh_local(cx);
+                    this.refresh(cx)
+                })),
             );
 
         let body = if !self.kubectl_installed(cx) {
@@ -963,6 +988,16 @@ impl Render for KubeView {
             col
         };
 
+        // The local-cluster card sits above everything, including the "no contexts" state: that
+        // is exactly when you want to enable it.
+        let body = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .gap_3()
+            .child(self.local_card(cx))
+            .child(div().flex_1().min_h_0().child(body));
         page("Kubernetes", Some(subtitle), actions, body)
     }
 }

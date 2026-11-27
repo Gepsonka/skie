@@ -9,8 +9,11 @@
 //! method kubeconfig supports — exec plugins, OIDC, cloud providers — for free, without pulling a
 //! TLS stack and an async runtime into the app.
 
+pub mod cluster;
 pub mod kubeconfig;
+pub mod kubeconfig_edit;
 pub mod kubectl;
+pub mod portforward;
 pub mod resources;
 
 pub use kubeconfig::{KubeContext, Kubeconfig};
@@ -33,4 +36,10 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error(
+        "the Podman machine does not delegate the cpuset cgroup controller to your user session, which Kubernetes needs"
+    )]
+    NeedsCgroupDelegation,
+    #[error("`podman {command}` failed: {stderr}")]
+    Podman { command: String, stderr: String },
 }

@@ -244,3 +244,18 @@ pub fn kv(k: &str, v: impl Into<String>) -> Div {
         )
         .child(div().flex_1().min_w_0().child(v.into()))
 }
+
+/// Opens `url` in the default browser. Fire and forget.
+pub fn open_url(url: &str) {
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    };
+    let _ = cmd.arg(url).spawn();
+}

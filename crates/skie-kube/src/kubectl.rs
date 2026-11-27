@@ -55,7 +55,7 @@ fn check_context(name: &str) -> Result<()> {
 }
 
 /// Namespaces are DNS-1123 labels.
-fn check_namespace(ns: &str) -> Result<()> {
+pub(crate) fn check_namespace(ns: &str) -> Result<()> {
     let valid = !ns.is_empty()
         && ns.len() <= 63
         && ns
@@ -74,7 +74,7 @@ fn check_namespace(ns: &str) -> Result<()> {
 
 /// Object names are DNS subdomains; refusing anything else also keeps a name from ever being read
 /// as a flag.
-fn check_name(name: &str) -> Result<()> {
+pub(crate) fn check_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 253
         && name
@@ -202,14 +202,17 @@ impl<R: Runner> Kubectl<R> {
     }
 
     fn get(&self, target: &Target, resource: &str, namespaced: bool) -> Result<String> {
+        // `--context`, `--namespace` and `--request-timeout` are kubectl-global and may lead, but
+        // `--all-namespaces` belongs to `get`: before the verb kubectl mistakes the command for
+        // a plugin and refuses ("flags cannot be placed before plugin name").
         let mut args = vec![format!("--context={}", target.context)];
-        if namespaced {
-            match &target.namespace {
-                Some(ns) => args.push(format!("--namespace={ns}")),
-                None => args.push("--all-namespaces".into()),
-            }
+        if namespaced && let Some(ns) = &target.namespace {
+            args.push(format!("--namespace={ns}"));
         }
         args.extend(["get".into(), resource.into(), "-o".into(), "json".into()]);
+        if namespaced && target.namespace.is_none() {
+            args.push("--all-namespaces".into());
+        }
         args.push(REQUEST_TIMEOUT.into());
         self.runner.run(&args, None)
     }
@@ -472,7 +475,12 @@ The connection to the server 127.0.0.1:1 was refused\n";
 
         let all = Target::new("kind-dev", None).unwrap();
         k.services(&all).unwrap();
-        assert!(last_args(&fake).contains(&"--all-namespaces".to_owned()));
+        let args = last_args(&fake);
+        assert!(args.contains(&"--all-namespaces".to_owned()));
+        // Non-global flags must come after the verb, or kubectl treats it as a plugin.
+        let verb = args.iter().position(|a| a == "get").unwrap();
+        let flag = args.iter().position(|a| a == "--all-namespaces").unwrap();
+        assert!(verb < flag, "{args:?}");
 
         k.nodes("kind-dev").unwrap();
         let args = last_args(&fake);
