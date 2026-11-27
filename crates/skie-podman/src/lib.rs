@@ -1,8 +1,10 @@
 //! Podman engine access for Skie: a libpod REST client and `podman machine` helpers.
 
 mod client;
+pub mod docker_compat;
 mod error;
 mod http;
+mod kube_yaml;
 pub mod machine;
 pub mod models;
 

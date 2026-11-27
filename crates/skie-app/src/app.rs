@@ -10,9 +10,12 @@ use skie_podman::RunSpec;
 use skie_release::{Prefs, UpdateInfo};
 
 use crate::{
+    docker::DockerView,
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms, theme,
+    forms,
+    kube::KubeView,
+    theme,
     ui::{self, Kind, eid},
 };
 
@@ -25,11 +28,13 @@ pub enum Page {
     Volumes,
     Networks,
     Machines,
+    Kubernetes,
+    Docker,
     Extensions,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 10] = [
         Page::Dashboard,
         Page::Containers,
         Page::Images,
@@ -37,6 +42,8 @@ impl Page {
         Page::Volumes,
         Page::Networks,
         Page::Machines,
+        Page::Kubernetes,
+        Page::Docker,
         Page::Extensions,
     ];
 
@@ -49,6 +56,8 @@ impl Page {
             Page::Volumes => "Volumes",
             Page::Networks => "Networks",
             Page::Machines => "Podman Machines",
+            Page::Kubernetes => "Kubernetes",
+            Page::Docker => "Docker Compatibility",
             Page::Extensions => "Extensions",
         }
     }
@@ -88,6 +97,8 @@ pub struct RunForm {
 pub struct Skie {
     pub engine: Entity<Engine>,
     pub extensions: Entity<Extensions>,
+    kube: Entity<KubeView>,
+    docker: Entity<DockerView>,
     pub route: Route,
     pub filter: Entity<InputState>,
     pub pull: Entity<InputState>,
@@ -132,9 +143,13 @@ impl Skie {
             .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted))
             .unwrap_or(Page::Dashboard);
 
+        let kube = cx.new(|cx| KubeView::new(engine.clone(), cx));
+        let docker = cx.new(|cx| DockerView::new(engine.clone(), cx));
         let mut this = Self {
             engine,
             extensions,
+            kube,
+            docker,
             route: Route::Page(page),
             filter,
             pull,
@@ -583,6 +598,8 @@ impl Render for Skie {
             Route::Page(Page::Volumes) => self.volumes(engine, cx),
             Route::Page(Page::Networks) => self.networks(engine, cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
+            Route::Page(Page::Kubernetes) => div().size_full().child(self.kube.clone()),
+            Route::Page(Page::Docker) => div().size_full().child(self.docker.clone()),
             Route::Page(Page::Extensions) => self.extensions_page(cx),
             Route::Container(id) => self.container_detail(&id, engine, cx),
             Route::Run(_) => self.run_form(cx),

@@ -16,6 +16,7 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 
 - `crates/skie-podman` – libpod REST client over the unix socket, models, `podman machine` helpers
 - `crates/skie-extensions` – QuickJS extension host
+- `crates/skie-kube` – kubeconfig parsing, resource summaries, `kubectl` runner (list/apply)
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
 - `crates/skie-release` – opt-in update check and local crash logs
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
@@ -47,3 +48,12 @@ is reserved for a future uploader. Panics are always written to `~/.skie/crashes
 
 Text scales with cmd/ctrl `=` / `-` / `0` (or `SKIE_TEXT_SCALE=1.25`). Known gaps are listed in
 [docs/accessibility.md](docs/accessibility.md).
+## Kubernetes
+
+The **Kubernetes** page reads `$KUBECONFIG` (else `~/.kube/config`), lists contexts, and — only after you click one — browses its namespaces, pods, deployments, services and nodes. It drives the cluster through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>`, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request.
+
+*Deploy a Podman pod*: pick a pod (YAML comes from `/libpod/generate/kube`), pick a namespace, optionally **Dry run** (`--dry-run=server`), then **Deploy** and confirm with a second click. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
+
+## Docker compatibility
+
+The **Docker Compatibility** page probes `$DOCKER_HOST`, `/var/run/docker.sock` and the usual Docker Desktop / Colima / Rancher Desktop / OrbStack sockets with `GET /version` and tells you whether `docker` talks to Podman, a real Docker engine, or nothing, with copy-paste steps (`sudo podman-mac-helper install` on macOS, `podman.socket` + `podman-docker` on Linux). Detection is read-only; real Docker daemons are collected in `docker_compat::Compat::docker_engines()` so the engine abstraction can target them later.
