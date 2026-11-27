@@ -1,8 +1,8 @@
 //! Root view: window chrome, routing, sidebar, toasts, and the state shared by pages.
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription,
-    Task, Window, WindowControlArea, div, prelude::*, px,
+    ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, ScrollHandle,
+    Subscription, Task, Window, WindowControlArea, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
@@ -11,11 +11,17 @@ use skie_podman::RunSpec;
 use crate::{
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms, theme,
+    forms,
+    palette::{
+        self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
+        GoToPage7, GoToPage8, GoToPage9, OpenPalette, OpenSettings, Palette, Refresh,
+    },
+    settings::{self, SettingsView},
+    theme,
     ui::{self, Kind, eid},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Dashboard,
     Containers,
@@ -25,10 +31,11 @@ pub enum Page {
     Networks,
     Machines,
     Extensions,
+    Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Dashboard,
         Page::Containers,
         Page::Images,
@@ -37,6 +44,7 @@ impl Page {
         Page::Networks,
         Page::Machines,
         Page::Extensions,
+        Page::Settings,
     ];
 
     pub fn label(self) -> &'static str {
@@ -49,11 +57,31 @@ impl Page {
             Page::Networks => "Networks",
             Page::Machines => "Podman Machines",
             Page::Extensions => "Extensions",
+            Page::Settings => "Settings",
         }
+    }
+
+    /// Stable identifier used in the persisted settings.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Page::Dashboard => "dashboard",
+            Page::Containers => "containers",
+            Page::Images => "images",
+            Page::Pods => "pods",
+            Page::Volumes => "volumes",
+            Page::Networks => "networks",
+            Page::Machines => "machines",
+            Page::Extensions => "extensions",
+            Page::Settings => "settings",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|p| p.slug() == slug)
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Page(Page),
     Container(String),
@@ -92,6 +120,10 @@ pub struct Skie {
     pub pull: Entity<InputState>,
     pub detail: Detail,
     pub run: Option<RunForm>,
+    pub settings: Entity<SettingsView>,
+    pub palette: Option<Palette>,
+    /// Keeps keyboard focus inside the window so shortcuts work when no input is focused.
+    pub focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -105,7 +137,13 @@ impl Skie {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let pull = cx
             .new(|cx| InputState::new(window, cx).placeholder("Image to pull, e.g. nginx:alpine"));
+        let settings_view = cx.new(|cx| SettingsView::new(engine.clone(), window, cx));
+        let focus = cx.focus_handle();
         let subs = vec![
+            // Follow the OS light/dark switch live while the preference is "System".
+            cx.observe_window_appearance(window, |_, window, cx| {
+                settings::apply_appearance(window, cx);
+            }),
             cx.observe(&engine, |_, _, cx| cx.notify()),
             cx.observe(&extensions, |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |_, _, ev: &InputEvent, _, cx| {
@@ -127,7 +165,7 @@ impl Skie {
         let page = Page::ALL
             .into_iter()
             .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted))
-            .unwrap_or(Page::Dashboard);
+            .unwrap_or_else(|| settings::get(cx).startup());
 
         let mut this = Self {
             engine,
@@ -144,13 +182,18 @@ impl Skie {
                 task: None,
             },
             run: None,
+            settings: settings_view,
+            palette: None,
+            focus,
             _subs: subs,
         };
+        settings::apply_appearance(window, cx);
+        this.focus.focus(window);
         this.dev_open(window, cx);
         this
     }
 
-    /// Dev convenience for screenshots: `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect]`.
+    /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect]`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -158,6 +201,13 @@ impl Skie {
         let mut parts = spec.splitn(3, ':');
         match (parts.next(), parts.next()) {
             (Some("run"), Some(image)) => self.go(Route::Run(image.to_owned()), window, cx),
+            (Some("palette"), query) => {
+                self.open_palette(window, cx);
+                if let (Some(q), Some(p)) = (query, &self.palette) {
+                    let q = q.to_owned();
+                    p.input.update(cx, |s, cx| s.set_value(q, window, cx));
+                }
+            }
             (Some("container"), Some(name)) => {
                 let tab = match parts.next() {
                     Some("logs") => DetailTab::Logs,
@@ -422,6 +472,29 @@ impl Skie {
                     .child("Skie"),
             )
             .child(
+                div().px_2().pb_2().child(
+                    div()
+                        .id("open-palette")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(theme::border())
+                        .text_color(theme::text_faint())
+                        .hover(|s| s.bg(theme::surface_hover()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_palette(window, cx);
+                        }))
+                        .child("Search commands…")
+                        .child(format!("{}K", palette::modifier_glyph())),
+                ),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_col()
@@ -532,6 +605,7 @@ fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
 
 impl Render for Skie {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay = self.palette_overlay(cx);
         let engine = self.engine.read(cx);
         let content = match self.route.clone() {
             Route::Page(Page::Dashboard) => self.dashboard(engine, cx),
@@ -542,11 +616,38 @@ impl Render for Skie {
             Route::Page(Page::Networks) => self.networks(engine, cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
             Route::Page(Page::Extensions) => self.extensions_page(cx),
+            Route::Page(Page::Settings) => div().size_full().child(self.settings.clone()),
             Route::Container(id) => self.container_detail(&id, engine, cx),
             Route::Run(_) => self.run_form(cx),
         };
 
         div()
+            .id("skie-root")
+            .key_context("Skie")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                if this.palette.is_some() {
+                    this.close_palette(window, cx);
+                } else {
+                    this.open_palette(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.focus_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_all(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.go(Route::Page(Page::Settings), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToPage1, w, cx| this.go_to_nth(0, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage2, w, cx| this.go_to_nth(1, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage3, w, cx| this.go_to_nth(2, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage4, w, cx| this.go_to_nth(3, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage5, w, cx| this.go_to_nth(4, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage6, w, cx| this.go_to_nth(5, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage7, w, cx| this.go_to_nth(6, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage8, w, cx| this.go_to_nth(7, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage9, w, cx| this.go_to_nth(8, w, cx)))
             .relative()
             .flex()
             .size_full()
@@ -571,5 +672,6 @@ impl Render for Skie {
                     .child(div().flex_1().min_h_0().child(content)),
             )
             .child(self.toasts(cx))
+            .children(overlay)
     }
 }

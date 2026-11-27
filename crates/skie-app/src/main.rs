@@ -4,6 +4,8 @@ mod extensions;
 mod fmt;
 mod forms;
 mod pages;
+mod palette;
+mod settings;
 mod theme;
 mod ui;
 
@@ -11,7 +13,7 @@ use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
     WindowOptions, actions, point, prelude::*, px, size,
 };
-use gpui_component::{Root, Theme, ThemeMode};
+use gpui_component::Root;
 
 use crate::{app::Skie, engine::Engine, extensions::Extensions};
 
@@ -22,10 +24,11 @@ fn main() {
         .with_assets(gpui_component_assets::Assets)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            settings::init(cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
+            palette::bind_keys(cx);
             cx.set_menus(vec![Menu {
                 name: "Skie".into(),
                 items: vec![MenuItem::action("Quit Skie", Quit)],

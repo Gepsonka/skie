@@ -75,14 +75,14 @@ the `/libpod/events` stream.
 - [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
 - [ ] Container stats (CPU/mem charts) and dashboard resource usage
 - [ ] Kubernetes: contexts, deploy pod to cluster, list resources
-- [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
+- [x] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence (`settings.json` in the OS config dir; polling interval + startup page too)
 - [ ] Onboarding: detect/install Podman, create the first machine
 - [ ] Docker compatibility mode status/toggle
 - [ ] Extensions: providers API, configuration contributions, tray/menus, enable/disable, install from OCI image
 - [ ] WASM extension kind (wasmtime + WIT host API), alongside the JS host
 
 ### M3 — Polish & distribution
-- [ ] Light + dark themes, keyboard shortcuts, command palette (extension commands included)
+- [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)
 - [ ] Accessibility pass, scalable text
 - [ ] App bundle + code signing + notarization (macOS), `.deb`/`.rpm`/AppImage (Linux), MSI (Windows)
 - [ ] Auto-update, crash reporting (opt-in)

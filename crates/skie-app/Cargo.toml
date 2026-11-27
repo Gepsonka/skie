@@ -14,5 +14,8 @@ path = "src/main.rs"
 gpui.workspace = true
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"
+dirs = "5"
+serde.workspace = true
+serde_json.workspace = true
 skie-extensions = { version = "0.1.0", path = "../skie-extensions" }
 skie-podman.workspace = true

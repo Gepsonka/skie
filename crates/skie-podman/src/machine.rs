@@ -7,6 +7,7 @@ use std::{
     env,
     path::{Path, PathBuf},
     process::Command,
+    sync::RwLock,
 };
 
 use serde::{Deserialize, Deserializer};
@@ -48,9 +49,39 @@ fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<u64, D::E
     })
 }
 
-/// Locates the `podman` binary. GUI apps launched from Finder don't inherit the shell PATH,
-/// so well-known install locations are searched in addition to `$PATH`.
+/// User-configured overrides (Settings page), applied to every `podman` invocation.
+#[derive(Default)]
+struct Overrides {
+    podman: Option<PathBuf>,
+    proxy_env: Vec<(String, String)>,
+}
+
+static OVERRIDES: RwLock<Overrides> = RwLock::new(Overrides {
+    podman: None,
+    proxy_env: Vec::new(),
+});
+
+/// Uses this `podman` binary instead of searching `$PATH`. Ignored while it isn't a file.
+pub fn set_podman_path(path: Option<PathBuf>) {
+    if let Ok(mut o) = OVERRIDES.write() {
+        o.podman = path;
+    }
+}
+
+/// Environment variables (`HTTP_PROXY`, …) added to every `podman` command.
+pub fn set_proxy_env(env: Vec<(String, String)>) {
+    if let Ok(mut o) = OVERRIDES.write() {
+        o.proxy_env = env;
+    }
+}
+
+/// Locates the `podman` binary: the configured override if valid, else `$PATH` plus well-known
+/// install locations (GUI apps launched from Finder don't inherit the shell PATH).
 pub fn find_podman() -> Option<PathBuf> {
+    let configured = OVERRIDES.read().ok().and_then(|o| o.podman.clone());
+    if let Some(p) = configured.filter(|p| p.is_file()) {
+        return Some(p);
+    }
     let from_path = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default();
@@ -70,7 +101,11 @@ pub fn find_podman() -> Option<PathBuf> {
 
 fn podman(args: &[&str]) -> Result<String> {
     let bin = find_podman().ok_or(Error::PodmanNotInstalled)?;
-    let out = Command::new(bin).args(args).output()?;
+    let proxy_env = OVERRIDES
+        .read()
+        .map(|o| o.proxy_env.clone())
+        .unwrap_or_default();
+    let out = Command::new(bin).args(args).envs(proxy_env).output()?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {

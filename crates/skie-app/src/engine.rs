@@ -5,18 +5,17 @@
 
 use std::{
     collections::HashSet,
+    path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
+use crate::settings;
 use gpui::{Context, Task};
 use skie_podman::{
     Client,
     machine::{self, Machine},
     models::{Container, Image, Info, Network, Pod, Volume},
 };
-
-const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Connection {
@@ -58,6 +57,8 @@ pub struct Engine {
     /// The current connection, shared with the extension host thread.
     shared_client: Arc<Mutex<Option<Client>>>,
     refreshing: bool,
+    /// Bumped by [`Engine::reconnect`]; a poll started under an older generation is discarded.
+    generation: u64,
     _poll: Task<()>,
 }
 
@@ -65,10 +66,14 @@ impl Engine {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
-                if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                // The interval is a user setting, so it is re-read on every tick.
+                let Ok(interval) = this.update(cx, |this, cx| {
+                    this.refresh(cx);
+                    settings::get(cx).poll_interval()
+                }) else {
                     break;
-                }
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                };
+                cx.background_executor().timer(interval).await;
             }
         });
         Self {
@@ -81,6 +86,7 @@ impl Engine {
             client: None,
             shared_client: Arc::default(),
             refreshing: false,
+            generation: 0,
             _poll: poll,
         }
     }
@@ -114,19 +120,35 @@ impl Engine {
         }
         self.refreshing = true;
         let client = self.client.clone();
+        let socket = settings::get(cx).socket_override();
+        let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { poll(client) })
+                .spawn(async move { poll(client, socket) })
                 .await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
+                if this.generation != generation {
+                    // Settings changed mid-poll; this result describes the old configuration.
+                    this.refresh(cx);
+                    return;
+                }
                 this.apply(result);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Drops the current connection and rediscovers the engine (after settings changed).
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.client = None;
+        self.connection = Connection::Connecting;
+        self.refresh(cx);
+        cx.notify();
     }
 
     fn apply(&mut self, r: PollResult) {
@@ -219,7 +241,7 @@ impl Engine {
 }
 
 /// Blocking: reuse the previous connection if it still answers, else rediscover the engine.
-fn poll(previous: Option<Client>) -> PollResult {
+fn poll(previous: Option<Client>, socket_override: Option<PathBuf>) -> PollResult {
     if let Some(client) = previous
         && client.ping().is_ok()
         && let Ok(snapshot) = fetch(&client)
@@ -233,7 +255,8 @@ fn poll(previous: Option<Client>) -> PollResult {
         };
     }
 
-    if machine::find_podman().is_none() {
+    // An explicit socket doesn't need the `podman` binary at all (e.g. a remote engine).
+    if socket_override.is_none() && machine::find_podman().is_none() {
         return PollResult {
             connection: Connection::NoPodman,
             podman_version: None,
@@ -246,7 +269,11 @@ fn poll(previous: Option<Client>) -> PollResult {
     let podman_version = machine::podman_version().ok();
     // Fails on hosts without `podman machine` (native Linux); that's fine.
     let machines = machine::list_machines().unwrap_or_default();
-    let client = machine::socket_candidates(&machines)
+    let candidates = match socket_override {
+        Some(path) => vec![path],
+        None => machine::socket_candidates(&machines),
+    };
+    let client = candidates
         .into_iter()
         .map(Client::new)
         .find(|c| c.ping().is_ok());
