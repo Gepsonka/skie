@@ -5,10 +5,11 @@ mod engine;
 mod extensions;
 mod fmt;
 mod forms;
+mod images;
 mod kube;
 mod lists;
-mod machines;
 mod logview;
+mod machines;
 mod pages;
 mod palette;
 mod settings;
@@ -16,6 +17,7 @@ mod sort;
 mod task_ui;
 mod tasks;
 mod theme;
+mod transfers;
 mod ui;
 
 use gpui::{

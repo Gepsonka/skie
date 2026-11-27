@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
-use skie_podman::{CancelHandle, LogOptions, RunSpec};
+use skie_podman::{CancelHandle, LogOptions};
 use skie_release::{Prefs, UpdateInfo};
 use skie_terminal::{Palette as TermPalette, TerminalView};
 
@@ -20,7 +20,6 @@ use crate::{
     docker::DockerView,
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms,
     kube::KubeView,
     machines::MachinesView,
     palette::{
@@ -31,7 +30,9 @@ use crate::{
     sort::ListState,
     tasks::TaskRecord,
     logview::{LogStatus, LogView},
+    images::{BuildForm, OpsForm, RunForm},
     theme,
+    transfers::Transfers,
     ui::{self, Kind, eid},
 };
 
@@ -112,6 +113,10 @@ pub enum Route {
     Page(Page),
     Container(String),
     Run(String),
+    /// Build an image from a Containerfile.
+    Build,
+    /// Tag and push the named local image.
+    Image(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,14 +158,6 @@ enum LogMsg {
     Failed(String),
 }
 
-pub struct RunForm {
-    pub image: Entity<InputState>,
-    pub name: Entity<InputState>,
-    pub ports: Entity<InputState>,
-    pub env: Entity<InputState>,
-    pub command: Entity<InputState>,
-}
-
 pub struct Skie {
     pub engine: Entity<Engine>,
     pub extensions: Entity<Extensions>,
@@ -180,6 +177,10 @@ pub struct Skie {
     pub focus: FocusHandle,
     /// Sort order and row selection of the list pages.
     pub lists: ListState,
+    pub build_form: Option<BuildForm>,
+    pub ops_form: Option<OpsForm>,
+    /// Pull / push / build jobs with live progress.
+    pub transfers: Entity<Transfers>,
     _subs: Vec<Subscription>,
 }
 
@@ -196,12 +197,14 @@ impl Skie {
         let machines_view = cx.new(|cx| MachinesView::new(engine.clone(), window, cx));
         let settings_view = cx.new(|cx| SettingsView::new(engine.clone(), window, cx));
         let focus = cx.focus_handle();
+        let transfers = cx.new(|_| Transfers::new());
         let subs = vec![
             // Follow the OS light/dark switch live while the preference is "System".
             cx.observe_window_appearance(window, |_, window, cx| {
                 settings::apply_appearance(window, cx);
             }),
             cx.observe(&engine, |_, _, cx| cx.notify()),
+            cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.observe(&extensions, |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |_, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -249,6 +252,9 @@ impl Skie {
             palette: None,
             focus,
             lists: ListState::default(),
+            build_form: None,
+            ops_form: None,
+            transfers,
             _subs: subs,
         };
         settings::apply_appearance(window, cx);
@@ -295,6 +301,8 @@ impl Skie {
                     p.input.update(cx, |s, cx| s.set_value(q, window, cx));
                 }
             }
+            (Some("build"), _) => self.go(Route::Build, window, cx),
+            (Some("image"), Some(image)) => self.go(Route::Image(image.to_owned()), window, cx),
             (Some("container"), Some(name)) => {
                 let tab = match parts.next() {
                     Some("logs") => DetailTab::Logs,
@@ -346,23 +354,13 @@ impl Skie {
         self.detail.terminal = None;
         self.run = None;
         self.lists.clear_selections();
-        if let Route::Run(image) = &route {
-            self.run = Some(RunForm {
-                image: cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .default_value(image.clone())
-                        .placeholder("Image")
-                }),
-                name: cx.new(|cx| InputState::new(window, cx).placeholder("optional, e.g. web")),
-                ports: cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("HOST:CONTAINER, e.g. 8080:80")
-                }),
-                env: cx
-                    .new(|cx| InputState::new(window, cx).placeholder("KEY=value, ANOTHER=value")),
-                command: cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("optional, overrides the image command")
-                }),
-            });
+        self.build_form = None;
+        self.ops_form = None;
+        match &route {
+            Route::Run(image) => self.run = Some(RunForm::new(image, window, cx)),
+            Route::Build => self.build_form = Some(BuildForm::new(window, cx)),
+            Route::Image(source) => self.ops_form = Some(OpsForm::new(source, window, cx)),
+            _ => {}
         }
         let container = match &route {
             Route::Container(id) => Some(id.clone()),
@@ -568,53 +566,16 @@ impl Skie {
             return;
         }
         self.pull.update(cx, |s, cx| s.set_value("", window, cx));
-        self.engine.update(cx, |e, cx| {
-            let title = format!("Pull image {reference}");
-            e.run_task(title, vec!["pull".into()], cx, move |c| {
-                c.pull_image(&reference)
-            });
-        });
-    }
-
-    pub fn submit_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &self.run else { return };
-        let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
-        let image = read(&form.image);
-        let spec = (|| -> Result<RunSpec, String> {
-            if image.is_empty() {
-                return Err("Enter an image to run".into());
-            }
-            Ok(RunSpec {
-                image: image.clone(),
-                name: read(&form.name),
-                ports: forms::parse_ports(&read(&form.ports))?,
-                env: forms::parse_env(&read(&form.env))?,
-                command: forms::split_command(&read(&form.command))?,
-                remove_on_exit: false,
-            })
-        })();
-        match spec {
-            Ok(spec) => {
-                self.engine.update(cx, |e, cx| {
-                    let title = format!("Run container from {}", spec.image);
-                    e.run_task(title, vec!["run".into()], cx, move |c| {
-                        c.run_container(&spec, true).map(|_| ())
-                    });
-                });
-                self.go(Route::Page(Page::Containers), window, cx);
-            }
-            Err(msg) => self.engine.update(cx, |e, cx| {
-                e.last_error = Some(msg);
-                cx.notify();
-            }),
-        }
+        let engine = self.engine.clone();
+        self.transfers
+            .update(cx, |t, cx| t.start_pull(&engine, reference, cx));
     }
 
     fn active_page(&self) -> Page {
         match &self.route {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
-            Route::Run(_) => Page::Images,
+            Route::Run(_) | Route::Build | Route::Image(_) => Page::Images,
         }
     }
 
@@ -895,6 +856,8 @@ impl Render for Skie {
             Route::Page(Page::Settings) => div().size_full().child(self.settings.clone()),
             Route::Container(id) => self.container_detail(&id, engine, cx),
             Route::Run(_) => self.run_form(cx),
+            Route::Build => self.build_page(cx),
+            Route::Image(_) => self.image_ops(cx),
         };
 
         div()

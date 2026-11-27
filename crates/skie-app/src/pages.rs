@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::{
     Icon, IconName,
-    input::{Input, InputState},
+    input::Input,
 };
 use skie_extensions::ExtState;
 use skie_podman::{
@@ -680,7 +680,7 @@ impl Skie {
     pub fn images(&self, engine: &Engine, cx: &Context<Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
-        let pulling = engine.is_busy("pull");
+        let pulling = self.transfers.read(cx).pulling();
         let pull_bar = div()
             .flex()
             .items_center()
@@ -702,7 +702,16 @@ impl Skie {
             cx,
             "Images",
             format!("{} images", s.images.len()),
-            self.search_box(),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    button("build-open", "Build image", Kind::Subtle, false).on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.go(Route::Build, window, cx),
+                    )),
+                )
+                .child(self.search_box()),
             || {
                 let cols = [
                     ("Repository", W::Flex),
@@ -711,7 +720,7 @@ impl Skie {
                     ("Size", W::Fixed(100.)),
                     ("Created", W::Fixed(90.)),
                     ("In use", W::Fixed(70.)),
-                    ("", W::Fixed(150.)),
+                    ("", W::Fixed(250.)),
                 ];
                 let mut visible: Vec<&Image> = s
                     .images
@@ -735,6 +744,7 @@ impl Skie {
                         } else {
                             format!("{repo}:{tag}")
                         };
+                        let ops_ref = run_ref.clone();
                         table_row()
                             .child(self.row_checkbox(List::Images, &i.id, cx))
                             .child(text_cell(cols[0].1, repo))
@@ -766,6 +776,19 @@ impl Skie {
                                     )
                                     .child(
                                         button(
+                                            format!("ops-img-{}", i.id),
+                                            "Tag / Push",
+                                            Kind::Subtle,
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                                this.go(Route::Image(ops_ref.clone()), window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
                                             format!("rm-img-{}", i.id),
                                             "Delete",
                                             Kind::Danger,
@@ -788,6 +811,7 @@ impl Skie {
                     .min_h_0()
                     .gap_3()
                     .child(pull_bar)
+                    .children(self.pull_card(cx))
                     .child(if s.images.is_empty() {
                         empty("No images", "Pull an image above to get started.")
                     } else {
@@ -814,79 +838,6 @@ impl Skie {
                         )
                     })
             },
-        )
-    }
-
-    pub fn run_form(&self, cx: &Context<Self>) -> Div {
-        let Some(form) = &self.run else {
-            return page("Run image", None, div(), empty("Nothing to run", ""));
-        };
-        let field = |label: &str, hint: &str, input: &gpui::Entity<InputState>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(label.to_owned()),
-                )
-                .child(Input::new(input))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_faint())
-                        .child(hint.to_owned()),
-                )
-        };
-        let actions = div()
-            .flex()
-            .gap_2()
-            .child(
-                button("run-cancel", "Cancel", Kind::Subtle, false).on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.go(Route::Page(Page::Images), window, cx)
-                    },
-                )),
-            )
-            .child(
-                button("run-go", "Run container", Kind::Primary, false).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.submit_run(window, cx)),
-                ),
-            );
-        page(
-            "Run image",
-            Some("Create and start a container".into()),
-            actions,
-            card()
-                .max_w(px(640.))
-                .gap_4()
-                .child(field(
-                    "Image",
-                    "Short names like nginx:alpine resolve to docker.io/library/…",
-                    &form.image,
-                ))
-                .child(field(
-                    "Container name",
-                    "Leave empty for a random name.",
-                    &form.name,
-                ))
-                .child(field(
-                    "Port mappings",
-                    "Comma-separated HOST:CONTAINER pairs.",
-                    &form.ports,
-                ))
-                .child(field(
-                    "Environment variables",
-                    "Comma-separated KEY=value pairs.",
-                    &form.env,
-                ))
-                .child(field(
-                    "Command",
-                    "Quotes are supported: sh -c 'echo hi'.",
-                    &form.command,
-                )),
         )
     }
 
