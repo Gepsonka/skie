@@ -469,6 +469,7 @@ impl Skie {
 
     /// A code viewer for loaded text with Copy / Save… buttons. `left` goes at the start of the
     /// toolbar (e.g. an options toggle). `empty_hint` explains an empty result.
+    #[allow(clippy::too_many_arguments)]
     pub fn text_panel(
         &self,
         cx: &Context<Self>,

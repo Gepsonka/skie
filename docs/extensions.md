@@ -1,12 +1,37 @@
 # Skie extensions
 
-Skie runs Podman Desktop-style JavaScript extensions in an embedded QuickJS engine
-(crate `skie-extensions`). Each extension gets its own isolated JS context on a dedicated host thread.
+Skie runs two kinds of extensions side by side, both described by a Podman Desktop-style `package.json`:
 
-## Installing
+| Kind | Entry | Runs in | Crate |
+| --- | --- | --- | --- |
+| JavaScript | `"main": "./extension.js"` | QuickJS, one isolated context per extension | `skie-extensions` |
+| WASM | `"wasm": "./extension.wasm"` | wasmtime (component model), one store per extension | `skie-wasm` |
 
-Put an extension folder under `~/.skie/extensions/` (override with `SKIE_EXTENSIONS_DIR`) and press
-**Reload extensions** on the Extensions page. A folder is an extension when it has a `package.json`:
+A manifest declares exactly one of `main` and `wasm`. Every extension is activated eagerly on load
+(`activationEvents` is ignored), on a dedicated host thread, so a slow extension never blocks the UI.
+JS and WASM extensions use the same native bridge, so they see the same commands, window, engine,
+configuration and provider APIs.
+
+## Installing, enabling, uninstalling
+
+Open the **Extensions** page:
+
+- **Install from folder…** copies a folder (with a `package.json`) into the extensions directory
+  (`~/.skie/extensions/`, override with `SKIE_EXTENSIONS_DIR`) and activates it. Installing the same
+  id again upgrades it in place. Symlinks and `.git` are not copied.
+- **Install from image** pulls an OCI image through the Podman engine, exports it (`podman save`
+  semantics, `docker-archive`; `oci-archive` with gzip layers also works) and unpacks the `/extension`
+  tree of every layer, in order, honouring whiteouts, into the extensions directory. This is the same
+  layout Podman Desktop extension images use (`/extension/package.json` + files). zstd layers are
+  not supported yet. The engine must be running to install from an image.
+- **Disable / Enable** deactivates or reactivates an extension and remembers the choice.
+- **Uninstall** (asks to confirm) deactivates the extension and deletes its folder.
+- Dropping a folder into the extensions directory and pressing **Reload** still works.
+
+Persisted state (disabled extensions and configuration values) lives in
+`<extensions dir>/.skie-state.json`.
+
+## Manifest
 
 ```json
 {
@@ -15,31 +40,113 @@ Put an extension folder under `~/.skie/extensions/` (override with `SKIE_EXTENSI
   "displayName": "Hello Extension",
   "version": "0.1.0",
   "main": "./extension.js",
-  "contributes": { "commands": [{ "command": "hello.say", "title": "Hello: Say hello" }] }
+  "contributes": {
+    "commands": [{ "command": "hello.say", "title": "Hello: Say hello" }],
+    "menus": {
+      "dashboard/container": [{ "command": "hello.say", "title": "Say hello" }],
+      "dashboard/image": [{ "command": "hello.say" }]
+    },
+    "configuration": {
+      "title": "Hello",
+      "properties": {
+        "hello.greeting": { "type": "string", "default": "Hi", "description": "What to say" }
+      }
+    }
+  }
 }
 ```
 
-`main` is a CommonJS file exporting `activate(context)` and optionally `deactivate()`.
-See `crates/skie-extensions/tests/fixtures/hello` for a working example.
+### `contributes.configuration`
 
-## API (subset of `@podman-desktop/api`)
+One section object or an array of them, as in Podman Desktop. Each property supports `type`
+(`string`, `number`, `integer`, `boolean`), `default`, `description`/`markdownDescription`, `enum`,
+`minimum`, `maximum` and `hidden`. The Extensions page shows a **Settings** block per active
+extension: a toggle for booleans, buttons for enums, text inputs for strings and numbers (saved on
+Enter or when the field loses focus), and **Reset** for values that differ from the default. Values
+are validated against the schema, persisted, and read by extensions through
+`configuration.getConfiguration(section).get(key, default)`. Extensions are told about changes via
+`configuration.onDidChangeConfiguration`.
+
+### `contributes.menus`
+
+Entries for `dashboard/container` appear as extra buttons on every container row and on the
+container details page; entries for `dashboard/image` appear on every image row. The command is run
+with the container or image (the engine's JSON object) as its first argument. `title` overrides the
+command's own title. Entries whose command the extension never registered are hidden.
+
+### Status area
+
+`window.createStatusBarItem()` items are shown in the sidebar footer. Set `item.command` to make an
+item clickable, and `item.tooltip` for hover text. GPUI 0.2 has no system tray API, so there is no
+tray icon; the footer is the status/tray area for now.
+
+### Providers on the Dashboard
+
+Providers created by extensions appear in a **Providers** card on the Dashboard with their status,
+their container connections and, when the extension registered a lifecycle, Start/Stop buttons.
+
+## JavaScript API (subset of `@podman-desktop/api`)
 
 | Namespace | Available |
 | --- | --- |
 | `commands` | `registerCommand`, `executeCommand`, `getCommands` |
-| `window` | `showInformationMessage`, `showWarningMessage`, `showErrorMessage` (shown as toasts), `createStatusBarItem` (`text`, `show`, `hide`, `dispose`; shown in the sidebar footer) |
+| `window` | `showInformationMessage`, `showWarningMessage`, `showErrorMessage` (toasts), `createStatusBarItem` (`text`, `tooltip`, `command`, `show`, `hide`, `dispose`) |
 | `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage` |
+| `provider` | `createProvider({ id, name, status })` returning `{ status, updateStatus, onDidUpdateStatus, registerLifecycle({ start, stop, status? }), registerContainerProviderConnection({ name, status(), endpoint: { socketPath } }), setContainerProviderConnectionFactory, dispose }` |
+| `configuration` | `getConfiguration(section?)` with `get(key, default)`, `has`, `update`; `onDidChangeConfiguration` (events have `affectsConfiguration(section)`) |
 | `env` | `isMac`, `isLinux`, `isWindows`, `openExternal` |
-| `configuration` | `getConfiguration().get(key, default)` (returns defaults; persistence not implemented) |
 | top level | `Disposable`, `EventEmitter`, `version` |
 
-`require()` resolves `@podman-desktop/api` and a minimal `path`. Any other module (`fs`, `child_process`, …)
-throws, and the extension is shown as **Failed** with the error. Extensions activate eagerly on load
-(`activationEvents` is ignored). Async functions and promises work; the host pumps the job queue.
+Provider statuses are the Podman Desktop ones: `not-installed`, `installed`, `configured`, `ready`,
+`starting`, `started`, `stopping`, `stopped`, `error`, `unknown`.
+
+`require()` resolves `@podman-desktop/api` and a minimal `path`. Any other module (`fs`,
+`child_process`, …) throws and the extension is shown as **Failed** with the error. Async functions
+and promises work; the host pumps the job queue. See `crates/skie-extensions/tests/fixtures/hello`.
+
+## WASM extensions
+
+A WASM extension is a WebAssembly *component* implementing the `extension` world in
+[`crates/skie-wasm/wit/extension.wit`](../crates/skie-wasm/wit/extension.wit):
+
+- **imports** `host` (log, show-message, register-command, set-status-item, open-external,
+  get-configuration, register-provider, update-provider-status, register-connection,
+  register-lifecycle, dispose-provider) and `engine` (list-containers/images/pods/volumes/networks,
+  start/stop/restart/delete-container, pull-image; list calls return the engine's JSON);
+- **exports** `activate`, `deactivate`, `execute-command(id, args-json)` and
+  `provider-lifecycle(provider-id, action)`.
+
+Manifest: `"wasm": "./extension.wasm"` instead of `"main"`; `contributes` works exactly as for JS.
+Commands declared in `contributes.commands` are registered by calling `register-command` from
+`activate`.
+
+Sandboxing: guests get no files, sockets, environment or inherited stdio (a minimal WASI context is
+linked so Rust `std` guests built for `wasm32-wasip2` load). Each call into a guest has a fuel budget
+(500 million wasm instructions, a few seconds at worst) and the linear memory is capped at 256 MiB, so a runaway or leaky
+extension traps instead of hanging Skie.
+
+### Building the sample
+
+`crates/skie-wasm/tests/fixtures/hello-wasm` is a Rust guest using
+[`wit-bindgen`](https://crates.io/crates/wit-bindgen). It is its own workspace (excluded from the
+main one). The built `hello.wasm` (about 57 KB) is committed so tests need no wasm toolchain:
+
+```bash
+rustup target add wasm32-wasip2
+cd crates/skie-wasm/tests/fixtures/hello-wasm
+cargo build --release --target wasm32-wasip2
+cp target/wasm32-wasip2/release/hello_wasm.wasm hello.wasm
+```
+
+Any language with component-model tooling works (`cargo component`, `jco componentize`,
+`wasm-tools component new`); only the WIT contract matters. To try the sample in the app, install the
+`hello-wasm` folder (it needs `package.json` and `hello.wasm`; skip `target/`).
+
+Not yet available to WASM guests: `onDidChangeConfiguration` notifications and `contributes.menus`
+arguments beyond the JSON array passed to `execute-command`.
 
 ## Not yet supported
 
-Providers (`provider.createProvider`, registry/auth providers), tray menus, webviews/Svelte UI contributions,
-`contributes.configuration` / `menus` / `views`, Node built-ins, installing from an OCI image or the
-Podman Desktop catalog, and per-extension enable/disable. WASM extensions are planned as a second kind
-(see PLAN.md).
+Registry/auth providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
+Node built-ins, the Podman Desktop catalog, a system tray icon, `when` clauses in menus, zstd image
+layers.

@@ -15,7 +15,8 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 ## Layout
 
 - `crates/skie-podman` – libpod REST client over the unix socket (incl. streaming/followed logs and hijacked exec connections), models, `podman machine` helpers
-- `crates/skie-extensions` – QuickJS extension host
+- `crates/skie-extensions` – extension host (QuickJS for JS extensions; install, enable/disable, settings, providers)
+- `crates/skie-wasm` – wasmtime host and WIT API for WASM extensions
 - `crates/skie-kube` – kubeconfig parsing, resource summaries, `kubectl` runner (list/apply)
 - `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
@@ -51,7 +52,7 @@ Live tests against a real Podman (create `skie-live-*` throwaway resources and r
 
 ## Extensions
 
-JavaScript extensions (Podman Desktop-style `package.json` + CommonJS entry) load from `~/.skie/extensions`. See [docs/extensions.md](docs/extensions.md).
+JavaScript (QuickJS) and WASM (wasmtime component) extensions use a Podman Desktop-style `package.json` and load from `~/.skie/extensions`. Install them from a folder or an OCI image, enable/disable them and edit their settings on the Extensions page. See [docs/extensions.md](docs/extensions.md).
 
 ## Distribution
 

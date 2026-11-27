@@ -1,0 +1,13 @@
+[package]
+name = "skie-wasm"
+description = "WASM extension host for Skie: runs component-model extensions in wasmtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+wasmtime = { version = "51", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }

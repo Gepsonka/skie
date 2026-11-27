@@ -31,6 +31,8 @@
   const message = (level) => (text) => { call('message', { level, text: String(text) }); return Promise.resolve(undefined); };
   const engine = (name) => (...args) => Promise.resolve(call(name, { id: args[args.length - 1], args }));
 
+  const lifecycles = new Map();
+  const configEvents = new EventEmitter();
   let statusBarCounter = 0;
   const api = {
     Disposable,
@@ -56,9 +58,9 @@
       createStatusBarItem() {
         const id = 'sb' + (++statusBarCounter);
         const item = {
-          text: '', tooltip: '',
-          show() { call('statusBar', { id, text: item.text, tooltip: item.tooltip, visible: true }); },
-          hide() { call('statusBar', { id, text: item.text, tooltip: item.tooltip, visible: false }); },
+          text: '', tooltip: '', command: '',
+          show() { call('statusBar', { id, text: item.text, tooltip: item.tooltip, command: item.command || '', visible: true }); },
+          hide() { call('statusBar', { id, text: item.text, tooltip: item.tooltip, command: item.command || '', visible: false }); },
           dispose() { item.hide(); },
         };
         return item;
@@ -81,7 +83,49 @@
       openExternal: (uri) => { call('openExternal', { uri: String(uri) }); return Promise.resolve(true); },
     },
     configuration: {
-      getConfiguration() { return { get: (_k, d) => d, has: () => false, update: () => Promise.resolve() }; },
+      // Values come from the settings schema (`contributes.configuration`) and what the user saved.
+      getConfiguration(section) {
+        const full = (k) => (section ? section + '.' + k : k);
+        const read = (k) => call('getConfiguration', { key: full(k) });
+        return {
+          get(k, d) { const v = read(k); return v === null || v === undefined ? d : v; },
+          has(k) { const v = read(k); return v !== null && v !== undefined; },
+          update(k, value) { call('updateConfiguration', { key: full(k), value }); return Promise.resolve(); },
+        };
+      },
+      onDidChangeConfiguration: configEvents.event,
+    },
+    provider: {
+      createProvider(options) {
+        options = options || {};
+        const id = String(options.id || options.name);
+        let status = options.status || 'unknown';
+        const emitter = new EventEmitter();
+        call('registerProvider', { id, name: String(options.name || id), status });
+        const set = (s) => { status = s; call('updateProviderStatus', { id, status: s }); emitter.fire(s); };
+        const connections = [];
+        return {
+          id, name: options.name,
+          get status() { return status; },
+          updateStatus: set,
+          onDidUpdateStatus: emitter.event,
+          registerLifecycle(lifecycle) {
+            lifecycles.set(id, lifecycle);
+            call('registerLifecycle', { provider: id });
+            if (typeof lifecycle.status === 'function') { try { set(lifecycle.status()); } catch (_) { /* keep the current status */ } }
+            return new Disposable(() => lifecycles.delete(id));
+          },
+          registerContainerProviderConnection(connection) {
+            const endpoint = (connection.endpoint && connection.endpoint.socketPath) || '';
+            const st = typeof connection.status === 'function' ? connection.status() : 'unknown';
+            call('registerConnection', { provider: id, name: String(connection.name), endpoint, status: st });
+            connections.push(connection);
+            return new Disposable(() => { const i = connections.indexOf(connection); if (i >= 0) connections.splice(i, 1); });
+          },
+          setContainerProviderConnectionFactory() { return new Disposable(() => {}); },
+          dispose() { lifecycles.delete(id); call('disposeProvider', { id }); },
+        };
+      },
     },
   };
 
@@ -124,8 +168,18 @@
         ctx.subscriptions.length = 0;
       }
     },
-    execute(id) {
-      api.commands.executeCommand(id).then(undefined, (e) => call('commandFailed', { message: String((e && e.message) || e) }));
+    execute(id, argsJson) {
+      let args = [];
+      try { args = JSON.parse(argsJson || '[]'); } catch (_) { /* no arguments */ }
+      api.commands.executeCommand(id, ...args).then(undefined, (e) => call('commandFailed', { message: String((e && e.message) || e) }));
+    },
+    lifecycle(providerId, action) {
+      const lc = lifecycles.get(providerId);
+      if (!lc || typeof lc[action] !== 'function') { call('commandFailed', { message: 'provider ' + providerId + ' cannot ' + action }); return; }
+      Promise.resolve().then(() => lc[action]()).then(undefined, (e) => call('commandFailed', { message: String((e && e.message) || e) }));
+    },
+    configChanged(key) {
+      configEvents.fire({ key, affectsConfiguration: (section) => key === section || key.startsWith(section + '.') });
     },
   };
 })

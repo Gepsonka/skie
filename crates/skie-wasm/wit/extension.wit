@@ -1,0 +1,75 @@
+/// Host API for Skie WASM extensions. Mirrors the JavaScript extension API subset
+/// (commands, messages, status bar, engine calls, configuration, providers).
+package skie:extension@0.1.0;
+
+interface types {
+  enum level {
+    log,
+    info,
+    warning,
+    error,
+  }
+
+  /// A status bar entry. `visible = false` hides it. `command` (may be empty) is run on click.
+  record status-item {
+    id: string,
+    text: string,
+    tooltip: string,
+    command: string,
+    visible: bool,
+  }
+}
+
+/// Window, command, configuration and provider functions.
+interface host {
+  use types.{level, status-item};
+
+  /// Writes to the extension log (`console.log` in JS).
+  log: func(level: level, text: string);
+  /// Shows a toast (`window.show*Message` in JS).
+  show-message: func(level: level, text: string);
+  /// Declares that this extension handles command `id`; the host calls `execute-command`.
+  register-command: func(id: string);
+  unregister-command: func(id: string);
+  set-status-item: func(item: status-item);
+  open-external: func(uri: string);
+  /// Current value of a configuration key as JSON (default applied), or none when unknown.
+  get-configuration: func(key: string) -> option<string>;
+  /// Registers (or updates) a provider shown on the dashboard. `status` is one of
+  /// `not-installed`, `installed`, `configured`, `ready`, `starting`, `started`, `stopping`, `stopped`.
+  register-provider: func(id: string, name: string, status: string);
+  update-provider-status: func(id: string, status: string);
+  /// Adds a container connection to a provider.
+  register-connection: func(provider-id: string, name: string, endpoint: string, status: string);
+  /// Marks a provider as supporting start/stop; the host then calls `provider-lifecycle`.
+  register-lifecycle: func(provider-id: string);
+  dispose-provider: func(id: string);
+}
+
+/// Container engine calls. List functions return the engine JSON (same shape as the JS API).
+interface engine {
+  list-containers: func() -> result<string, string>;
+  list-images: func() -> result<string, string>;
+  list-pods: func() -> result<string, string>;
+  list-volumes: func() -> result<string, string>;
+  list-networks: func() -> result<string, string>;
+  start-container: func(id: string) -> result<_, string>;
+  stop-container: func(id: string) -> result<_, string>;
+  restart-container: func(id: string) -> result<_, string>;
+  delete-container: func(id: string) -> result<_, string>;
+  pull-image: func(reference: string) -> result<_, string>;
+}
+
+world extension {
+  import host;
+  import engine;
+
+  /// Called once when the extension is enabled or Skie starts.
+  export activate: func() -> result<_, string>;
+  /// Called before the extension is disabled, uninstalled or reloaded.
+  export deactivate: func();
+  /// Runs a command registered with `register-command`. `args-json` is a JSON array.
+  export execute-command: func(id: string, args-json: string) -> result<_, string>;
+  /// Starts or stops a provider registered with `register-lifecycle` (`action`: `start` | `stop`).
+  export provider-lifecycle: func(provider-id: string, action: string) -> result<_, string>;
+}

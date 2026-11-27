@@ -3,8 +3,10 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::mpsc::Receiver, time::Duration};
 
 use gpui::{Context, Task};
+use serde_json::Value;
 use skie_extensions::{
-    EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, default_extensions_dir,
+    EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, MenuInfo, ProviderInfo,
+    default_extensions_dir,
 };
 
 #[derive(Clone, Debug)]
@@ -14,14 +16,25 @@ pub struct Notice {
     pub text: String,
 }
 
+/// A visible status bar item created by an extension.
+#[derive(Clone, Debug)]
+pub struct StatusItem {
+    pub text: String,
+    pub tooltip: String,
+    /// Command (of the same extension) to run on click; may be empty.
+    pub command: String,
+}
+
 pub struct Extensions {
     host: ExtensionHost,
     pub dir: PathBuf,
     pub list: Vec<ExtensionInfo>,
     pub notices: Vec<Notice>,
-    /// `(extension, item id)` -> text, for visible status bar items.
-    pub status_items: BTreeMap<(String, String), String>,
+    /// `(extension, item id)` -> item, for visible status bar items.
+    pub status_items: BTreeMap<(String, String), StatusItem>,
     pub logs: Vec<(String, Level, String)>,
+    /// Set while an install or uninstall is running (shown on the Extensions page).
+    pub busy: Option<String>,
     next_notice: u64,
     _events: Task<()>,
 }
@@ -38,6 +51,7 @@ impl Extensions {
             notices: Vec::new(),
             status_items: BTreeMap::new(),
             logs: Vec::new(),
+            busy: None,
             next_notice: 0,
             _events: task,
         }
@@ -87,14 +101,25 @@ impl Extensions {
                     extension,
                     id,
                     text,
+                    tooltip,
+                    command,
                     visible,
-                    ..
                 } => {
                     if visible {
-                        self.status_items.insert((extension, id), text);
+                        self.status_items.insert(
+                            (extension, id),
+                            StatusItem {
+                                text,
+                                tooltip,
+                                command,
+                            },
+                        );
                     } else {
                         self.status_items.remove(&(extension, id));
                     }
+                }
+                HostEvent::Stopped { extension } => {
+                    self.status_items.retain(|(ext, _), _| *ext != extension);
                 }
                 HostEvent::OpenExternal { uri } => cx.open_url(&uri),
                 HostEvent::Changed => changed = true,
@@ -148,23 +173,170 @@ impl Extensions {
         .detach();
     }
 
-    pub fn run_command(&mut self, extension: String, command: String, cx: &mut Context<Self>) {
+    /// Runs `work` against the host on a background thread, then reports failures as a toast.
+    fn run<T: Send + 'static>(
+        &mut self,
+        label: String,
+        busy: Option<String>,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(ExtensionHost) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
         let host = self.host.clone();
+        if busy.is_some() {
+            self.busy = busy;
+            cx.notify();
+        }
         cx.spawn(async move |this, cx| {
-            let result = {
-                let (ext, cmd) = (extension.clone(), command.clone());
-                cx.background_executor()
-                    .spawn(async move { host.execute(&ext, &cmd) })
-                    .await
-            };
+            let result = cx
+                .background_executor()
+                .spawn(async move { work(host) })
+                .await;
             this.update(cx, |this, cx| {
-                if let Err(e) = result {
-                    this.notify(Level::Error, format!("{extension}: {command} failed: {e}"));
-                    cx.notify();
+                this.busy = None;
+                match result {
+                    Ok(v) => done(this, v, cx),
+                    Err(e) => this.notify(Level::Error, format!("{label}: {e}")),
                 }
+                cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    pub fn run_command(&mut self, extension: String, command: String, cx: &mut Context<Self>) {
+        self.run_command_with(extension, command, Vec::new(), cx);
+    }
+
+    /// Runs a command with arguments (menu items pass the container or image they were used on).
+    pub fn run_command_with(
+        &mut self,
+        extension: String,
+        command: String,
+        args: Vec<Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let label = format!("{extension}: {command} failed");
+        self.run(
+            label,
+            None,
+            cx,
+            move |host| host.execute_with(&extension, &command, args),
+            |_, (), _| {},
+        );
+    }
+
+    pub fn set_enabled(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+        let label = format!(
+            "{id}: could not {}",
+            if enabled { "enable" } else { "disable" }
+        );
+        self.run(
+            label,
+            None,
+            cx,
+            move |host| host.set_enabled(&id, enabled),
+            |this, (), cx| this.refresh_list(cx),
+        );
+    }
+
+    pub fn install_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let busy = format!("Installing {}…", path.display());
+        self.run(
+            "Install failed".into(),
+            Some(busy),
+            cx,
+            move |host| host.install_folder(&path),
+            |this, id, cx| {
+                this.notify(Level::Info, format!("Installed {id}"));
+                this.refresh_list(cx);
+            },
+        );
+    }
+
+    /// Pulls an OCI image and installs the extension it carries.
+    pub fn install_image(&mut self, reference: String, cx: &mut Context<Self>) {
+        let busy = format!("Pulling {reference}…");
+        self.run(
+            "Install failed".into(),
+            Some(busy),
+            cx,
+            move |host| host.install_oci(&reference),
+            |this, id, cx| {
+                this.notify(Level::Info, format!("Installed {id}"));
+                this.refresh_list(cx);
+            },
+        );
+    }
+
+    pub fn uninstall(&mut self, id: String, cx: &mut Context<Self>) {
+        let busy = format!("Uninstalling {id}…");
+        let label = format!("{id}: uninstall failed");
+        self.run(
+            label,
+            Some(busy),
+            cx,
+            {
+                let id = id.clone();
+                move |host| host.uninstall(&id)
+            },
+            move |this, (), cx| {
+                this.notify(Level::Info, format!("Uninstalled {id}"));
+                this.refresh_list(cx);
+            },
+        );
+    }
+
+    /// Saves a configuration value (`Value::Null` resets it to the default).
+    pub fn set_config(&mut self, key: String, value: Value, cx: &mut Context<Self>) {
+        let label = format!("Could not save {key}");
+        self.run(
+            label,
+            None,
+            cx,
+            move |host| host.set_config(&key, value),
+            |this, (), cx| this.refresh_list(cx),
+        );
+    }
+
+    pub fn provider_lifecycle(
+        &mut self,
+        extension: String,
+        provider: String,
+        action: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let label = format!("{provider}: {action} failed");
+        self.run(
+            label,
+            None,
+            cx,
+            move |host| host.provider_lifecycle(&extension, &provider, action),
+            |_, (), _| {},
+        );
+    }
+
+    /// Menu entries contributed to `menu` by running extensions: `(extension id, entry)`.
+    pub fn menu_items(&self, menu: &str) -> Vec<(String, MenuInfo)> {
+        self.list
+            .iter()
+            .filter(|x| x.is_active())
+            .flat_map(|x| {
+                x.menus
+                    .iter()
+                    .filter(|m| m.menu == menu && m.registered)
+                    .map(|m| (x.id.clone(), m.clone()))
+            })
+            .collect()
+    }
+
+    /// Providers registered by running extensions: `(extension id, provider)`.
+    pub fn providers(&self) -> Vec<(String, ProviderInfo)> {
+        self.list
+            .iter()
+            .filter(|x| x.is_active())
+            .flat_map(|x| x.providers.iter().map(|p| (x.id.clone(), p.clone())))
+            .collect()
     }
 }

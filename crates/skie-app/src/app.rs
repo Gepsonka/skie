@@ -19,6 +19,7 @@ use skie_terminal::{Palette as TermPalette, TerminalView};
 use crate::{
     docker::DockerView,
     engine::{Connection, Engine},
+    ext_page::ExtUi,
     extensions::Extensions,
     images::{BuildForm, OpsForm, RunForm},
     kube::KubeView,
@@ -182,6 +183,7 @@ pub struct Skie {
     kube: Entity<KubeView>,
     docker: Entity<DockerView>,
     pub machines_view: Entity<MachinesView>,
+    pub ext_ui: ExtUi,
     pub route: Route,
     pub filter: Entity<InputState>,
     pub pull: Entity<InputState>,
@@ -261,12 +263,14 @@ impl Skie {
 
         let kube = cx.new(|cx| KubeView::new(engine.clone(), cx));
         let docker = cx.new(|cx| DockerView::new(engine.clone(), cx));
+        let ext_ui = ExtUi::new(window, cx);
         let mut this = Self {
             engine,
             extensions,
             kube,
             docker,
             machines_view,
+            ext_ui,
             route: Route::Page(page),
             filter,
             pull,
@@ -748,12 +752,7 @@ impl Skie {
                     .p_3()
                     .border_t_1()
                     .border_color(theme::border())
-                    .children(ext.status_items.values().map(|t| {
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_dim())
-                            .child(t.clone())
-                    }))
+                    .child(self.ext_status_area(cx))
                     .children((running_tasks > 0).then(|| {
                         div().text_xs().text_color(theme::amber()).child(format!(
                             "{running_tasks} task{} running…",
@@ -888,9 +887,12 @@ fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
 }
 
 impl Render for Skie {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overlay = self.palette_overlay(cx);
         self.prune_selection(cx);
+        if matches!(self.route, Route::Page(Page::Extensions)) {
+            self.sync_ext_inputs(window, cx);
+        }
         let engine = self.engine.read(cx);
         let content = match self.route.clone() {
             Route::Page(Page::Dashboard) => self.dashboard(engine, cx),

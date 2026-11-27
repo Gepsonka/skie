@@ -3,6 +3,7 @@ mod app;
 mod compose;
 mod docker;
 mod engine;
+mod ext_page;
 mod extensions;
 mod fmt;
 mod forms;

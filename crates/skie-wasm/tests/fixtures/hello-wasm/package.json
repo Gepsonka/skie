@@ -1,0 +1,24 @@
+{
+  "name": "hello-wasm",
+  "publisher": "skie",
+  "displayName": "Hello WASM Extension",
+  "version": "0.1.0",
+  "description": "Sample WASM extension (wasmtime component)",
+  "wasm": "./hello.wasm",
+  "contributes": {
+    "commands": [
+      { "command": "hello-wasm.say", "title": "Hello WASM: Say hello" },
+      { "command": "hello-wasm.count", "title": "Hello WASM: Count containers" }
+    ],
+    "configuration": {
+      "title": "Hello WASM",
+      "properties": {
+        "hello-wasm.greeting": {
+          "type": "string",
+          "default": "Hello from WASM!",
+          "description": "Greeting shown by the Say hello command"
+        }
+      }
+    }
+  }
+}
