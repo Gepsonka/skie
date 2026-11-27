@@ -58,12 +58,13 @@ the `/libpod/events` stream.
 ### M1 — Daily-driver basics 🚧
 - [x] Search/filter on every list
 - [x] Container details: summary, live-refreshing logs, inspect JSON
-- [x] Pull image (blocking, with in-band error reporting)
+- [x] Pull image (in-band error reporting)
 - [x] Run image form: name, ports, env vars, command
 - [x] Extension host (QuickJS, Podman Desktop-style API subset) + Extensions page — see docs/extensions.md
 - [ ] Podman machine create/remove, resources (CPU/RAM/disk), set default
 - [ ] Container terminal (exec) and streaming logs (follow)
-- [ ] Pull progress, push, tag, build from Containerfile; run form volumes + network
+- [x] Pull with per-layer progress, tag, push (with progress, optional credentials), build from Containerfile (context tar, build args, streamed log)
+- [x] Run form: volumes (bind/named), network, restart policy, memory/CPU limits
 - [ ] Sort, multi-select with bulk actions
 - [ ] Task manager for long-running operations
 - [ ] Events stream (`/libpod/events`) instead of polling

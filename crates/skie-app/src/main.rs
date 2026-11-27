@@ -3,8 +3,10 @@ mod engine;
 mod extensions;
 mod fmt;
 mod forms;
+mod images;
 mod pages;
 mod theme;
+mod transfers;
 mod ui;
 
 use gpui::{

@@ -1,4 +1,6 @@
-//! Parsing for the free-text fields of the "Run image" form. Pure functions, unit-tested.
+//! Parsing for the free-text fields of the image forms. Pure functions, unit-tested.
+
+use skie_podman::Mount;
 
 /// `8080:80, 9090:90` or `8080:80 9090:90` -> `[(8080, 80), (9090, 90)]`. A bare `80` maps 80 -> 80.
 pub fn parse_ports(input: &str) -> Result<Vec<(u16, u16)>, String> {
@@ -32,6 +34,122 @@ pub fn parse_env(input: &str) -> Result<Vec<(String, String)>, String> {
                 "invalid environment variable “{item}” (expected KEY=value)"
             )),
         })
+        .collect()
+}
+
+/// Volume mounts, one per comma/newline: `SOURCE:/container/path[:ro]`.
+/// A source that is a path (`/…` or `~/…`) is a bind mount; anything else names a volume.
+pub fn parse_mounts(input: &str, home: Option<&str>) -> Result<Vec<Mount>, String> {
+    input
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|item| {
+            let bad = || {
+                format!(
+                    "invalid volume “{item}” (expected /host/path:/container/path or name:/container/path, optionally :ro)"
+                )
+            };
+            let mut parts = item.split(':');
+            let source = parts.next().filter(|s| !s.is_empty()).ok_or_else(bad)?;
+            let container = parts
+                .next()
+                .filter(|c| c.starts_with('/'))
+                .ok_or_else(bad)?
+                .to_owned();
+            let read_only = match parts.next() {
+                None | Some("rw") => false,
+                Some("ro") => true,
+                Some(_) => return Err(bad()),
+            };
+            if parts.next().is_some() {
+                return Err(bad());
+            }
+            if source.starts_with('/') || source.starts_with('~') || source.starts_with('.') {
+                let host = match (source.strip_prefix('~'), home) {
+                    (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                        format!("{}{rest}", home.trim_end_matches('/'))
+                    }
+                    (Some(_), _) => return Err(format!("cannot expand “{source}” in “{item}”")),
+                    (None, _) if source.starts_with('.') => {
+                        return Err(format!(
+                            "bind mount “{item}” needs an absolute host path (or a volume name)"
+                        ));
+                    }
+                    (None, _) => source.to_owned(),
+                };
+                Ok(Mount::Bind {
+                    host,
+                    container,
+                    read_only,
+                })
+            } else {
+                Ok(Mount::Volume {
+                    name: source.to_owned(),
+                    container,
+                    read_only,
+                })
+            }
+        })
+        .collect()
+}
+
+/// `512m`, `2g`, `1.5g`, `65536` (bytes) -> bytes. Empty means no limit.
+pub fn parse_memory(input: &str) -> Result<Option<u64>, String> {
+    let s = input.trim().to_lowercase();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let s = s.strip_suffix('b').unwrap_or(&s);
+    let (num, mult) = match s.chars().last() {
+        Some('k') => (&s[..s.len() - 1], 1024.0),
+        Some('m') => (&s[..s.len() - 1], 1024.0 * 1024.0),
+        Some('g') => (&s[..s.len() - 1], 1024.0 * 1024.0 * 1024.0),
+        _ => (s, 1.0),
+    };
+    let value: f64 = num
+        .trim()
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite() && *v > 0.0)
+        .ok_or_else(|| format!("invalid memory limit “{input}” (e.g. 512m or 2g)"))?;
+    Ok(Some((value * mult) as u64))
+}
+
+/// A CPU limit in cores (`0.5`, `2`). Empty means no limit.
+pub fn parse_cpus(input: &str) -> Result<Option<f64>, String> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    s.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(Some)
+        .ok_or_else(|| format!("invalid CPU limit “{input}” (e.g. 0.5 or 2)"))
+}
+
+/// One `KEY=value` per line (commas are part of values). Used for build arguments.
+pub fn parse_lines_env(input: &str) -> Result<Vec<(String, String)>, String> {
+    input
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+        .map(|item| match item.split_once('=') {
+            Some((k, v)) if !k.trim().is_empty() => Ok((k.trim().to_owned(), v.to_owned())),
+            _ => Err(format!(
+                "invalid build argument “{item}” (expected KEY=value, one per line)"
+            )),
+        })
+        .collect()
+}
+
+/// Image names separated by commas or whitespace.
+pub fn parse_names(input: &str) -> Vec<String> {
+    input
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -111,5 +229,69 @@ mod tests {
         assert_eq!(split_command("x \"\"").unwrap(), vec!["x", ""]);
         assert!(split_command("echo 'oops").is_err());
         assert!(split_command("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn mounts() {
+        assert_eq!(
+            parse_mounts(
+                "/data:/d, mydata:/var/lib/x:ro\n~/site:/www",
+                Some("/Users/me")
+            )
+            .unwrap(),
+            vec![
+                Mount::Bind {
+                    host: "/data".into(),
+                    container: "/d".into(),
+                    read_only: false
+                },
+                Mount::Volume {
+                    name: "mydata".into(),
+                    container: "/var/lib/x".into(),
+                    read_only: true
+                },
+                Mount::Bind {
+                    host: "/Users/me/site".into(),
+                    container: "/www".into(),
+                    read_only: false
+                },
+            ]
+        );
+        assert!(parse_mounts("", None).unwrap().is_empty());
+        assert!(
+            parse_mounts("/data", None).is_err(),
+            "needs a container path"
+        );
+        assert!(parse_mounts("/data:rel", None).is_err());
+        assert!(parse_mounts("/a:/b:zz", None).is_err());
+        assert!(parse_mounts("/a:/b:ro:x", None).is_err());
+        assert!(parse_mounts("./rel:/b", None).is_err());
+        assert!(parse_mounts("~/x:/b", None).is_err(), "no home known");
+    }
+
+    #[test]
+    fn memory_and_cpus() {
+        assert_eq!(parse_memory("").unwrap(), None);
+        assert_eq!(parse_memory("512m").unwrap(), Some(512 * 1024 * 1024));
+        assert_eq!(parse_memory("2GB").unwrap(), Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(parse_memory("1.5g").unwrap(), Some(1_610_612_736));
+        assert_eq!(parse_memory("65536").unwrap(), Some(65536));
+        assert!(parse_memory("lots").is_err());
+        assert!(parse_memory("0").is_err());
+        assert!(parse_memory("-1m").is_err());
+        assert_eq!(parse_cpus(" 1.5 ").unwrap(), Some(1.5));
+        assert_eq!(parse_cpus("").unwrap(), None);
+        assert!(parse_cpus("0").is_err());
+        assert!(parse_cpus("abc").is_err());
+    }
+
+    #[test]
+    fn build_args_and_names() {
+        assert_eq!(
+            parse_lines_env("A=1\n# note\n\nB=x,y z\n").unwrap(),
+            vec![("A".into(), "1".into()), ("B".into(), "x,y z".into())]
+        );
+        assert!(parse_lines_env("oops").is_err());
+        assert_eq!(parse_names("a:1, b:2  c"), vec!["a:1", "b:2", "c"]);
     }
 }

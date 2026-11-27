@@ -9,10 +9,11 @@ use crate::{
     error::{Error, Result},
     http,
     models::{Container, Image, Info, Network, Pod, Volume},
+    run_spec::RunSpec,
 };
 
 /// Podman only serves `/libpod/*` (other than `_ping`) under a versioned prefix.
-const API_PREFIX: &str = "/v5.0.0";
+pub(crate) const API_PREFIX: &str = "/v5.0.0";
 
 /// Blocking client for the libpod REST API. Cheap to clone; run calls on a background thread.
 #[derive(Debug, Clone)]
@@ -194,7 +195,7 @@ impl Client {
         self.send_with_timeout(method, target, body, http::DEFAULT_TIMEOUT)
     }
 
-    fn send_with_timeout(
+    pub(crate) fn send_with_timeout(
         &self,
         method: &str,
         target: &str,
@@ -214,53 +215,6 @@ impl Client {
     }
 }
 
-/// What to run: the subset of Podman's SpecGenerator that the "Run image" form edits.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RunSpec {
-    pub image: String,
-    pub name: String,
-    /// `(host_port, container_port)` pairs, published over TCP.
-    pub ports: Vec<(u16, u16)>,
-    pub env: Vec<(String, String)>,
-    /// Overrides the image's command when non-empty.
-    pub command: Vec<String>,
-    pub remove_on_exit: bool,
-}
-
-impl RunSpec {
-    pub fn to_json(&self) -> serde_json::Value {
-        use serde_json::{Map, Value, json};
-        let mut m = Map::new();
-        m.insert("image".into(), json!(qualify_image_ref(&self.image)));
-        if !self.name.is_empty() {
-            m.insert("name".into(), json!(self.name));
-        }
-        if !self.ports.is_empty() {
-            let ports: Vec<Value> = self
-                .ports
-                .iter()
-                .map(|(h, c)| json!({"host_port": h, "container_port": c, "protocol": "tcp"}))
-                .collect();
-            m.insert("portmappings".into(), Value::Array(ports));
-        }
-        if !self.env.is_empty() {
-            let env: Map<String, Value> = self
-                .env
-                .iter()
-                .map(|(k, v)| (k.clone(), json!(v)))
-                .collect();
-            m.insert("env".into(), Value::Object(env));
-        }
-        if !self.command.is_empty() {
-            m.insert("command".into(), json!(self.command));
-        }
-        if self.remove_on_exit {
-            m.insert("remove".into(), json!(true));
-        }
-        Value::Object(m)
-    }
-}
-
 /// `nginx` -> `docker.io/library/nginx`, `me/app` -> `docker.io/me/app`; fully qualified refs pass through.
 pub fn qualify_image_ref(reference: &str) -> String {
     let r = reference.trim();
@@ -273,7 +227,7 @@ pub fn qualify_image_ref(reference: &str) -> String {
     }
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
@@ -302,7 +256,7 @@ pub(crate) fn demux_logs(raw: &[u8]) -> String {
 }
 
 /// Podman error bodies look like `{"cause":"...","message":"...","response":404}`.
-fn api_message(body: &[u8]) -> String {
+pub(crate) fn api_message(body: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_owned))
@@ -408,23 +362,6 @@ mod tests {
             qualify_image_ref("localhost:5000/app"),
             "localhost:5000/app"
         );
-    }
-
-    #[test]
-    fn run_spec_json() {
-        let spec = RunSpec {
-            image: "nginx".into(),
-            name: "web".into(),
-            ports: vec![(8080, 80)],
-            env: vec![("A".into(), "b".into())],
-            command: vec![],
-            remove_on_exit: false,
-        };
-        let v = spec.to_json();
-        assert_eq!(v["image"], "docker.io/library/nginx");
-        assert_eq!(v["portmappings"][0]["host_port"], 8080);
-        assert_eq!(v["env"]["A"], "b");
-        assert!(v.get("command").is_none() && v.get("remove").is_none());
     }
 
     #[test]
