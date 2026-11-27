@@ -107,8 +107,10 @@ fn bulk_op(
 }
 
 pub fn checkbox(id: String, checked: bool) -> Stateful<Div> {
+    let selector = id.clone();
     div()
         .id(eid(id))
+        .debug_selector(move || selector)
         .flex()
         .items_center()
         .justify_center()

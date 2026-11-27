@@ -331,7 +331,7 @@ impl Skie {
                                             .child(c.short_id().to_owned()),
                                     ),
                             ))
-                            .child(text_cell(cols[2].1, c.image.clone()))
+                            .child(text_cell(cols[2].1, fmt::short_image(&c.image).to_owned()))
                             .child(text_cell(cols[3].1, ports))
                             .child(text_cell(
                                 cols[4].1,
@@ -723,7 +723,7 @@ impl Skie {
             engine,
             cx,
             "Images",
-            format!("{} images", s.images.len()),
+            fmt::count(s.images.len(), "image"),
             div()
                 .flex()
                 .items_center()
@@ -737,12 +737,12 @@ impl Skie {
             || {
                 let cols = [
                     ("Repository", W::Flex),
-                    ("Tag", W::Fixed(140.)),
-                    ("Image ID", W::Fixed(130.)),
-                    ("Size", W::Fixed(100.)),
-                    ("Created", W::Fixed(90.)),
-                    ("In use", W::Fixed(70.)),
-                    ("", W::Fixed(250.)),
+                    ("Tag", W::Fixed(100.)),
+                    ("Image ID", W::Fixed(110.)),
+                    ("Size", W::Fixed(80.)),
+                    ("Created", W::Fixed(80.)),
+                    ("In use", W::Fixed(60.)),
+                    ("", W::Fixed(230.)),
                 ];
                 let mut visible: Vec<&Image> = s
                     .images
@@ -769,7 +769,7 @@ impl Skie {
                         let ops_ref = run_ref.clone();
                         table_row()
                             .child(self.row_checkbox(List::Images, &i.id, cx))
-                            .child(text_cell(cols[0].1, repo))
+                            .child(text_cell(cols[0].1, fmt::short_image(&repo).to_owned()))
                             .child(text_cell(cols[1].1, tag))
                             .child(text_cell(cols[2].1, i.short_id().to_owned()))
                             .child(text_cell(cols[3].1, fmt::bytes(i.size.max(0) as u64)))

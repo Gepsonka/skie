@@ -182,7 +182,11 @@ impl Global for Store {}
 
 /// Loads settings, installs the global and applies engine-side overrides. Call once at startup.
 pub fn init(cx: &mut App) {
-    let path = config_path();
+    init_at(cx, config_path());
+}
+
+/// [`init`] with an explicit settings file (tests use a private one per app instance).
+pub fn init_at(cx: &mut App, path: Option<PathBuf>) {
     let settings = path.as_deref().map(Settings::load_from).unwrap_or_default();
     apply_overrides(&settings);
     cx.set_global(Store { settings, path });
@@ -345,8 +349,10 @@ impl SettingsView {
 
 /// A selectable pill, used for single-choice settings.
 fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
+    let selector = id.clone();
     div()
         .id(eid(id))
+        .debug_selector(move || selector)
         .px_3()
         .py_1()
         .rounded_md()

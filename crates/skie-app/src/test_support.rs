@@ -213,8 +213,8 @@ fn handle(
     );
 }
 
-/// Points config and extension directories at throwaway locations so tests never read or write
-/// the developer's real `~/.skie` or settings. Runs once per test process.
+/// Points the extension directory at a throwaway location so tests never read or write the
+/// developer's real `~/.skie`. Runs once per test process.
 fn isolate_environment() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -222,7 +222,6 @@ fn isolate_environment() {
         std::fs::create_dir_all(dir.join("extensions")).unwrap();
         // SAFETY: runs once before any test thread reads the environment through our code.
         unsafe {
-            std::env::set_var("SKIE_CONFIG_DIR", dir.join("config"));
             std::env::set_var("SKIE_EXTENSIONS_DIR", dir.join("extensions"));
         }
     });
@@ -236,7 +235,13 @@ pub fn init_app(cx: &mut TestAppContext, fake: &FakePodman) {
     let socket = fake.socket.display().to_string();
     cx.update(|cx: &mut App| {
         gpui_component::init(cx);
-        settings::init(cx);
+        // Each app gets its own settings file, so tests that change preferences can't leak
+        // into each other (they run in parallel and share one process).
+        let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
+        let file = std::env::temp_dir()
+            .join(format!("skie-gpui-tests-{}", std::process::id()))
+            .join(format!("settings-{n}.json"));
+        settings::init_at(cx, Some(file));
         crate::palette::bind_keys(cx);
         settings::update(cx, |s| s.socket_path = socket);
     });

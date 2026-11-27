@@ -92,6 +92,9 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization (verified locally, ad-hoc signed); Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI config (cargo-wix, untested). See [packaging/README.md](packaging/README.md)
 - [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)
 - [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
+- [x] GPUI test harness (`gpui_tests.rs` + `test_support.rs`): real `Engine`/`Skie` views against a fake Podman socket; covers navigation, shortcuts, palette, container/bulk actions, forms, settings, tasks
+- [ ] GPUI tests for the remaining pages (machines, Kubernetes, compose, registries, terminal, extensions, kube/play forms)
+- [ ] Windows named-pipe transport, registry push UI, extension follow-ups (tray, `when` clauses), ⌘10+ shortcuts for pages beyond the ninth
 - [ ] Real icon artwork, real signing identity/secrets, first tagged dry run of the release workflow
 - [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)
 

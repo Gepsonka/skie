@@ -82,7 +82,7 @@ impl Skie {
             engine,
             cx,
             "Volumes",
-            format!("{} volumes", s.volumes.len()),
+            fmt::count(s.volumes.len(), "volume"),
             actions,
             || {
                 let notice = self.notice_bar(cx);

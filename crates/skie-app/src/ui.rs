@@ -140,14 +140,14 @@ pub enum W {
 pub fn cell(w: W, child: impl IntoElement) -> Div {
     let d = div().flex().items_center().pr_3();
     match w {
-        W::Fixed(px_) => d.w(px(px_)).flex_none(),
+        W::Fixed(px_) => d.w(px(px_)).flex_none().overflow_hidden(),
         W::Flex => d.flex_1().min_w_0().overflow_hidden(),
     }
     .child(child)
 }
 
 pub fn text_cell(w: W, text: impl Into<String>) -> Div {
-    cell(w, div().truncate().child(text.into()))
+    cell(w, div().min_w_0().truncate().child(text.into()))
 }
 
 #[allow(dead_code)]

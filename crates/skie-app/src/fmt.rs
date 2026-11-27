@@ -15,6 +15,19 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// "1 pod", "2 pods".
+pub fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Drops the registry prefix Podman adds to Docker Hub images, so `docker.io/library/nginx`
+/// reads as `nginx` and `docker.io/someone/app` as `someone/app`.
+pub fn short_image(name: &str) -> &str {
+    name.strip_prefix("docker.io/library/")
+        .or_else(|| name.strip_prefix("docker.io/"))
+        .unwrap_or(name)
+}
+
 /// "3m ago", "2d ago" from a unix timestamp in seconds.
 pub fn ago(unix: i64) -> String {
     if unix <= 0 {
@@ -51,6 +64,21 @@ pub fn date(rfc3339: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pluralizes_counts() {
+        assert_eq!(count(0, "pod"), "0 pods");
+        assert_eq!(count(1, "pod"), "1 pod");
+        assert_eq!(count(2, "image"), "2 images");
+    }
+
+    #[test]
+    fn shortens_docker_hub_names_only() {
+        assert_eq!(short_image("docker.io/library/nginx"), "nginx");
+        assert_eq!(short_image("docker.io/someone/app"), "someone/app");
+        assert_eq!(short_image("quay.io/podman/hello"), "quay.io/podman/hello");
+        assert_eq!(short_image("localhost/mine"), "localhost/mine");
+    }
 
     #[test]
     fn formats_bytes() {

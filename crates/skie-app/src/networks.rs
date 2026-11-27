@@ -91,7 +91,7 @@ impl Skie {
             engine,
             cx,
             "Networks",
-            format!("{} networks", s.networks.len()),
+            fmt::count(s.networks.len(), "network"),
             actions,
             || {
                 let cols = [

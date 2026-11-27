@@ -49,7 +49,7 @@ impl Skie {
             engine,
             cx,
             "Pods",
-            format!("{} pods", s.pods.len()),
+            fmt::count(s.pods.len(), "pod"),
             actions,
             || {
                 let notice = self.notice_bar(cx);

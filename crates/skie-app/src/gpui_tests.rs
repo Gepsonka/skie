@@ -413,6 +413,181 @@ async fn opening_a_container_loads_its_inspect_data(cx: &mut TestAppContext) {
         .read_with(&vcx, |s, _| assert!(s.detail.inspect.is_some()));
 }
 
+#[gpui::test]
+async fn selecting_rows_shows_the_bulk_bar_and_removes_them(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("DELETE", &format!("/libpod/containers/{DB}"), 200, "[]");
+    fake.route("DELETE", &format!("/libpod/containers/{WEB}"), 200, "[]");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    assert!(
+        vcx.debug_bounds(leak("bulk-Containers-Remove")).is_none(),
+        "no bulk bar before selecting"
+    );
+
+    click(&mut vcx, &format!("sel-Containers-{DB}"));
+    vcx.run_until_parked();
+    // Only the stopped container is selected: Start applies to it, Stop to nothing.
+    assert!(vcx.debug_bounds(leak("bulk-Containers-Remove")).is_some());
+    click(&mut vcx, "bulk-Containers-Remove");
+    wait_until(cx, "the delete request", |_| {
+        fake.requests()
+            .iter()
+            .any(|r| r.starts_with("DELETE /libpod/containers/") && r.contains(DB))
+    });
+    assert!(
+        !fake
+            .requests()
+            .iter()
+            .any(|r| r.contains(WEB) && r.starts_with("DELETE")),
+        "the unselected container is untouched"
+    );
+    // The selection is cleared once the action starts.
+    h.skie.read_with(&vcx, |s, _| {
+        assert!(s.lists.selected(crate::sort::List::Containers).is_empty())
+    });
+}
+
+#[gpui::test]
+async fn appearance_choice_updates_the_settings(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Settings));
+
+    click(&mut vcx, "appearance-Light");
+    let appearance = cx.read(|cx| crate::settings::get(cx).appearance);
+    assert_eq!(appearance, crate::settings::Appearance::Light);
+    click(&mut vcx, "appearance-Dark");
+    let appearance = cx.read(|cx| crate::settings::get(cx).appearance);
+    assert_eq!(appearance, crate::settings::Appearance::Dark);
+}
+
+#[gpui::test]
+async fn failed_tasks_show_on_the_tasks_page_and_can_be_cleared(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        &format!("/libpod/containers/{WEB}/stop"),
+        500,
+        r#"{"message":"container is wedged"}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    h.engine.update(&mut vcx, |e, cx| {
+        e.run_task("Stop web", vec![format!("container:{WEB}")], cx, |c| {
+            c.stop_container(WEB)
+        });
+    });
+    wait_until(cx, "the task to fail", |cx| {
+        cx.read_entity(&h.engine, |e, _| e.tasks.failed() > 0)
+    });
+
+    go(&h, &mut vcx, Route::Page(Page::Tasks));
+    click(&mut vcx, "tasks-clear");
+    vcx.run_until_parked();
+    h.engine.read_with(&vcx, |e, _| {
+        assert!(e.tasks.is_empty(), "finished tasks are cleared")
+    });
+}
+
+#[gpui::test]
+async fn creating_a_pod_posts_the_spec(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/pods/create",
+        201,
+        r#"{"Id":"newpod0123456789"}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::PodCreate);
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.res.pod_form.as_ref().expect("the pod form opens");
+        form.name
+            .update(cx, |i, cx| i.set_value("my-pod", window, cx));
+        form.ports
+            .update(cx, |i, cx| i.set_value("9090:80", window, cx));
+        s.submit_pod_create(window, cx);
+    });
+    wait_until(cx, "the pod create request", |_| {
+        fake.saw("POST /libpod/pods/create")
+    });
+    let body = fake.body_of("POST /libpod/pods/create").unwrap();
+    assert!(
+        body.contains("my-pod") && body.contains("9090"),
+        "body: {body}"
+    );
+}
+
+#[gpui::test]
+async fn an_unnamed_pod_is_rejected(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::PodCreate);
+    h.skie
+        .update_in(&mut vcx, |s, window, cx| s.submit_pod_create(window, cx));
+    vcx.run_until_parked();
+    assert!(!fake.saw("POST /libpod/pods/create"));
+}
+
+#[gpui::test]
+async fn creating_a_volume_opens_its_details(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/volumes/create",
+        201,
+        r#"{"Name":"data1","Driver":"local"}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::VolumeCreate);
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.res.volume_form.as_ref().expect("the volume form opens");
+        form.name
+            .update(cx, |i, cx| i.set_value("data1", window, cx));
+        s.submit_volume_create(window, cx);
+    });
+    wait_until(cx, "navigation to the new volume", |cx| {
+        cx.read_entity(&h.skie, |s, _| s.route == Route::Volume("data1".into()))
+    });
+    assert!(
+        fake.body_of("POST /libpod/volumes/create")
+            .unwrap()
+            .contains("data1")
+    );
+}
+
+#[gpui::test]
+async fn creating_a_network_posts_subnet_and_flags(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/networks/create",
+        200,
+        r#"{"name":"backend","driver":"bridge"}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::NetworkCreate);
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.res.network_form.as_ref().expect("the network form opens");
+        form.name
+            .update(cx, |i, cx| i.set_value("backend", window, cx));
+        form.subnet
+            .update(cx, |i, cx| i.set_value("10.89.0.0/24", window, cx));
+        s.submit_network_create(window, cx);
+    });
+    wait_until(cx, "the network create request", |_| {
+        fake.saw("POST /libpod/networks/create")
+    });
+    let body = fake.body_of("POST /libpod/networks/create").unwrap();
+    assert!(
+        body.contains("backend") && body.contains("10.89.0.0/24"),
+        "body: {body}"
+    );
+}
+
 fn open_skie_offline(cx: &mut TestAppContext, fake: &FakePodman) -> (Harness, VisualTestContext) {
     crate::test_support::open_skie_with(cx, fake, false)
 }
