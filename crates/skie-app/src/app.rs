@@ -11,7 +11,10 @@ use skie_podman::RunSpec;
 use crate::{
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms, theme,
+    forms,
+    registries::Registries,
+    stats::StatsStore,
+    theme,
     ui::{self, Kind, eid},
 };
 
@@ -25,10 +28,12 @@ pub enum Page {
     Networks,
     Machines,
     Extensions,
+    Compose,
+    Registries,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 10] = [
         Page::Dashboard,
         Page::Containers,
         Page::Images,
@@ -36,6 +41,8 @@ impl Page {
         Page::Volumes,
         Page::Networks,
         Page::Machines,
+        Page::Compose,
+        Page::Registries,
         Page::Extensions,
     ];
 
@@ -48,6 +55,8 @@ impl Page {
             Page::Volumes => "Volumes",
             Page::Networks => "Networks",
             Page::Machines => "Podman Machines",
+            Page::Compose => "Compose",
+            Page::Registries => "Registries",
             Page::Extensions => "Extensions",
         }
     }
@@ -92,6 +101,8 @@ pub struct Skie {
     pub pull: Entity<InputState>,
     pub detail: Detail,
     pub run: Option<RunForm>,
+    pub registries: Entity<Registries>,
+    pub stats: Entity<StatsStore>,
     _subs: Vec<Subscription>,
 }
 
@@ -105,8 +116,18 @@ impl Skie {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let pull = cx
             .new(|cx| InputState::new(window, cx).placeholder("Image to pull, e.g. nginx:alpine"));
+        let registries = cx.new(|cx| Registries::new(window, cx));
+        let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
+        let search_input = registries.read(cx).search.clone();
         let subs = vec![
             cx.observe(&engine, |_, _, cx| cx.notify()),
+            cx.observe(&registries, |_, _, cx| cx.notify()),
+            cx.observe(&stats, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.search_registry(cx);
+                }
+            }),
             cx.observe(&extensions, |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |_, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -144,8 +165,11 @@ impl Skie {
                 task: None,
             },
             run: None,
+            registries,
+            stats,
             _subs: subs,
         };
+        this.sync_stats(cx);
         this.dev_open(window, cx);
         this
     }
@@ -229,6 +253,7 @@ impl Skie {
             _ => None,
         };
         self.route = route;
+        self.sync_stats(cx);
         if let Some(id) = container {
             self.watch_container(id, cx);
         }
@@ -302,7 +327,9 @@ impl Skie {
         }
         self.pull.update(cx, |s, cx| s.set_value("", window, cx));
         self.engine.update(cx, |e, cx| {
-            e.run_op("pull", cx, move |c| c.pull_image(&reference));
+            e.run_op("pull", cx, move |c| {
+                crate::registries::pull_with_credentials(&c, &reference)
+            });
         });
     }
 
@@ -356,6 +383,7 @@ impl Skie {
                 Page::Pods => Some(snap.pods.len()),
                 Page::Volumes => Some(snap.volumes.len()),
                 Page::Networks => Some(snap.networks.len()),
+                Page::Compose => Some(crate::compose::project_count(engine)),
                 Page::Extensions => Some(ext.list.len()),
                 _ => None,
             }
@@ -541,6 +569,8 @@ impl Render for Skie {
             Route::Page(Page::Volumes) => self.volumes(engine, cx),
             Route::Page(Page::Networks) => self.networks(engine, cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
+            Route::Page(Page::Compose) => self.compose_page(engine, cx),
+            Route::Page(Page::Registries) => self.registries_page(engine, cx),
             Route::Page(Page::Extensions) => self.extensions_page(cx),
             Route::Container(id) => self.container_detail(&id, engine, cx),
             Route::Run(_) => self.run_form(cx),

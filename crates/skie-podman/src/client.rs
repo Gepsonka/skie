@@ -185,24 +185,44 @@ impl Client {
         Ok(id)
     }
 
-    fn get_json<T: DeserializeOwned>(&self, target: &str) -> Result<T> {
+    pub(crate) fn get_json<T: DeserializeOwned>(&self, target: &str) -> Result<T> {
         let resp = self.send("GET", target, None)?;
         Ok(serde_json::from_slice(&resp.body)?)
     }
 
-    fn send(&self, method: &str, target: &str, body: Option<&[u8]>) -> Result<http::Response> {
+    pub(crate) fn send(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&[u8]>,
+    ) -> Result<http::Response> {
         self.send_with_timeout(method, target, body, http::DEFAULT_TIMEOUT)
     }
 
-    fn send_with_timeout(
+    pub(crate) fn send_with_timeout(
         &self,
         method: &str,
         target: &str,
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<http::Response> {
+        self.send_with_headers(method, target, &[], body, timeout)
+    }
+
+    pub(crate) fn send_with_headers(
+        &self,
+        method: &str,
+        target: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<http::Response> {
         let target = format!("{API_PREFIX}{target}");
-        let resp = http::request(&self.socket, method, &target, body, timeout)?;
+        let resp = if headers.is_empty() {
+            http::request(&self.socket, method, &target, body, timeout)?
+        } else {
+            http::request_with_headers(&self.socket, method, &target, headers, body, timeout)?
+        };
         if (200..300).contains(&resp.status) {
             Ok(resp)
         } else {
@@ -273,7 +293,7 @@ pub fn qualify_image_ref(reference: &str) -> String {
     }
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {

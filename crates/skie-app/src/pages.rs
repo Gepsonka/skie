@@ -45,11 +45,11 @@ fn matches_filter(query: &str, fields: &[&str]) -> bool {
 }
 
 impl Skie {
-    fn query(&self, cx: &Context<Self>) -> String {
+    pub(crate) fn query(&self, cx: &Context<Self>) -> String {
         self.filter.read(cx).value().trim().to_lowercase()
     }
 
-    fn search_box(&self) -> Div {
+    pub(crate) fn search_box(&self) -> Div {
         div().w(px(260.)).child(
             Input::new(&self.filter)
                 .prefix(Icon::new(IconName::Search))
@@ -58,7 +58,7 @@ impl Skie {
     }
 
     /// Shown on every page while the engine isn't connected.
-    fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub(crate) fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
         match &engine.connection {
             Connection::NoPodman => empty(
                 "Podman is not installed",
@@ -97,7 +97,7 @@ impl Skie {
         }
     }
 
-    fn gated(
+    pub(crate) fn gated(
         &self,
         engine: &Engine,
         cx: &Context<Self>,
@@ -174,6 +174,7 @@ impl Skie {
                             String::new(),
                         )),
                 )
+                .child(self.dashboard_usage(engine, cx))
                 .child(
                     card()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Engine"))
@@ -401,7 +402,7 @@ impl Skie {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                card()
+                let details = card()
                     .child(kv("State", label))
                     .child(kv("Name", c.name()))
                     .child(kv("ID", c.id.clone()))
@@ -424,7 +425,19 @@ impl Skie {
                         },
                     ))
                     .child(kv("Created", fmt::ago(c.created_unix().unwrap_or(0))))
-                    .child(kv("Labels", c.labels.len().to_string()))
+                    .child(kv("Labels", c.labels.len().to_string()));
+                div().flex().flex_col().flex_1().min_h_0().child(
+                    div()
+                        .id("summary")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .gap_3()
+                        .child(self.container_stats_panel(&c.id, c.is_running(), cx))
+                        .child(details),
+                )
             }
             DetailTab::Logs => match text_of(&self.detail.logs, "logs") {
                 Ok(t) if t.is_empty() => empty(

@@ -29,6 +29,19 @@ pub fn request(
     body: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Response> {
+    request_with_headers(socket, method, target, &[], body, timeout)
+}
+
+/// Like [`request`], with extra request headers (e.g. `X-Registry-Auth`). Header values are
+/// never logged or included in errors.
+pub fn request_with_headers(
+    socket: &Path,
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Response> {
     let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
@@ -39,6 +52,9 @@ pub fn request(
     let mut head = format!(
         "{method} {target} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\nAccept: application/json\r\nConnection: close\r\n"
     );
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
     match body {
         Some(b) => head.push_str(&format!(
             "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",

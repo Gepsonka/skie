@@ -1,9 +1,12 @@
 mod app;
+mod compose;
 mod engine;
 mod extensions;
 mod fmt;
 mod forms;
 mod pages;
+mod registries;
+mod stats;
 mod theme;
 mod ui;
 

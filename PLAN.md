@@ -71,9 +71,9 @@ the `/libpod/events` stream.
 ### M2 — Parity with Podman Desktop core
 - [ ] Pods: create, details; "Generate Kube" / "Play Kube"
 - [ ] Volumes & networks: create, inspect, prune
-- [ ] Compose: detect `compose` projects, group containers, up/down
-- [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
-- [ ] Container stats (CPU/mem charts) and dashboard resource usage
+- [x] Compose: detect `compose` projects from labels, group containers, up/down (via `podman compose`) and start/stop/restart/remove (API)
+- [x] Registries: credentials (system keychain), `X-Registry-Auth` for pull/push, search Docker Hub / Quay, pull from search
+- [x] Container stats (CPU/mem/network charts) and dashboard resource usage (polled)
 - [ ] Kubernetes: contexts, deploy pod to cluster, list resources
 - [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
 - [ ] Onboarding: detect/install Podman, create the first machine

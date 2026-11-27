@@ -18,6 +18,10 @@ pub enum Error {
     PodmanNotInstalled,
     #[error("`podman {command}` failed: {stderr}")]
     Command { command: String, stderr: String },
+    #[error("keychain error: {0}")]
+    Keychain(String),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl Error {
