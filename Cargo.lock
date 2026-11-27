@@ -5269,6 +5269,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_yaml_ng"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5362,6 +5375,7 @@ dependencies = [
  "gpui-component",
  "gpui-component-assets",
  "skie-extensions",
+ "skie-kube",
  "skie-podman",
 ]
 
@@ -5373,6 +5387,16 @@ dependencies = [
  "serde",
  "serde_json",
  "skie-podman",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "skie-kube"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
  "thiserror 2.0.21",
 ]
 

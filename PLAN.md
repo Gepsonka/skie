@@ -21,6 +21,7 @@ skie/
 │   ├── skie-podman/   libpod REST client (blocking, unix socket), models, `podman machine` helpers
 │   ├── skie-app/      GPUI binary: window, navigation, views, theme, app state
 │   ├── skie-extensions/ QuickJS host for Podman Desktop-style JS extensions
+│   ├── skie-kube/     kubeconfig parser, resource summaries, kubectl runner
 │   └── (later)
 │       ├── skie-engine/     engine abstraction (Podman, Docker-compat, Kubernetes) + event stream
 │       ├── skie-terminal/   PTY + terminal emulator view (exec / shell into containers)
@@ -74,10 +75,10 @@ the `/libpod/events` stream.
 - [ ] Compose: detect `compose` projects, group containers, up/down
 - [ ] Registries: credentials (system keychain), search Docker Hub / Quay, pull from search
 - [ ] Container stats (CPU/mem charts) and dashboard resource usage
-- [ ] Kubernetes: contexts, deploy pod to cluster, list resources
+- [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
 - [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
 - [ ] Onboarding: detect/install Podman, create the first machine
-- [ ] Docker compatibility mode status/toggle
+- [x] Docker compatibility mode status/guidance + real Docker engine detection (`skie_podman::docker_compat`); toggling stays manual (needs root)
 - [ ] Extensions: providers API, configuration contributions, tray/menus, enable/disable, install from OCI image
 - [ ] WASM extension kind (wasmtime + WIT host API), alongside the JS host
 

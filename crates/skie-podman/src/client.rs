@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Podman only serves `/libpod/*` (other than `_ping`) under a versioned prefix.
-const API_PREFIX: &str = "/v5.0.0";
+pub(crate) const API_PREFIX: &str = "/v5.0.0";
 
 /// Blocking client for the libpod REST API. Cheap to clone; run calls on a background thread.
 #[derive(Debug, Clone)]

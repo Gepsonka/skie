@@ -1,8 +1,10 @@
 mod app;
+mod docker;
 mod engine;
 mod extensions;
 mod fmt;
 mod forms;
+mod kube;
 mod pages;
 mod theme;
 mod ui;
