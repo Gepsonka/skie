@@ -24,7 +24,7 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 
 Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
 
 ## Image workflows
 
@@ -34,6 +34,12 @@ Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|t
 - **Run** form: ports, env, command, volumes (`/host/path:/ctr[:ro]` bind or `name:/ctr` named), network (default/host/none/any user network), restart policy, memory and CPU limits, remove-on-exit.
 
 All of these stream through `skie-podman`'s own incremental reader (`stream.rs`), separate from the buffered request client in `http.rs`.
+
+## Pods, volumes and networks
+
+- **Pods** – create (name, port mappings, and optionally move existing containers in: Podman can't re-parent a container, so each is recreated inside the pod with its image, command, env, labels and mounts, then the original is removed — volumes are kept). The pod page lists its containers, shows `inspect`, and generates Kubernetes YAML (optionally with a Service) that you can copy or save. **Play Kube** creates pods from pasted YAML or a file.
+- **Volumes** – create (name, driver, labels), details with the containers using the volume, `inspect`, and *Prune unused* (click twice to confirm).
+- **Networks** – create (name, driver, subnet/gateway, DNS, internal, IPv6, labels), details with attached containers, `inspect`, and *Prune unused*.
 
 ## Extensions
 

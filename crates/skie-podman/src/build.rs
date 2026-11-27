@@ -11,9 +11,9 @@ use std::{
 use serde_json::Value;
 
 use crate::{
+    body_stream::{LineSplitter, Payload, StreamRequest, stream},
     client::{API_PREFIX, Client, url_encode},
     error::{Error, Result},
-    body_stream::{LineSplitter, Payload, StreamRequest, stream},
 };
 
 /// A quiet `RUN` step can take a long time, so the idle limit is generous.

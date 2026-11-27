@@ -4,14 +4,11 @@ use gpui::{
     App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px,
     uniform_list,
 };
-use gpui_component::{
-    Icon, IconName,
-    input::Input,
-};
+use gpui_component::{Icon, IconName, input::Input};
 use skie_extensions::ExtState;
 use skie_podman::{
     Client,
-    models::{Container, ContainerState, Image, Network, Pod, Volume},
+    models::{Container, ContainerState, Image},
 };
 
 use crate::{
@@ -20,18 +17,18 @@ use crate::{
     fmt,
     logview::LogStatus,
     machines::{install_guidance, welcome_card},
-    sort::{List, SortKey, sort_containers, sort_images, sort_networks, sort_pods, sort_volumes},
+    sort::{List, SortKey, sort_containers, sort_images},
     theme,
     ui::{
-        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, page, table, table_row,
-        text_cell,
+        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, page, table,
+        table_row, text_cell,
     },
 };
 
 const LOG_LINE_HEIGHT: f32 = 16.;
 
 /// A click handler that runs a blocking engine operation in the background as a tracked task.
-fn run(
+pub(crate) fn run(
     cx: &Context<Skie>,
     title: String,
     key: String,
@@ -54,16 +51,16 @@ fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
     }
 }
 
-fn matches_filter(query: &str, fields: &[&str]) -> bool {
+pub(crate) fn matches_filter(query: &str, fields: &[&str]) -> bool {
     query.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(query))
 }
 
 impl Skie {
-    fn query(&self, cx: &Context<Self>) -> String {
+    pub(crate) fn query(&self, cx: &Context<Self>) -> String {
         self.filter.read(cx).value().trim().to_lowercase()
     }
 
-    fn search_box(&self) -> Div {
+    pub(crate) fn search_box(&self) -> Div {
         div().w(px(260.)).child(
             Input::new(&self.filter)
                 .prefix(Icon::new(IconName::Search))
@@ -72,7 +69,7 @@ impl Skie {
     }
 
     /// Shown on every page while the engine isn't connected.
-    fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub(crate) fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
         match &engine.connection {
             Connection::NoPodman => install_guidance(&self.engine, cx),
             Connection::NoMachine => welcome_card(
@@ -121,7 +118,7 @@ impl Skie {
         }
     }
 
-    fn gated(
+    pub(crate) fn gated(
         &self,
         engine: &Engine,
         cx: &Context<Self>,
@@ -837,278 +834,6 @@ impl Skie {
                             cx,
                         )
                     })
-            },
-        )
-    }
-
-    pub fn pods(&self, engine: &Engine, cx: &Context<Self>) -> Div {
-        let s = &engine.snapshot;
-        let q = self.query(cx);
-        self.gated(
-            engine,
-            cx,
-            "Pods",
-            format!("{} pods", s.pods.len()),
-            self.search_box(),
-            || {
-                if s.pods.is_empty() {
-                    return empty("No pods", "Create a pod or play a Kubernetes YAML file.");
-                }
-                let cols = [
-                    ("Status", W::Fixed(110.)),
-                    ("Name", W::Flex),
-                    ("ID", W::Fixed(130.)),
-                    ("Containers", W::Fixed(100.)),
-                    ("Created", W::Fixed(110.)),
-                    ("", W::Fixed(170.)),
-                ];
-                let mut visible: Vec<&Pod> = s
-                    .pods
-                    .iter()
-                    .filter(|p| matches_filter(&q, &[&p.name, p.short_id()]))
-                    .collect();
-                sort_pods(&mut visible, self.lists.sort(List::Pods));
-                let ids = visible.iter().map(|p| p.id.clone()).collect();
-                let rows = visible
-                    .into_iter()
-                    .map(|p| {
-                        let key = format!("pod:{}", p.id);
-                        let busy = engine.is_busy(&key);
-                        let running = p.status == "Running";
-                        let color = match p.status.as_str() {
-                            "Running" => theme::green(),
-                            "Degraded" | "Paused" => theme::amber(),
-                            _ => theme::gray(),
-                        };
-                        let id = p.id.clone();
-                        let name = p.name.clone();
-                        let toggle = if running {
-                            let id = id.clone();
-                            button(format!("stop-pod-{}", p.id), "Stop", Kind::Subtle, busy)
-                                .on_click(run(
-                                    cx,
-                                    format!("Stop pod {name}"),
-                                    key.clone(),
-                                    move |cl| cl.stop_pod(&id),
-                                ))
-                        } else {
-                            let id = id.clone();
-                            button(format!("start-pod-{}", p.id), "Start", Kind::Subtle, busy)
-                                .on_click(run(
-                                    cx,
-                                    format!("Start pod {name}"),
-                                    key.clone(),
-                                    move |cl| cl.start_pod(&id),
-                                ))
-                        };
-                        let delete =
-                            button(format!("rm-pod-{}", p.id), "Delete", Kind::Danger, busy)
-                                .on_click(run(
-                                    cx,
-                                    format!("Remove pod {name}"),
-                                    key.clone(),
-                                    move |cl| cl.remove_pod(&id, true),
-                                ));
-                        table_row()
-                            .child(self.row_checkbox(List::Pods, &p.id, cx))
-                            .child(cell(cols[0].1, badge(p.status.clone(), color)))
-                            .child(text_cell(cols[1].1, p.name.clone()))
-                            .child(text_cell(cols[2].1, p.short_id().to_owned()))
-                            .child(text_cell(cols[3].1, p.containers.len().to_string()))
-                            .child(text_cell(cols[4].1, fmt::date(&p.created)))
-                            .child(cell(
-                                cols[5].1,
-                                div().flex().gap_2().child(toggle).child(delete),
-                            ))
-                    })
-                    .collect();
-                let header = self.list_header(
-                    List::Pods,
-                    &cols,
-                    &[
-                        Some(SortKey::Status),
-                        Some(SortKey::Name),
-                        None,
-                        None,
-                        Some(SortKey::Age),
-                        None,
-                    ],
-                    ids,
-                    cx,
-                );
-                self.with_bulk_bar(List::Pods, engine, table("pods-table", header, rows), cx)
-            },
-        )
-    }
-
-    pub fn volumes(&self, engine: &Engine, cx: &Context<Self>) -> Div {
-        let s = &engine.snapshot;
-        let q = self.query(cx);
-        self.gated(
-            engine,
-            cx,
-            "Volumes",
-            format!("{} volumes", s.volumes.len()),
-            self.search_box(),
-            || {
-                if s.volumes.is_empty() {
-                    return empty("No volumes", "Volumes created by containers appear here.");
-                }
-                let cols = [
-                    ("Name", W::Flex),
-                    ("Driver", W::Fixed(90.)),
-                    ("Mountpoint", W::Flex),
-                    ("Created", W::Fixed(110.)),
-                    ("", W::Fixed(90.)),
-                ];
-                let mut visible: Vec<&Volume> = s
-                    .volumes
-                    .iter()
-                    .filter(|v| matches_filter(&q, &[&v.name, &v.mountpoint]))
-                    .collect();
-                sort_volumes(&mut visible, self.lists.sort(List::Volumes));
-                let ids = visible.iter().map(|v| v.name.clone()).collect();
-                let rows = visible
-                    .into_iter()
-                    .map(|v| {
-                        let key = format!("volume:{}", v.name);
-                        let name = v.name.clone();
-                        table_row()
-                            .child(self.row_checkbox(List::Volumes, &v.name, cx))
-                            .child(text_cell(cols[0].1, v.name.clone()))
-                            .child(text_cell(cols[1].1, v.driver.clone()))
-                            .child(text_cell(cols[2].1, v.mountpoint.clone()))
-                            .child(text_cell(cols[3].1, fmt::date(&v.created_at)))
-                            .child(cell(
-                                cols[4].1,
-                                button(
-                                    format!("rm-vol-{}", v.name),
-                                    "Delete",
-                                    Kind::Danger,
-                                    engine.is_busy(&key),
-                                )
-                                .on_click(run(
-                                    cx,
-                                    format!("Remove volume {name}"),
-                                    key,
-                                    move |cl| cl.remove_volume(&name, false),
-                                )),
-                            ))
-                    })
-                    .collect();
-                let header = self.list_header(
-                    List::Volumes,
-                    &cols,
-                    &[Some(SortKey::Name), None, None, Some(SortKey::Age), None],
-                    ids,
-                    cx,
-                );
-                self.with_bulk_bar(
-                    List::Volumes,
-                    engine,
-                    table("volumes-table", header, rows),
-                    cx,
-                )
-            },
-        )
-    }
-
-    pub fn networks(&self, engine: &Engine, cx: &Context<Self>) -> Div {
-        let s = &engine.snapshot;
-        let q = self.query(cx);
-        self.gated(
-            engine,
-            cx,
-            "Networks",
-            format!("{} networks", s.networks.len()),
-            self.search_box(),
-            || {
-                let cols = [
-                    ("Name", W::Flex),
-                    ("Driver", W::Fixed(90.)),
-                    ("Subnet", W::Fixed(180.)),
-                    ("DNS", W::Fixed(60.)),
-                    ("Created", W::Fixed(110.)),
-                    ("", W::Fixed(90.)),
-                ];
-                let mut visible: Vec<&Network> = s
-                    .networks
-                    .iter()
-                    .filter(|n| matches_filter(&q, &[&n.name, &n.driver]))
-                    .collect();
-                sort_networks(&mut visible, self.lists.sort(List::Networks));
-                // Podman refuses to delete its default network, so it has no checkbox either.
-                let ids = visible
-                    .iter()
-                    .filter(|n| n.name != "podman")
-                    .map(|n| n.name.clone())
-                    .collect();
-                let rows = visible
-                    .into_iter()
-                    .map(|n| {
-                        let key = format!("network:{}", n.name);
-                        let name = n.name.clone();
-                        // Podman refuses to delete its default network; hide the button for it.
-                        let removable = n.name != "podman";
-                        table_row()
-                            .child(if removable {
-                                self.row_checkbox(List::Networks, &n.name, cx)
-                            } else {
-                                cell(W::Fixed(32.), div())
-                            })
-                            .child(text_cell(cols[0].1, n.name.clone()))
-                            .child(text_cell(cols[1].1, n.driver.clone()))
-                            .child(text_cell(
-                                cols[2].1,
-                                n.subnets
-                                    .first()
-                                    .map(|s| s.subnet.clone())
-                                    .unwrap_or_default(),
-                            ))
-                            .child(text_cell(
-                                cols[3].1,
-                                if n.dns_enabled { "Yes" } else { "No" },
-                            ))
-                            .child(text_cell(cols[4].1, fmt::date(&n.created)))
-                            .child(cell(
-                                cols[5].1,
-                                div().children(removable.then(|| {
-                                    button(
-                                        format!("rm-net-{}", n.name),
-                                        "Delete",
-                                        Kind::Danger,
-                                        engine.is_busy(&key),
-                                    )
-                                    .on_click(run(
-                                        cx,
-                                        format!("Remove network {name}"),
-                                        key.clone(),
-                                        move |cl| cl.remove_network(&name, false),
-                                    ))
-                                })),
-                            ))
-                    })
-                    .collect();
-                let header = self.list_header(
-                    List::Networks,
-                    &cols,
-                    &[
-                        Some(SortKey::Name),
-                        None,
-                        None,
-                        None,
-                        Some(SortKey::Age),
-                        None,
-                    ],
-                    ids,
-                    cx,
-                );
-                self.with_bulk_bar(
-                    List::Networks,
-                    engine,
-                    table("networks-table", header, rows),
-                    cx,
-                )
             },
         )
     }

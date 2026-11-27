@@ -10,8 +10,11 @@ mod kube;
 mod lists;
 mod logview;
 mod machines;
+mod networks;
 mod pages;
 mod palette;
+mod pods;
+mod resources;
 mod settings;
 mod sort;
 mod task_ui;
@@ -19,6 +22,7 @@ mod tasks;
 mod theme;
 mod transfers;
 mod ui;
+mod volumes;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,

@@ -20,17 +20,18 @@ use crate::{
     docker::DockerView,
     engine::{Connection, Engine},
     extensions::Extensions,
+    images::{BuildForm, OpsForm, RunForm},
     kube::KubeView,
+    logview::{LogStatus, LogView},
     machines::MachinesView,
     palette::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, OpenPalette, OpenSettings, Palette, Refresh,
     },
+    resources::Resources,
     settings::{self, SettingsView},
     sort::ListState,
     tasks::TaskRecord,
-    logview::{LogStatus, LogView},
-    images::{BuildForm, OpsForm, RunForm},
     theme,
     transfers::Transfers,
     ui::{self, Kind, eid},
@@ -117,6 +118,13 @@ pub enum Route {
     Build,
     /// Tag and push the named local image.
     Image(String),
+    Pod(String),
+    PodCreate,
+    PlayKube,
+    Volume(String),
+    VolumeCreate,
+    Network(String),
+    NetworkCreate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,6 +189,8 @@ pub struct Skie {
     pub ops_form: Option<OpsForm>,
     /// Pull / push / build jobs with live progress.
     pub transfers: Entity<Transfers>,
+    /// Pods / volumes / networks pages: forms, detail tabs, loaded text (see resources.rs).
+    pub res: Resources,
     _subs: Vec<Subscription>,
 }
 
@@ -255,6 +265,7 @@ impl Skie {
             build_form: None,
             ops_form: None,
             transfers,
+            res: Resources::default(),
             _subs: subs,
         };
         settings::apply_appearance(window, cx);
@@ -286,7 +297,9 @@ impl Skie {
         .detach();
     }
 
-    /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect|terminal]`.
+    /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `run:nginx`, `build`, `image:<ref>`,
+    /// `container:<name>[:logs|inspect|terminal]`, `volume:<name>`, `network:<name>`, `pod-create`,
+    /// `play-kube`, `volume-create`, `network-create`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -303,6 +316,12 @@ impl Skie {
             }
             (Some("build"), _) => self.go(Route::Build, window, cx),
             (Some("image"), Some(image)) => self.go(Route::Image(image.to_owned()), window, cx),
+            (Some("pod-create"), _) => self.go(Route::PodCreate, window, cx),
+            (Some("play-kube"), _) => self.go(Route::PlayKube, window, cx),
+            (Some("volume-create"), _) => self.go(Route::VolumeCreate, window, cx),
+            (Some("network-create"), _) => self.go(Route::NetworkCreate, window, cx),
+            (Some("volume"), Some(name)) => self.go(Route::Volume(name.to_owned()), window, cx),
+            (Some("network"), Some(name)) => self.go(Route::Network(name.to_owned()), window, cx),
             (Some("container"), Some(name)) => {
                 let tab = match parts.next() {
                     Some("logs") => DetailTab::Logs,
@@ -353,6 +372,7 @@ impl Skie {
         self.detail.inspect = None;
         self.detail.terminal = None;
         self.run = None;
+        self.res = Resources::default();
         self.lists.clear_selections();
         self.build_form = None;
         self.ops_form = None;
@@ -370,6 +390,7 @@ impl Skie {
         if let Some(id) = container {
             self.watch_container(id, cx);
         }
+        self.enter_resource_route(window, cx);
         cx.notify();
     }
 
@@ -576,6 +597,9 @@ impl Skie {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
             Route::Run(_) | Route::Build | Route::Image(_) => Page::Images,
+            Route::Pod(_) | Route::PodCreate | Route::PlayKube => Page::Pods,
+            Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
+            Route::Network(_) | Route::NetworkCreate => Page::Networks,
         }
     }
 
@@ -858,6 +882,13 @@ impl Render for Skie {
             Route::Run(_) => self.run_form(cx),
             Route::Build => self.build_page(cx),
             Route::Image(_) => self.image_ops(cx),
+            Route::Pod(id) => self.pod_detail(&id, engine, cx),
+            Route::PodCreate => self.pod_create(engine, cx),
+            Route::PlayKube => self.play_kube_form(cx),
+            Route::Volume(name) => self.volume_detail(&name, engine, cx),
+            Route::VolumeCreate => self.volume_create(cx),
+            Route::Network(name) => self.network_detail(&name, engine, cx),
+            Route::NetworkCreate => self.network_create(cx),
         };
 
         div()

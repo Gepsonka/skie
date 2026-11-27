@@ -1,0 +1,199 @@
+//! Live checks of pods / volumes / networks against a real Podman. Ignored by default:
+//!
+//! ```bash
+//! cargo test -p skie-podman --test live_resources -- --ignored --nocapture
+//! ```
+//!
+//! Everything created is named `skie-test-*` (and labelled `skie-test=1` where prune is used so
+//! it never touches other resources) and is removed again, even when an assertion fails.
+
+use skie_podman::{
+    Client, NetworkSpec, PodSpec, RunSpec, VolumeSpec,
+    machine::{list_machines, socket_candidates},
+};
+
+fn client() -> Client {
+    let machines = list_machines().unwrap_or_default();
+    socket_candidates(&machines)
+        .into_iter()
+        .map(Client::new)
+        .find(|c| c.ping().is_ok())
+        .expect("no reachable Podman socket (is the machine running?)")
+}
+
+/// Removes the named test resources on drop.
+struct Cleanup(Client);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        for pod in ["skie-test-pod", "skie-test-pod2", "skie-test-played"] {
+            let _ = self.0.remove_pod(pod, true);
+        }
+        for c in ["skie-test-solo", "skie-test-solo-skie-moving"] {
+            let _ = self.0.remove_container(c, true);
+        }
+        let _ = self.0.remove_volume("skie-test-vol", true);
+        let _ = self.0.remove_network("skie-test-net", true);
+    }
+}
+
+#[test]
+#[ignore = "needs a running Podman"]
+fn network_lifecycle() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    let _ = c.remove_network("skie-test-net", true);
+    let net = c
+        .create_network(&NetworkSpec {
+            name: "skie-test-net".into(),
+            subnet: "10.89.77.0/24".into(),
+            gateway: "10.89.77.1".into(),
+            dns_enabled: true,
+            labels: vec![("skie-test".into(), "1".into())],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(net.name, "skie-test-net");
+    assert_eq!(net.subnets[0].subnet, "10.89.77.0/24");
+    assert!(net.dns_enabled);
+    assert!(
+        c.networks()
+            .unwrap()
+            .iter()
+            .any(|n| n.name == "skie-test-net")
+    );
+    assert!(
+        c.inspect_network("skie-test-net")
+            .unwrap()
+            .contains("10.89.77.1")
+    );
+    assert!(c.containers_on_network("skie-test-net").unwrap().is_empty());
+    let pruned = c.prune_networks_where(Some("skie-test=1")).unwrap();
+    assert!(
+        pruned
+            .iter()
+            .any(|p| p.name == "skie-test-net" && p.error.is_none())
+    );
+    assert!(
+        !c.networks()
+            .unwrap()
+            .iter()
+            .any(|n| n.name == "skie-test-net")
+    );
+}
+
+#[test]
+#[ignore = "needs a running Podman"]
+fn volume_lifecycle() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    let _ = c.remove_volume("skie-test-vol", true);
+    let vol = c
+        .create_volume(&VolumeSpec {
+            name: "skie-test-vol".into(),
+            driver: "local".into(),
+            labels: vec![("skie-test".into(), "1".into())],
+        })
+        .unwrap();
+    assert_eq!(vol.name, "skie-test-vol");
+    assert_eq!(vol.labels.get("skie-test").map(String::as_str), Some("1"));
+    assert!(
+        c.inspect_volume("skie-test-vol")
+            .unwrap()
+            .contains("skie-test-vol")
+    );
+    assert!(
+        c.containers_using_volume("skie-test-vol")
+            .unwrap()
+            .is_empty()
+    );
+    let pruned = c.prune_volumes_where(Some("skie-test=1")).unwrap();
+    assert!(pruned.iter().any(|p| p.name == "skie-test-vol"));
+    assert!(
+        !c.volumes()
+            .unwrap()
+            .iter()
+            .any(|v| v.name == "skie-test-vol")
+    );
+}
+
+/// Creates a standalone container named `skie-test-solo` on a throwaway volume, adopts it into
+/// a new pod, generates Kube YAML, then plays that YAML back.
+#[test]
+#[ignore = "needs a running Podman (and an nginx:alpine image or network access)"]
+fn pod_adopt_kube_roundtrip() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    for p in ["skie-test-pod", "skie-test-played"] {
+        let _ = c.remove_pod(p, true);
+    }
+    let _ = c.remove_container("skie-test-solo", true);
+    let _ = c.remove_volume("skie-test-vol", true);
+
+    c.create_volume(&VolumeSpec {
+        name: "skie-test-vol".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let solo = c
+        .run_container(
+            &RunSpec {
+                image: "nginx:alpine".into(),
+                name: "skie-test-solo".into(),
+                env: vec![("SKIE".into(), "yes".into())],
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    assert!(!solo.is_empty());
+
+    let pod = c
+        .create_pod(&PodSpec {
+            name: "skie-test-pod".into(),
+            ports: vec![(18081, 80)],
+        })
+        .unwrap();
+    assert!(c.pods().unwrap().iter().any(|p| p.name == "skie-test-pod"));
+
+    let (new_id, was_running) = c.adopt_container("skie-test-solo", &pod).unwrap();
+    assert!(!was_running);
+    assert_ne!(new_id, solo, "the container is recreated inside the pod");
+    let all = c.containers().unwrap();
+    let moved = all
+        .iter()
+        .find(|x| x.id == new_id)
+        .expect("adopted container");
+    assert_eq!(moved.name(), "skie-test-solo");
+    assert_eq!(moved.pod, pod);
+    assert!(!all.iter().any(|x| x.id == solo), "the original is gone");
+    assert!(
+        c.inspect_pod("skie-test-pod")
+            .unwrap()
+            .contains("skie-test-solo")
+    );
+
+    let yaml = c.generate_kube("skie-test-pod", true).unwrap();
+    assert!(
+        yaml.contains("kind: Pod") && yaml.contains("kind: Service"),
+        "{yaml}"
+    );
+    assert!(
+        yaml.contains("SKIE"),
+        "env should survive adoption:\n{yaml}"
+    );
+
+    // Play it back under another name.
+    let renamed = yaml.replace("skie-test-pod", "skie-test-played");
+    let report = c.play_kube(&renamed, false).unwrap();
+    assert_eq!(report.pods.len(), 1, "{report:?}");
+    assert!(
+        c.pods()
+            .unwrap()
+            .iter()
+            .any(|p| p.name == "skie-test-played")
+    );
+
+    c.restart_pod("skie-test-pod").unwrap();
+    c.stop_pod("skie-test-pod").unwrap();
+}

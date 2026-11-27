@@ -6,10 +6,10 @@
 use std::time::Duration;
 
 use crate::{
+    body_stream::{LineSplitter, Payload, StreamRequest, stream},
     client::{API_PREFIX, Client, qualify_image_ref, url_encode},
     error::{Error, Result},
     progress::TransferProgress,
-    body_stream::{LineSplitter, Payload, StreamRequest, stream},
 };
 
 /// Registry credentials sent as the `X-Registry-Auth` header.
