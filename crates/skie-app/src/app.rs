@@ -10,6 +10,7 @@ use skie_podman::RunSpec;
 
 use crate::{
     engine::{Connection, Engine},
+    ext_page::ExtUi,
     extensions::Extensions,
     forms, theme,
     ui::{self, Kind, eid},
@@ -87,6 +88,7 @@ pub struct RunForm {
 pub struct Skie {
     pub engine: Entity<Engine>,
     pub extensions: Entity<Extensions>,
+    pub ext_ui: ExtUi,
     pub route: Route,
     pub filter: Entity<InputState>,
     pub pull: Entity<InputState>,
@@ -129,9 +131,11 @@ impl Skie {
             .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted))
             .unwrap_or(Page::Dashboard);
 
+        let ext_ui = ExtUi::new(window, cx);
         let mut this = Self {
             engine,
             extensions,
+            ext_ui,
             route: Route::Page(page),
             filter,
             pull,
@@ -438,12 +442,7 @@ impl Skie {
                     .p_3()
                     .border_t_1()
                     .border_color(theme::border())
-                    .children(ext.status_items.values().map(|t| {
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_dim())
-                            .child(t.clone())
-                    }))
+                    .child(self.ext_status_area(cx))
                     .child(ui::badge(status, dot))
                     .children(engine.podman_version.clone().map(|v| {
                         div()
@@ -531,7 +530,10 @@ fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
 }
 
 impl Render for Skie {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.route, Route::Page(Page::Extensions)) {
+            self.sync_ext_inputs(window, cx);
+        }
         let engine = self.engine.read(cx);
         let content = match self.route.clone() {
             Route::Page(Page::Dashboard) => self.dashboard(engine, cx),

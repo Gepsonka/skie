@@ -5,7 +5,6 @@ use gpui_component::{
     Icon, IconName,
     input::{Input, InputState},
 };
-use skie_extensions::ExtState;
 use skie_podman::{Client, models::ContainerState};
 
 use crate::{
@@ -183,7 +182,8 @@ impl Skie {
                         .child(row("CPUs", host.cpus.to_string()))
                         .child(row("Memory", fmt::bytes(host.mem_total)))
                         .child(row("API version", s.info.version.api_version.clone())),
-                ),
+                )
+                .children(self.providers_card(cx)),
         )
     }
 
@@ -294,7 +294,13 @@ impl Skie {
                                     .gap_2()
                                     .child(toggle)
                                     .child(restart)
-                                    .child(delete),
+                                    .child(delete)
+                                    .children(self.ext_menu(
+                                        "dashboard/container",
+                                        serde_json::to_value(c).unwrap_or_default(),
+                                        &c.id,
+                                        cx,
+                                    )),
                             ))
                     })
                     .collect();
@@ -457,7 +463,13 @@ impl Skie {
                 .child(back)
                 .child(toggle)
                 .child(restart)
-                .child(delete),
+                .child(delete)
+                .children(self.ext_menu(
+                    "dashboard/container",
+                    serde_json::to_value(c).unwrap_or_default(),
+                    "detail",
+                    cx,
+                )),
             div()
                 .flex()
                 .flex_col()
@@ -561,7 +573,13 @@ impl Skie {
                                             key,
                                             move |cl| cl.remove_image(&id, false),
                                         )),
-                                    ),
+                                    )
+                                    .children(self.ext_menu(
+                                        "dashboard/image",
+                                        serde_json::to_value(i).unwrap_or_default(),
+                                        &i.id,
+                                        cx,
+                                    )),
                             ))
                     })
                     .collect();
@@ -919,125 +937,6 @@ impl Skie {
             "Podman Machines",
             Some(format!("{} machine(s)", engine.machines.len())),
             div(),
-            body,
-        )
-    }
-
-    pub fn extensions_page(&self, cx: &Context<Self>) -> Div {
-        let ext = self.extensions.read(cx);
-        let reload =
-            button("ext-reload", "Reload extensions", Kind::Subtle, false).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| this.extensions.update(cx, |e, cx| e.reload(cx)),
-            ));
-
-        let body = if ext.list.is_empty() {
-            empty(
-                "No extensions installed",
-                &format!(
-                    "Drop an extension folder (with a package.json) into {} and reload.",
-                    ext.dir.display()
-                ),
-            )
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(ext.list.iter().map(|x| {
-                    let (color, state) = match &x.state {
-                        ExtState::Active => (theme::green(), "Active".to_owned()),
-                        ExtState::Failed(_) => (theme::red(), "Failed".to_owned()),
-                    };
-                    let commands = x.commands.iter().map(|c| {
-                        let (ext_id, cmd) = (x.id.clone(), c.id.clone());
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().child(c.title.clone()))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme::text_faint())
-                                            .child(c.id.clone()),
-                                    ),
-                            )
-                            .child(
-                                button(
-                                    format!("run-{}-{}", x.id, c.id),
-                                    "Run",
-                                    Kind::Subtle,
-                                    !c.registered,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        let (e, c) = (ext_id.clone(), cmd.clone());
-                                        this.extensions.update(cx, |x, cx| x.run_command(e, c, cx));
-                                    },
-                                )),
-                            )
-                    });
-                    card()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(x.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme::text_faint())
-                                        .child(format!("v{}", x.version)),
-                                )
-                                .child(badge(state, color)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::text_faint())
-                                .child(x.id.clone()),
-                        )
-                        .children((!x.description.is_empty()).then(|| {
-                            div()
-                                .text_color(theme::text_dim())
-                                .child(x.description.clone())
-                        }))
-                        .children(match &x.state {
-                            ExtState::Failed(msg) => {
-                                Some(div().text_xs().text_color(theme::red()).child(msg.clone()))
-                            }
-                            ExtState::Active => None,
-                        })
-                        .children((!x.commands.is_empty()).then(|| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .mt_2()
-                                .pt_2()
-                                .border_t_1()
-                                .border_color(theme::border())
-                                .children(commands)
-                        }))
-                }))
-        };
-        page(
-            "Extensions",
-            Some(format!(
-                "{} installed · {}",
-                ext.list.len(),
-                ext.dir.display()
-            )),
-            reload,
             body,
         )
     }

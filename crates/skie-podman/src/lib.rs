@@ -1,5 +1,6 @@
 //! Podman engine access for Skie: a libpod REST client and `podman machine` helpers.
 
+mod archive;
 mod client;
 mod error;
 mod http;

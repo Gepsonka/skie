@@ -194,7 +194,7 @@ impl Client {
         self.send_with_timeout(method, target, body, http::DEFAULT_TIMEOUT)
     }
 
-    fn send_with_timeout(
+    pub(crate) fn send_with_timeout(
         &self,
         method: &str,
         target: &str,
@@ -273,7 +273,7 @@ pub fn qualify_image_ref(reference: &str) -> String {
     }
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {

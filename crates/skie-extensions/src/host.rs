@@ -1,20 +1,24 @@
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, Receiver, Sender},
     },
     thread,
 };
 
 use rquickjs::{Context, Ctx, Function, Runtime};
-use serde_json::{Value, json};
+use serde_json::Value;
 use skie_podman::Client;
+use skie_wasm::{WasmExtension, WasmRuntime};
 
-use crate::manifest::Manifest;
+use crate::{
+    bridge::{Bridge, ProviderInfo, Shared, WasmBridge, lock},
+    install,
+    manifest::{Kind, Manifest},
+    state::Store,
+};
 
 const PRELUDE: &str = include_str!("prelude.js");
 
@@ -30,7 +34,7 @@ pub enum Level {
 }
 
 impl Level {
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s {
             "info" => Level::Info,
             "warning" | "warn" => Level::Warning,
@@ -60,18 +64,26 @@ pub enum HostEvent {
         id: String,
         text: String,
         tooltip: String,
+        /// Command to run when the item is clicked (may be empty).
+        command: String,
         visible: bool,
     },
     OpenExternal {
         uri: String,
     },
-    /// Extensions were (re)loaded or their commands changed; refresh any listing.
+    /// The extension was deactivated (disabled, uninstalled, reloaded); drop its status items.
+    Stopped {
+        extension: String,
+    },
+    /// Extensions were (re)loaded or their commands, providers or settings changed; refresh listings.
     Changed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtState {
     Active,
+    /// Installed but switched off by the user.
+    Disabled,
     Failed(String),
 }
 
@@ -83,6 +95,45 @@ pub struct CommandInfo {
     pub registered: bool,
 }
 
+/// One `contributes.menus` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuInfo {
+    /// Menu id, e.g. `dashboard/container` or `dashboard/image`.
+    pub menu: String,
+    pub command: String,
+    pub title: String,
+    pub registered: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigKind {
+    Boolean,
+    String,
+    Number,
+    Integer,
+    /// A type Skie cannot edit; shown read-only.
+    Other,
+}
+
+/// A `contributes.configuration` property with its current value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigField {
+    pub key: String,
+    /// The title of the section the property was declared in.
+    pub section: String,
+    pub kind: ConfigKind,
+    pub description: String,
+    pub default: Value,
+    /// Effective value: what the user set, else the default.
+    pub value: Value,
+    /// True when the user has set a value (so "Reset" makes sense).
+    pub modified: bool,
+    pub choices: Vec<Value>,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub hidden: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExtensionInfo {
     pub id: String,
@@ -90,8 +141,18 @@ pub struct ExtensionInfo {
     pub version: String,
     pub description: String,
     pub path: PathBuf,
+    pub kind: Kind,
     pub state: ExtState,
     pub commands: Vec<CommandInfo>,
+    pub menus: Vec<MenuInfo>,
+    pub providers: Vec<ProviderInfo>,
+    pub configuration: Vec<ConfigField>,
+}
+
+impl ExtensionInfo {
+    pub fn is_active(&self) -> bool {
+        self.state == ExtState::Active
+    }
 }
 
 enum Request {
@@ -100,6 +161,31 @@ enum Request {
     Execute {
         extension: String,
         command: String,
+        args: Value,
+        reply: Sender<Result<(), String>>,
+    },
+    SetEnabled {
+        id: String,
+        enabled: bool,
+        reply: Sender<Result<(), String>>,
+    },
+    InstallFolder {
+        src: PathBuf,
+        reply: Sender<Result<String, String>>,
+    },
+    Uninstall {
+        id: String,
+        reply: Sender<Result<(), String>>,
+    },
+    SetConfig {
+        key: String,
+        value: Value,
+        reply: Sender<Result<(), String>>,
+    },
+    Lifecycle {
+        extension: String,
+        provider: String,
+        action: String,
         reply: Sender<Result<(), String>>,
     },
 }
@@ -108,6 +194,8 @@ enum Request {
 #[derive(Clone)]
 pub struct ExtensionHost {
     requests: Sender<Request>,
+    engine: EngineProvider,
+    dir: PathBuf,
 }
 
 /// `$SKIE_EXTENSIONS_DIR`, else `~/.skie/extensions`.
@@ -120,15 +208,19 @@ pub fn default_extensions_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".skie/extensions"))
 }
 
+const STOPPED: &str = "extension host stopped";
+
 impl ExtensionHost {
     /// Spawns the host thread and loads every extension found directly under `dir`.
     pub fn start(dir: PathBuf, engine: EngineProvider) -> (Self, Receiver<HostEvent>) {
         let (requests, inbox) = mpsc::channel::<Request>();
         let (events_tx, events_rx) = mpsc::channel::<HostEvent>();
+        let thread_dir = dir.clone();
+        let thread_engine = engine.clone();
         thread::Builder::new()
             .name("skie-extensions".into())
             .spawn(move || {
-                let mut state = HostState::new(dir, engine, events_tx);
+                let mut state = HostState::new(thread_dir, thread_engine, events_tx);
                 state.reload();
                 while let Ok(req) = inbox.recv() {
                     match req {
@@ -142,53 +234,178 @@ impl ExtensionHost {
                         Request::Execute {
                             extension,
                             command,
+                            args,
                             reply,
                         } => {
-                            let _ = reply.send(state.execute(&extension, &command));
+                            let _ = reply.send(state.execute(&extension, &command, &args));
+                        }
+                        Request::SetEnabled { id, enabled, reply } => {
+                            let _ = reply.send(state.set_enabled(&id, enabled));
+                        }
+                        Request::InstallFolder { src, reply } => {
+                            let _ = reply.send(state.install_folder(&src));
+                        }
+                        Request::Uninstall { id, reply } => {
+                            let _ = reply.send(state.uninstall(&id));
+                        }
+                        Request::SetConfig { key, value, reply } => {
+                            let _ = reply.send(state.set_config(&key, value));
+                        }
+                        Request::Lifecycle {
+                            extension,
+                            provider,
+                            action,
+                            reply,
+                        } => {
+                            let _ = reply.send(state.lifecycle(&extension, &provider, &action));
                         }
                     }
                 }
             })
             .expect("failed to spawn the extension host thread");
-        (Self { requests }, events_rx)
+        (
+            Self {
+                requests,
+                engine,
+                dir,
+            },
+            events_rx,
+        )
+    }
+
+    fn ask<T>(&self, make: impl FnOnce(Sender<T>) -> Request) -> Option<T> {
+        let (tx, rx) = mpsc::channel();
+        self.requests.send(make(tx)).ok()?;
+        rx.recv().ok()
+    }
+
+    fn ask_result<T>(
+        &self,
+        make: impl FnOnce(Sender<Result<T, String>>) -> Request,
+    ) -> Result<T, String> {
+        self.ask(make).unwrap_or_else(|| Err(STOPPED.to_string()))
+    }
+
+    /// The extensions directory this host manages.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn reload(&self) {
-        let (tx, rx) = mpsc::channel();
-        if self.requests.send(Request::Reload(tx)).is_ok() {
-            let _ = rx.recv();
-        }
+        self.ask(Request::Reload);
     }
 
     pub fn list(&self) -> Vec<ExtensionInfo> {
-        let (tx, rx) = mpsc::channel();
-        if self.requests.send(Request::List(tx)).is_err() {
-            return Vec::new();
-        }
-        rx.recv().unwrap_or_default()
+        self.ask(Request::List).unwrap_or_default()
     }
 
     pub fn execute(&self, extension: &str, command: &str) -> Result<(), String> {
-        let (tx, rx) = mpsc::channel();
-        self.requests
-            .send(Request::Execute {
-                extension: extension.into(),
-                command: command.into(),
-                reply: tx,
-            })
-            .map_err(|_| "extension host stopped".to_string())?;
-        rx.recv()
-            .map_err(|_| "extension host stopped".to_string())?
+        self.execute_with(extension, command, Vec::new())
     }
+
+    /// Runs a command with arguments (e.g. the container a menu item was invoked on).
+    pub fn execute_with(
+        &self,
+        extension: &str,
+        command: &str,
+        args: Vec<Value>,
+    ) -> Result<(), String> {
+        self.ask_result(|reply| Request::Execute {
+            extension: extension.into(),
+            command: command.into(),
+            args: Value::Array(args),
+            reply,
+        })
+    }
+
+    /// Enables or disables an extension, persisting the choice.
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.ask_result(|reply| Request::SetEnabled {
+            id: id.into(),
+            enabled,
+            reply,
+        })
+    }
+
+    /// Copies the extension in `src` into the extensions directory and activates it.
+    /// Returns the extension id.
+    pub fn install_folder(&self, src: &Path) -> Result<String, String> {
+        self.ask_result(|reply| Request::InstallFolder {
+            src: src.to_path_buf(),
+            reply,
+        })
+    }
+
+    /// Pulls `reference` through the container engine, unpacks the `/extension` tree of the image
+    /// and installs it. Blocks while pulling (call from a background thread).
+    pub fn install_oci(&self, reference: &str) -> Result<String, String> {
+        let client = (self.engine)().ok_or("Podman is not connected")?;
+        client.pull_image(reference).map_err(|e| e.to_string())?;
+        let archive = client.save_image(reference).map_err(|e| e.to_string())?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let staging = self
+            .dir
+            .join(format!(".staging-{}-{nanos}", std::process::id()));
+        let result = install::extract_image_archive(&archive, &staging)
+            .and_then(|()| self.install_folder(&staging));
+        let _ = std::fs::remove_dir_all(&staging);
+        result
+    }
+
+    /// Deactivates the extension and deletes its folder.
+    pub fn uninstall(&self, id: &str) -> Result<(), String> {
+        self.ask_result(|reply| Request::Uninstall {
+            id: id.into(),
+            reply,
+        })
+    }
+
+    /// Sets a configuration value (validated against the schema, persisted). `null` resets it.
+    pub fn set_config(&self, key: &str, value: Value) -> Result<(), String> {
+        self.ask_result(|reply| Request::SetConfig {
+            key: key.into(),
+            value,
+            reply,
+        })
+    }
+
+    /// Starts or stops a provider (`action`: `start` or `stop`).
+    pub fn provider_lifecycle(
+        &self,
+        extension: &str,
+        provider: &str,
+        action: &str,
+    ) -> Result<(), String> {
+        self.ask_result(|reply| Request::Lifecycle {
+            extension: extension.into(),
+            provider: provider.into(),
+            action: action.into(),
+            reply,
+        })
+    }
+}
+
+enum Code {
+    None,
+    Js(Context),
+    Wasm(RefCell<WasmExtension>),
 }
 
 struct Loaded {
     manifest: Manifest,
     path: PathBuf,
-    context: Context,
-    registered: Rc<RefCell<BTreeSet<String>>>,
-    failure: Rc<RefCell<Option<String>>>,
+    code: Code,
+    shared: Arc<Shared>,
     state: ExtState,
+}
+
+impl Loaded {
+    fn id(&self) -> String {
+        self.manifest.id()
+    }
 }
 
 struct HostState {
@@ -196,31 +413,46 @@ struct HostState {
     engine: EngineProvider,
     events: Sender<HostEvent>,
     runtime: Runtime,
+    wasm: Option<WasmRuntime>,
+    store: Arc<Mutex<Store>>,
+    pending_config: Arc<Mutex<Vec<String>>>,
     loaded: Vec<Loaded>,
 }
 
 impl HostState {
     fn new(dir: PathBuf, engine: EngineProvider, events: Sender<HostEvent>) -> Self {
+        let store = Arc::new(Mutex::new(Store::load(&dir)));
         Self {
             dir,
             engine,
             events,
             runtime: Runtime::new().expect("QuickJS runtime"),
+            wasm: None,
+            store,
+            pending_config: Arc::default(),
             loaded: Vec::new(),
         }
     }
 
+    fn changed(&self) {
+        let _ = self.events.send(HostEvent::Changed);
+    }
+
     fn reload(&mut self) {
-        for ext in std::mem::take(&mut self.loaded) {
-            let _ = ext
-                .context
-                .with(|ctx| ctx.eval::<(), _>("try { __sdk.deactivate() } catch (e) {}"));
+        for mut ext in std::mem::take(&mut self.loaded) {
+            self.stop(&mut ext);
         }
+        self.store = Arc::new(Mutex::new(Store::load(&self.dir)));
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(&self.dir)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .map(|e| e.path())
-                    .filter(|p| p.join("package.json").is_file())
+                    .filter(|p| {
+                        let hidden = p
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+                        !hidden && p.join("package.json").is_file()
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -229,10 +461,49 @@ impl HostState {
             let loaded = self.load_one(&dir);
             self.loaded.push(loaded);
         }
-        let _ = self.events.send(HostEvent::Changed);
+        self.changed();
     }
 
-    fn load_one(&self, dir: &Path) -> Loaded {
+    /// Calls the extension's `deactivate` and tells the UI to forget its status items.
+    fn stop(&self, ext: &mut Loaded) {
+        match &ext.code {
+            Code::None => {}
+            Code::Js(ctx) => {
+                let _ =
+                    ctx.with(|ctx| ctx.eval::<(), _>("try { __sdk.deactivate() } catch (e) {}"));
+            }
+            Code::Wasm(w) => w.borrow_mut().deactivate(),
+        }
+        ext.code = Code::None;
+        lock(&ext.shared.providers).clear();
+        lock(&ext.shared.registered).clear();
+        lock(&ext.shared.status_items).clear();
+        let _ = self.events.send(HostEvent::Stopped {
+            extension: ext.id(),
+        });
+    }
+
+    /// (Re)loads the extension in `dir`, replacing a previously loaded one from the same folder.
+    fn load_dir(&mut self, dir: &Path) {
+        self.drop_dir(dir, false);
+        let loaded = self.load_one(dir);
+        self.loaded.push(loaded);
+        self.loaded.sort_by(|a, b| a.path.cmp(&b.path));
+        self.changed();
+    }
+
+    /// Deactivates and forgets the extension loaded from `dir`.
+    fn drop_dir(&mut self, dir: &Path, forget_schema: bool) {
+        if let Some(i) = self.loaded.iter().position(|l| l.path == dir) {
+            let mut old = self.loaded.remove(i);
+            self.stop(&mut old);
+            if forget_schema {
+                lock(&self.store).unregister_schema(&old.id());
+            }
+        }
+    }
+
+    fn load_one(&mut self, dir: &Path) -> Loaded {
         let manifest = match Manifest::read(dir) {
             Ok(m) => m,
             Err(e) => {
@@ -245,33 +516,77 @@ impl HostState {
                     name,
                     ..Default::default()
                 };
-                return self.failed(manifest, dir, e);
+                return Self::failed(manifest, dir, e);
             }
         };
         let ext_id = manifest.id();
-        let registered = Rc::new(RefCell::new(BTreeSet::new()));
-        let failure = Rc::new(RefCell::new(None));
-
-        let context = match Context::full(&self.runtime) {
-            Ok(c) => c,
-            Err(e) => return self.failed(manifest, dir, e.to_string()),
-        };
-        let source = match std::fs::read_to_string(manifest.main_path(dir)) {
-            Ok(s) => s,
-            Err(e) => {
-                let path = manifest.main_path(dir);
-                return self.failed(manifest, dir, format!("{}: {e}", path.display()));
+        {
+            let mut store = lock(&self.store);
+            store.unregister_schema(&ext_id);
+            for section in &manifest.contributes.configuration {
+                for (key, prop) in &section.properties {
+                    store.register_schema(&ext_id, key, prop);
+                }
             }
-        };
-
+        }
+        if lock(&self.store).is_disabled(&ext_id) {
+            return Loaded {
+                manifest,
+                path: dir.to_path_buf(),
+                code: Code::None,
+                shared: Arc::default(),
+                state: ExtState::Disabled,
+            };
+        }
+        let shared = Arc::new(Shared::default());
         let bridge = Bridge {
             extension: ext_id,
             events: self.events.clone(),
             engine: self.engine.clone(),
-            registered: registered.clone(),
-            failure: failure.clone(),
+            shared: shared.clone(),
+            store: self.store.clone(),
+            pending_config: self.pending_config.clone(),
         };
-        let result: Result<(), String> = context.with(|ctx| {
+        let activated = match manifest.kind() {
+            Kind::JavaScript => self.activate_js(&manifest, dir, bridge),
+            Kind::Wasm => self.activate_wasm(&manifest, dir, bridge),
+        };
+        self.pump();
+        let (code, state) = match activated {
+            Ok(code) => {
+                let state = match lock(&shared.failure).clone() {
+                    Some(e) => ExtState::Failed(e),
+                    None => ExtState::Active,
+                };
+                (code, state)
+            }
+            Err(e) => (Code::None, ExtState::Failed(e)),
+        };
+        Loaded {
+            manifest,
+            path: dir.to_path_buf(),
+            code,
+            shared,
+            state,
+        }
+    }
+
+    fn failed(manifest: Manifest, dir: &Path, message: String) -> Loaded {
+        Loaded {
+            manifest,
+            path: dir.to_path_buf(),
+            code: Code::None,
+            shared: Arc::default(),
+            state: ExtState::Failed(message),
+        }
+    }
+
+    fn activate_js(&self, manifest: &Manifest, dir: &Path, bridge: Bridge) -> Result<Code, String> {
+        let entry = manifest.entry_path(dir);
+        let source =
+            std::fs::read_to_string(&entry).map_err(|e| format!("{}: {e}", entry.display()))?;
+        let context = Context::full(&self.runtime).map_err(|e| e.to_string())?;
+        context.with(|ctx| -> Result<(), String> {
             let host = Function::new(ctx.clone(), move |name: String, args: String| {
                 bridge.call(&name, &args)
             })
@@ -291,62 +606,78 @@ impl HostState {
                 .set("__sdk", sdk)
                 .map_err(|e| describe(&ctx, e))?;
             Ok(())
-        });
-        if let Err(e) = result {
-            return self.failed(manifest, dir, e);
-        }
-
+        })?;
         // Load + activate. The source is passed as a JS string value rather than spliced into code.
-        let activated: Result<(), String> = context.with(|ctx| {
+        context.with(|ctx| -> Result<(), String> {
             let sdk: rquickjs::Object =
                 ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
             let load: Function = sdk.get("load").map_err(|e| describe(&ctx, e))?;
             load.call::<_, ()>((source,))
                 .map_err(|e| describe(&ctx, e))?;
             let activate: Function = sdk.get("activate").map_err(|e| describe(&ctx, e))?;
-            activate.call::<_, ()>(()).map_err(|e| describe(&ctx, e))?;
-            Ok(())
-        });
-        self.pump();
-
-        let state = match (activated, failure.borrow().clone()) {
-            (Err(e), _) | (Ok(()), Some(e)) => ExtState::Failed(e),
-            (Ok(()), None) => ExtState::Active,
-        };
-        Loaded {
-            manifest,
-            path: dir.to_path_buf(),
-            context,
-            registered,
-            failure,
-            state,
-        }
+            activate.call::<_, ()>(()).map_err(|e| describe(&ctx, e))
+        })?;
+        Ok(Code::Js(context))
     }
 
-    fn failed(&self, manifest: Manifest, dir: &Path, message: String) -> Loaded {
-        Loaded {
-            manifest,
-            path: dir.to_path_buf(),
-            context: Context::full(&self.runtime).expect("QuickJS context"),
-            registered: Rc::default(),
-            failure: Rc::default(),
-            state: ExtState::Failed(message),
+    fn activate_wasm(
+        &mut self,
+        manifest: &Manifest,
+        dir: &Path,
+        bridge: Bridge,
+    ) -> Result<Code, String> {
+        if self.wasm.is_none() {
+            self.wasm = Some(WasmRuntime::new().map_err(|e| e.to_string())?);
         }
+        let runtime = self.wasm.as_ref().expect("just created");
+        let mut ext = runtime
+            .load(&manifest.entry_path(dir), Box::new(WasmBridge(bridge)))
+            .map_err(|e| e.to_string())?;
+        ext.activate().map_err(|e| e.to_string())?;
+        Ok(Code::Wasm(RefCell::new(ext)))
     }
 
-    /// Runs queued promise jobs (async/await continuations) until the queue is empty.
+    /// Runs queued promise jobs (async/await continuations) until the queue is empty, then
+    /// announces configuration changes made through the API.
     fn pump(&self) {
+        while matches!(self.runtime.execute_pending_job(), Ok(true)) {}
+        let keys: Vec<String> = lock(&self.pending_config).drain(..).collect();
+        for key in keys {
+            self.notify_config(&key);
+        }
         while matches!(self.runtime.execute_pending_job(), Ok(true)) {}
     }
 
+    /// Tells running JavaScript extensions that a configuration key changed.
+    fn notify_config(&self, key: &str) {
+        for l in &self.loaded {
+            if let Code::Js(ctx) = &l.code {
+                let _ = ctx.with(|ctx| -> Result<(), String> {
+                    let sdk: rquickjs::Object =
+                        ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
+                    let f: Function = sdk.get("configChanged").map_err(|e| describe(&ctx, e))?;
+                    f.call::<_, ()>((key,)).map_err(|e| describe(&ctx, e))
+                });
+            }
+        }
+        self.changed();
+    }
+
+    fn find(&self, id: &str) -> Result<&Loaded, String> {
+        self.loaded
+            .iter()
+            .find(|l| l.id() == id)
+            .ok_or_else(|| format!("unknown extension {id}"))
+    }
+
     fn list(&self) -> Vec<ExtensionInfo> {
+        let store = lock(&self.store);
         self.loaded
             .iter()
             .map(|l| {
-                let registered = l.registered.borrow();
-                let mut commands: Vec<CommandInfo> = l
-                    .manifest
-                    .contributes
+                let registered = lock(&l.shared.registered);
+                let contributes = &l.manifest.contributes;
+                let mut commands: Vec<CommandInfo> = contributes
                     .commands
                     .iter()
                     .map(|c| CommandInfo {
@@ -368,51 +699,206 @@ impl HostState {
                         });
                     }
                 }
-                let state = match (&l.state, l.failure.borrow().clone()) {
+                let menus = contributes
+                    .menus
+                    .iter()
+                    .flat_map(|(menu, items)| {
+                        items.iter().map(|m| {
+                            let title = if !m.title.is_empty() {
+                                m.title.clone()
+                            } else {
+                                commands
+                                    .iter()
+                                    .find(|c| c.id == m.command)
+                                    .map(|c| c.title.clone())
+                                    .unwrap_or_else(|| m.command.clone())
+                            };
+                            MenuInfo {
+                                menu: menu.clone(),
+                                command: m.command.clone(),
+                                title,
+                                registered: registered.contains(&m.command),
+                            }
+                        })
+                    })
+                    .collect();
+                let configuration = contributes
+                    .configuration
+                    .iter()
+                    .flat_map(|section| {
+                        section.properties.iter().map(|(key, p)| {
+                            let explicit = store.explicit(key);
+                            ConfigField {
+                                key: key.clone(),
+                                section: section.title.clone(),
+                                kind: match p.kind_name() {
+                                    "boolean" => ConfigKind::Boolean,
+                                    "string" => ConfigKind::String,
+                                    "number" => ConfigKind::Number,
+                                    "integer" => ConfigKind::Integer,
+                                    _ => ConfigKind::Other,
+                                },
+                                description: p.text().to_owned(),
+                                default: p.default.clone(),
+                                value: store.get(key),
+                                modified: explicit.is_some(),
+                                choices: p.choices.clone(),
+                                minimum: p.minimum,
+                                maximum: p.maximum,
+                                hidden: p.hidden,
+                            }
+                        })
+                    })
+                    .collect();
+                let state = match (&l.state, lock(&l.shared.failure).clone()) {
                     (ExtState::Active, Some(e)) => ExtState::Failed(e),
                     (s, _) => s.clone(),
                 };
                 ExtensionInfo {
-                    id: l.manifest.id(),
+                    id: l.id(),
                     name: l.manifest.title().to_owned(),
                     version: l.manifest.version.clone(),
                     description: l.manifest.description.clone(),
                     path: l.path.clone(),
+                    kind: l.manifest.kind(),
                     state,
                     commands,
+                    menus,
+                    providers: lock(&l.shared.providers).clone(),
+                    configuration,
                 }
             })
             .collect()
     }
 
-    fn execute(&self, extension: &str, command: &str) -> Result<(), String> {
-        let ext = self
-            .loaded
-            .iter()
-            .find(|l| l.manifest.id() == extension)
-            .ok_or_else(|| format!("unknown extension {extension}"))?;
-        if !ext.registered.borrow().contains(command) {
+    fn active<'a>(&'a self, extension: &str) -> Result<&'a Loaded, String> {
+        let ext = self.find(extension)?;
+        match &ext.state {
+            ExtState::Disabled => Err(format!("{extension} is disabled")),
+            _ if matches!(ext.code, Code::None) => Err(format!("{extension} is not running")),
+            _ => Ok(ext),
+        }
+    }
+
+    fn execute(&self, extension: &str, command: &str, args: &Value) -> Result<(), String> {
+        let ext = self.active(extension)?;
+        if !lock(&ext.shared.registered).contains(command) {
             return Err(format!(
                 "command {command} is not registered by {extension}"
             ));
         }
-        let result = ext.context.with(|ctx| {
-            let sdk: rquickjs::Object =
-                ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
-            let execute: Function = sdk.get("execute").map_err(|e| describe(&ctx, e))?;
-            execute
-                .call::<_, ()>((command,))
-                .map_err(|e| describe(&ctx, e))
-        });
+        let result = match &ext.code {
+            Code::Js(context) => context.with(|ctx| {
+                let sdk: rquickjs::Object =
+                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
+                let execute: Function = sdk.get("execute").map_err(|e| describe(&ctx, e))?;
+                execute
+                    .call::<_, ()>((command, args.to_string()))
+                    .map_err(|e| describe(&ctx, e))
+            }),
+            Code::Wasm(w) => w
+                .borrow_mut()
+                .execute_command(command, &args.to_string())
+                .map_err(|e| e.to_string()),
+            Code::None => unreachable!("checked by active()"),
+        };
         self.pump();
-        if let Some(msg) = ext.failure.borrow_mut().take() {
+        if let Some(msg) = lock(&ext.shared.failure).take() {
             return Err(msg);
         }
         result
     }
+
+    fn lifecycle(&self, extension: &str, provider: &str, action: &str) -> Result<(), String> {
+        let ext = self.active(extension)?;
+        let controllable = lock(&ext.shared.providers)
+            .iter()
+            .any(|p| p.id == provider && p.can_control);
+        if !controllable {
+            return Err(format!("provider {provider} has no lifecycle"));
+        }
+        if !matches!(action, "start" | "stop") {
+            return Err(format!("unknown lifecycle action {action}"));
+        }
+        let result = match &ext.code {
+            Code::Js(context) => context.with(|ctx| {
+                let sdk: rquickjs::Object =
+                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
+                let f: Function = sdk.get("lifecycle").map_err(|e| describe(&ctx, e))?;
+                f.call::<_, ()>((provider, action))
+                    .map_err(|e| describe(&ctx, e))
+            }),
+            Code::Wasm(w) => w
+                .borrow_mut()
+                .provider_lifecycle(provider, action)
+                .map_err(|e| e.to_string()),
+            Code::None => unreachable!("checked by active()"),
+        };
+        self.pump();
+        if let Some(msg) = lock(&ext.shared.failure).take() {
+            return Err(msg);
+        }
+        result
+    }
+
+    fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        let path = self.find(id)?.path.clone();
+        lock(&self.store).set_disabled(id, !enabled)?;
+        self.load_dir(&path);
+        Ok(())
+    }
+
+    fn install_folder(&mut self, src: &Path) -> Result<String, String> {
+        let manifest = install::validate(src)?;
+        let id = manifest.id();
+        let target = self.dir.join(install::dir_name(&manifest));
+        if let Some(existing) = self.loaded.iter().find(|l| l.id() == id)
+            && existing.path != target
+        {
+            return Err(format!(
+                "{id} is already installed at {}; uninstall it first",
+                existing.path.display()
+            ));
+        }
+        // Stop the old version first so its files are not in use while being replaced.
+        self.drop_dir(&target, false);
+        let installed = install::install_folder(&self.dir, src);
+        match installed {
+            Ok((_, dest)) => {
+                // A fresh install starts enabled, even if an earlier copy had been disabled.
+                lock(&self.store).set_disabled(&id, false)?;
+                self.load_dir(&dest);
+                Ok(id)
+            }
+            Err(e) => {
+                if target.join("package.json").is_file() {
+                    self.load_dir(&target);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn uninstall(&mut self, id: &str) -> Result<(), String> {
+        let path = self.find(id)?.path.clone();
+        self.drop_dir(&path, true);
+        if let Err(e) = install::uninstall(&self.dir, &path) {
+            self.load_dir(&path);
+            return Err(e);
+        }
+        lock(&self.store).set_disabled(id, false)?;
+        self.changed();
+        Ok(())
+    }
+
+    fn set_config(&mut self, key: &str, value: Value) -> Result<(), String> {
+        lock(&self.store).set(key, value)?;
+        self.notify_config(key);
+        Ok(())
+    }
 }
 
-fn describe(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
+pub(crate) fn describe(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
     if matches!(err, rquickjs::Error::Exception) {
         let caught = ctx.catch();
         if let Some(ex) = caught.as_exception() {
@@ -427,140 +913,4 @@ fn describe(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
         }
     }
     err.to_string()
-}
-
-/// The native side of the `host(name, json)` bridge for one extension.
-struct Bridge {
-    extension: String,
-    events: Sender<HostEvent>,
-    engine: EngineProvider,
-    registered: Rc<RefCell<BTreeSet<String>>>,
-    failure: Rc<RefCell<Option<String>>>,
-}
-
-impl Bridge {
-    fn call(&self, name: &str, args: &str) -> String {
-        let args: Value = serde_json::from_str(args).unwrap_or(Value::Null);
-        match self.dispatch(name, &args) {
-            Ok(v) => json!({ "ok": v }).to_string(),
-            Err(e) => json!({ "err": e }).to_string(),
-        }
-    }
-
-    fn text(args: &Value, key: &str) -> String {
-        args.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_owned()
-    }
-
-    fn client(&self) -> Result<Client, String> {
-        (self.engine)().ok_or_else(|| "Podman is not connected".to_string())
-    }
-
-    fn dispatch(&self, name: &str, args: &Value) -> Result<Value, String> {
-        let ext = self.extension.clone();
-        let err = |e: skie_podman::Error| e.to_string();
-        let to_json = |v: &dyn erased::Ser| v.to_value();
-        match name {
-            "log" => {
-                let _ = self.events.send(HostEvent::Log {
-                    extension: ext,
-                    level: Level::parse(&Self::text(args, "level")),
-                    text: Self::text(args, "text"),
-                });
-                Ok(Value::Null)
-            }
-            "message" => {
-                let _ = self.events.send(HostEvent::Message {
-                    extension: ext,
-                    level: Level::parse(&Self::text(args, "level")),
-                    text: Self::text(args, "text"),
-                });
-                Ok(Value::Null)
-            }
-            "registerCommand" => {
-                self.registered.borrow_mut().insert(Self::text(args, "id"));
-                let _ = self.events.send(HostEvent::Changed);
-                Ok(Value::Null)
-            }
-            "unregisterCommand" => {
-                self.registered.borrow_mut().remove(&Self::text(args, "id"));
-                let _ = self.events.send(HostEvent::Changed);
-                Ok(Value::Null)
-            }
-            "statusBar" => {
-                let _ = self.events.send(HostEvent::StatusBar {
-                    extension: ext,
-                    id: Self::text(args, "id"),
-                    text: Self::text(args, "text"),
-                    tooltip: Self::text(args, "tooltip"),
-                    visible: args
-                        .get("visible")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true),
-                });
-                Ok(Value::Null)
-            }
-            "openExternal" => {
-                let _ = self.events.send(HostEvent::OpenExternal {
-                    uri: Self::text(args, "uri"),
-                });
-                Ok(Value::Null)
-            }
-            "activationFailed" | "commandFailed" => {
-                *self.failure.borrow_mut() = Some(Self::text(args, "message"));
-                Ok(Value::Null)
-            }
-            "listContainers" => self
-                .client()?
-                .containers()
-                .map(|v| to_json(&v))
-                .map_err(err),
-            "listImages" => self.client()?.images().map(|v| to_json(&v)).map_err(err),
-            "listPods" => self.client()?.pods().map(|v| to_json(&v)).map_err(err),
-            "listVolumes" => self.client()?.volumes().map(|v| to_json(&v)).map_err(err),
-            "listNetworks" => self.client()?.networks().map(|v| to_json(&v)).map_err(err),
-            "startContainer" => self
-                .client()?
-                .start_container(&Self::text(args, "id"))
-                .map(|_| Value::Null)
-                .map_err(err),
-            "stopContainer" => self
-                .client()?
-                .stop_container(&Self::text(args, "id"))
-                .map(|_| Value::Null)
-                .map_err(err),
-            "restartContainer" => self
-                .client()?
-                .restart_container(&Self::text(args, "id"))
-                .map(|_| Value::Null)
-                .map_err(err),
-            "deleteContainer" => self
-                .client()?
-                .remove_container(&Self::text(args, "id"), true)
-                .map(|_| Value::Null)
-                .map_err(err),
-            "pullImage" => self
-                .client()?
-                .pull_image(&Self::text(args, "reference"))
-                .map(|_| Value::Null)
-                .map_err(err),
-            other => Err(format!("unknown host call {other}")),
-        }
-    }
-}
-
-mod erased {
-    use serde::Serialize;
-    use serde_json::Value;
-
-    pub trait Ser {
-        fn to_value(&self) -> Value;
-    }
-    impl<T: Serialize> Ser for T {
-        fn to_value(&self) -> Value {
-            serde_json::to_value(self).unwrap_or(Value::Null)
-        }
-    }
 }

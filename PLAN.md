@@ -20,11 +20,11 @@ skie/
 ├── crates/
 │   ├── skie-podman/   libpod REST client (blocking, unix socket), models, `podman machine` helpers
 │   ├── skie-app/      GPUI binary: window, navigation, views, theme, app state
-│   ├── skie-extensions/ QuickJS host for Podman Desktop-style JS extensions
+│   ├── skie-extensions/ extension host: QuickJS (JS) + WASM, install/enable, config, providers
+│   ├── skie-wasm/     wasmtime component host + WIT API (`wit/extension.wit`)
 │   └── (later)
 │       ├── skie-engine/     engine abstraction (Podman, Docker-compat, Kubernetes) + event stream
-│       ├── skie-terminal/   PTY + terminal emulator view (exec / shell into containers)
-│       └── skie-wasm/       WASM extension host (wasmtime)
+│       └── skie-terminal/   PTY + terminal emulator view (exec / shell into containers)
 └── PLAN.md
 ```
 
@@ -78,8 +78,9 @@ the `/libpod/events` stream.
 - [ ] Settings: appearance (light/dark/system), engine paths, proxy, preferences persistence
 - [ ] Onboarding: detect/install Podman, create the first machine
 - [ ] Docker compatibility mode status/toggle
-- [ ] Extensions: providers API, configuration contributions, tray/menus, enable/disable, install from OCI image
-- [ ] WASM extension kind (wasmtime + WIT host API), alongside the JS host
+- [x] Extensions: providers API (Dashboard card), `contributes.configuration` (Settings UI, persisted), `contributes.menus` on container/image rows, clickable status area, enable/disable (persisted), install from folder or OCI image, uninstall
+- [x] WASM extension kind (wasmtime component model + WIT host API, `skie-wasm`), alongside the JS host
+- [ ] Extensions follow-ups: system tray (needs a GPUI/platform tray API), `when` clauses in menus, config-change events for WASM, zstd image layers, registry/auth providers
 
 ### M3 — Polish & distribution
 - [ ] Light + dark themes, keyboard shortcuts, command palette (extension commands included)

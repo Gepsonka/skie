@@ -1,5 +1,6 @@
 mod app;
 mod engine;
+mod ext_page;
 mod extensions;
 mod fmt;
 mod forms;
