@@ -96,3 +96,7 @@ Preferences (appearance, Podman binary / API socket overrides, proxy, refresh in
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |
 | ⌘Q | Quit |
+
+## Tests
+
+`cargo test --workspace` runs the logic tests plus GPUI tests in `crates/skie-app/src/gpui_tests.rs`. Those boot the real `Engine` and `Skie` views on gpui's test platform against a scripted fake Podman API on a unix socket (`test_support.rs`), so they click real elements (found through `debug_selector`), type into inputs, send shortcuts, and assert on the requests the fake saw. They never touch your Podman, `~/.skie` or settings.

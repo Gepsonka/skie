@@ -7,6 +7,8 @@ mod ext_page;
 mod extensions;
 mod fmt;
 mod forms;
+#[cfg(test)]
+mod gpui_tests;
 mod images;
 mod kube;
 mod lists;
@@ -23,6 +25,8 @@ mod sort;
 mod stats;
 mod task_ui;
 mod tasks;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod transfers;
 mod ui;

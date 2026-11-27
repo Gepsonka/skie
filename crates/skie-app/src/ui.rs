@@ -89,13 +89,17 @@ pub fn button(
     kind: Kind,
     disabled: bool,
 ) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let selector = id.to_string();
     let (bg, hover, fg) = match kind {
         Kind::Primary => (theme::accent(), theme::accent_hover(), theme::on_accent()),
         Kind::Subtle => (theme::surface_hover(), theme::border(), theme::text()),
         Kind::Danger => (theme::surface_hover(), theme::red(), theme::text()),
     };
     div()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id))
+        // Lets GPUI tests find and click the button; a no-op outside tests.
+        .debug_selector(move || selector)
         .px_3()
         .py_1()
         .rounded_md()

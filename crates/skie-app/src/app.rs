@@ -657,6 +657,7 @@ impl Skie {
             let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
             div()
                 .id(eid(format!("nav-{}", p.label())))
+                .debug_selector(|| format!("nav-{}", p.label()))
                 .flex()
                 .items_center()
                 .justify_between()

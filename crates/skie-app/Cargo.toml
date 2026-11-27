@@ -23,3 +23,6 @@ skie-kube.workspace = true
 skie-podman.workspace = true
 skie-release = { version = "0.1.0", path = "../skie-release" }
 skie-terminal = { path = "../skie-terminal" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
