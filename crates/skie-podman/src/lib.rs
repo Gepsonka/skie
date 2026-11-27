@@ -3,6 +3,7 @@
 mod client;
 pub mod docker_compat;
 mod error;
+pub mod events;
 mod http;
 mod kube_yaml;
 pub mod machine;

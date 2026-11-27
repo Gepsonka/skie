@@ -43,8 +43,10 @@ skie/
 
 `Engine` is a single GPUI entity that owns the latest snapshot (`containers`, `images`, …), the
 connection state (`Connecting | NoPodman | NoMachine | MachineStopped | Running | Error`) and a poll loop.
-Actions spawn background work, then trigger an immediate refresh. Later, polling is replaced by
-the `/libpod/events` stream.
+Actions run as tracked tasks (`Engine::run_task`) on a background thread, then trigger a refresh.
+A dedicated thread keeps `/libpod/events` open (`skie_podman::events::watch`, reconnecting with
+backoff); events are debounced into one refresh, and polling only runs every 30 s as a safety net
+(every 3 s while the stream is down).
 
 ## Milestones
 
@@ -65,9 +67,9 @@ the `/libpod/events` stream.
 - [x] Podman machine create/remove, resources (CPU/RAM/disk), set default
 - [ ] Container terminal (exec) and streaming logs (follow)
 - [ ] Pull progress, push, tag, build from Containerfile; run form volumes + network
-- [ ] Sort, multi-select with bulk actions
-- [ ] Task manager for long-running operations
-- [ ] Events stream (`/libpod/events`) instead of polling
+- [x] Sort (name/status/age/size) and multi-select with bulk start/stop/remove on every list
+- [x] Task manager for long-running operations (Tasks page, sidebar indicator, failure toasts)
+- [x] Events stream (`/libpod/events`) with reconnect; polling demoted to a 30 s fallback
 
 ### M2 — Parity with Podman Desktop core
 - [ ] Pods: create, details; "Generate Kube" / "Play Kube"

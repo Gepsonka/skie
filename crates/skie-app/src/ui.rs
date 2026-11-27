@@ -146,6 +146,7 @@ pub fn text_cell(w: W, text: impl Into<String>) -> Div {
     cell(w, div().truncate().child(text.into()))
 }
 
+#[allow(dead_code)]
 pub fn table_header(cols: &[(&str, W)]) -> Div {
     div()
         .flex()

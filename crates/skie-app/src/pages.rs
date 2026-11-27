@@ -6,29 +6,35 @@ use gpui_component::{
     input::{Input, InputState},
 };
 use skie_extensions::ExtState;
-use skie_podman::{Client, models::ContainerState};
+use skie_podman::{
+    Client,
+    models::{Container, ContainerState, Image, Network, Pod, Volume},
+};
 
 use crate::{
     app::{DetailTab, Page, Route, Skie},
     engine::{Connection, Engine},
     fmt,
     machines::{install_guidance, welcome_card},
+    sort::{List, SortKey, sort_containers, sort_images, sort_networks, sort_pods, sort_volumes},
     theme,
     ui::{
-        Kind, W, badge, button, card, cell, code_block, eid, empty, kv, page, table, table_header,
-        table_row, text_cell,
+        Kind, W, badge, button, card, cell, code_block, eid, empty, kv, page, table, table_row,
+        text_cell,
     },
 };
 
-/// A click handler that runs a blocking engine operation in the background.
+/// A click handler that runs a blocking engine operation in the background as a tracked task.
 fn run(
     cx: &Context<Skie>,
+    title: String,
     key: String,
     op: impl Fn(Client) -> skie_podman::Result<()> + Clone + Send + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |this, _: &ClickEvent, _, cx| {
-        let (key, op) = (key.clone(), op.clone());
-        this.engine.update(cx, |e, cx| e.run_op(key, cx, op));
+        let (title, key, op) = (title.clone(), key.clone(), op.clone());
+        this.engine
+            .update(cx, |e, cx| e.run_task(title, vec![key], cx, op));
     })
 }
 
@@ -227,10 +233,15 @@ impl Skie {
                     ("Created", W::Fixed(90.)),
                     ("", W::Fixed(220.)),
                 ];
-                let rows = s
+                let mut visible: Vec<&Container> = s
                     .containers
                     .iter()
                     .filter(|c| matches_filter(&q, &[c.name(), &c.image, c.short_id()]))
+                    .collect();
+                sort_containers(&mut visible, self.lists.sort(List::Containers));
+                let ids = visible.iter().map(|c| c.id.clone()).collect();
+                let rows = visible
+                    .into_iter()
                     .map(|c| {
                         let key = format!("container:{}", c.id);
                         let busy = engine.is_busy(&key);
@@ -243,28 +254,51 @@ impl Skie {
                             .collect::<Vec<_>>()
                             .join(", ");
                         let id = c.id.clone();
-                        let toggle = if c.is_running() {
-                            let id = id.clone();
-                            button(format!("stop-{}", c.id), "Stop", Kind::Subtle, busy)
-                                .on_click(run(cx, key.clone(), move |cl| cl.stop_container(&id)))
-                        } else {
-                            let id = id.clone();
-                            button(format!("start-{}", c.id), "Start", Kind::Subtle, busy)
-                                .on_click(run(cx, key.clone(), move |cl| cl.start_container(&id)))
-                        };
+                        let name = c.name().to_owned();
+                        let toggle =
+                            if c.is_running() {
+                                let id = id.clone();
+                                button(format!("stop-{}", c.id), "Stop", Kind::Subtle, busy)
+                                    .on_click(run(
+                                        cx,
+                                        format!("Stop container {name}"),
+                                        key.clone(),
+                                        move |cl| cl.stop_container(&id),
+                                    ))
+                            } else {
+                                let id = id.clone();
+                                button(format!("start-{}", c.id), "Start", Kind::Subtle, busy)
+                                    .on_click(run(
+                                        cx,
+                                        format!("Start container {name}"),
+                                        key.clone(),
+                                        move |cl| cl.start_container(&id),
+                                    ))
+                            };
                         let restart = {
                             let id = id.clone();
                             button(format!("restart-{}", c.id), "Restart", Kind::Subtle, busy)
-                                .on_click(run(cx, key.clone(), move |cl| cl.restart_container(&id)))
+                                .on_click(run(
+                                    cx,
+                                    format!("Restart container {name}"),
+                                    key.clone(),
+                                    move |cl| cl.restart_container(&id),
+                                ))
                         };
                         let delete = {
                             let id = id.clone();
                             button(format!("rm-{}", c.id), "Delete", Kind::Danger, busy).on_click(
-                                run(cx, key.clone(), move |cl| cl.remove_container(&id, true)),
+                                run(
+                                    cx,
+                                    format!("Remove container {name}"),
+                                    key.clone(),
+                                    move |cl| cl.remove_container(&id, true),
+                                ),
                             )
                         };
                         let open_id = c.id.clone();
                         table_row()
+                            .child(self.row_checkbox(List::Containers, &c.id, cx))
                             .child(cell(cols[0].1, badge(label, color)))
                             .child(cell(
                                 cols[1].1,
@@ -310,7 +344,26 @@ impl Skie {
                             ))
                     })
                     .collect();
-                table("containers-table", table_header(&cols), rows)
+                let header = self.list_header(
+                    List::Containers,
+                    &cols,
+                    &[
+                        Some(SortKey::Status),
+                        Some(SortKey::Name),
+                        None,
+                        None,
+                        Some(SortKey::Age),
+                        None,
+                    ],
+                    ids,
+                    cx,
+                );
+                self.with_bulk_bar(
+                    List::Containers,
+                    engine,
+                    table("containers-table", header, rows),
+                    cx,
+                )
             },
         )
     }
@@ -338,13 +391,19 @@ impl Skie {
         let busy = engine.is_busy(&key);
         let (_, label) = container_badge(c.container_state());
 
+        let name = c.name().to_owned();
         let cid = c.id.clone();
         let toggle = if c.is_running() {
-            button("d-stop", "Stop", Kind::Subtle, busy)
-                .on_click(run(cx, key.clone(), move |cl| cl.stop_container(&cid)))
+            button("d-stop", "Stop", Kind::Subtle, busy).on_click(run(
+                cx,
+                format!("Stop container {name}"),
+                key.clone(),
+                move |cl| cl.stop_container(&cid),
+            ))
         } else {
             button("d-start", "Start", Kind::Primary, busy).on_click(run(
                 cx,
+                format!("Start container {name}"),
                 key.clone(),
                 move |cl| cl.start_container(&cid),
             ))
@@ -352,12 +411,18 @@ impl Skie {
         let cid = c.id.clone();
         let restart = button("d-restart", "Restart", Kind::Subtle, busy).on_click(run(
             cx,
+            format!("Restart container {name}"),
             key.clone(),
             move |cl| cl.restart_container(&cid),
         ));
         let cid = c.id.clone();
         let delete = button("d-delete", "Delete", Kind::Danger, busy).on_click({
-            let remove = run(cx, key.clone(), move |cl| cl.remove_container(&cid, true));
+            let remove = run(
+                cx,
+                format!("Remove container {name}"),
+                key.clone(),
+                move |cl| cl.remove_container(&cid, true),
+            );
             cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 remove(ev, window, cx);
                 this.go(Route::Page(Page::Containers), window, cx);
@@ -517,15 +582,21 @@ impl Skie {
                     ("In use", W::Fixed(70.)),
                     ("", W::Fixed(150.)),
                 ];
-                let rows = s
+                let mut visible: Vec<&Image> = s
                     .images
                     .iter()
                     .filter(|i| {
                         let (repo, tag) = i.primary_tag();
                         matches_filter(&q, &[&repo, &tag, i.short_id()])
                     })
+                    .collect();
+                sort_images(&mut visible, self.lists.sort(List::Images));
+                let ids = visible.iter().map(|i| i.id.clone()).collect();
+                let rows = visible
+                    .into_iter()
                     .map(|i| {
                         let (repo, tag) = i.primary_tag();
+                        let name = format!("{repo}:{tag}");
                         let key = format!("image:{}", i.id);
                         let id = i.id.clone();
                         let run_ref = if tag == "<none>" {
@@ -534,6 +605,7 @@ impl Skie {
                             format!("{repo}:{tag}")
                         };
                         table_row()
+                            .child(self.row_checkbox(List::Images, &i.id, cx))
                             .child(text_cell(cols[0].1, repo))
                             .child(text_cell(cols[1].1, tag))
                             .child(text_cell(cols[2].1, i.short_id().to_owned()))
@@ -570,6 +642,7 @@ impl Skie {
                                         )
                                         .on_click(run(
                                             cx,
+                                            format!("Remove image {name}"),
                                             key,
                                             move |cl| cl.remove_image(&id, false),
                                         )),
@@ -587,7 +660,27 @@ impl Skie {
                     .child(if s.images.is_empty() {
                         empty("No images", "Pull an image above to get started.")
                     } else {
-                        table("images-table", table_header(&cols), rows)
+                        let header = self.list_header(
+                            List::Images,
+                            &cols,
+                            &[
+                                Some(SortKey::Name),
+                                None,
+                                None,
+                                Some(SortKey::Size),
+                                Some(SortKey::Age),
+                                Some(SortKey::Status),
+                                None,
+                            ],
+                            ids,
+                            cx,
+                        );
+                        self.with_bulk_bar(
+                            List::Images,
+                            engine,
+                            table("images-table", header, rows),
+                            cx,
+                        )
                     })
             },
         )
@@ -687,10 +780,15 @@ impl Skie {
                     ("Created", W::Fixed(110.)),
                     ("", W::Fixed(170.)),
                 ];
-                let rows = s
+                let mut visible: Vec<&Pod> = s
                     .pods
                     .iter()
                     .filter(|p| matches_filter(&q, &[&p.name, p.short_id()]))
+                    .collect();
+                sort_pods(&mut visible, self.lists.sort(List::Pods));
+                let ids = visible.iter().map(|p| p.id.clone()).collect();
+                let rows = visible
+                    .into_iter()
                     .map(|p| {
                         let key = format!("pod:{}", p.id);
                         let busy = engine.is_busy(&key);
@@ -701,19 +799,36 @@ impl Skie {
                             _ => theme::gray(),
                         };
                         let id = p.id.clone();
+                        let name = p.name.clone();
                         let toggle = if running {
                             let id = id.clone();
                             button(format!("stop-pod-{}", p.id), "Stop", Kind::Subtle, busy)
-                                .on_click(run(cx, key.clone(), move |cl| cl.stop_pod(&id)))
+                                .on_click(run(
+                                    cx,
+                                    format!("Stop pod {name}"),
+                                    key.clone(),
+                                    move |cl| cl.stop_pod(&id),
+                                ))
                         } else {
                             let id = id.clone();
                             button(format!("start-pod-{}", p.id), "Start", Kind::Subtle, busy)
-                                .on_click(run(cx, key.clone(), move |cl| cl.start_pod(&id)))
+                                .on_click(run(
+                                    cx,
+                                    format!("Start pod {name}"),
+                                    key.clone(),
+                                    move |cl| cl.start_pod(&id),
+                                ))
                         };
                         let delete =
                             button(format!("rm-pod-{}", p.id), "Delete", Kind::Danger, busy)
-                                .on_click(run(cx, key.clone(), move |cl| cl.remove_pod(&id, true)));
+                                .on_click(run(
+                                    cx,
+                                    format!("Remove pod {name}"),
+                                    key.clone(),
+                                    move |cl| cl.remove_pod(&id, true),
+                                ));
                         table_row()
+                            .child(self.row_checkbox(List::Pods, &p.id, cx))
                             .child(cell(cols[0].1, badge(p.status.clone(), color)))
                             .child(text_cell(cols[1].1, p.name.clone()))
                             .child(text_cell(cols[2].1, p.short_id().to_owned()))
@@ -725,7 +840,21 @@ impl Skie {
                             ))
                     })
                     .collect();
-                table("pods-table", table_header(&cols), rows)
+                let header = self.list_header(
+                    List::Pods,
+                    &cols,
+                    &[
+                        Some(SortKey::Status),
+                        Some(SortKey::Name),
+                        None,
+                        None,
+                        Some(SortKey::Age),
+                        None,
+                    ],
+                    ids,
+                    cx,
+                );
+                self.with_bulk_bar(List::Pods, engine, table("pods-table", header, rows), cx)
             },
         )
     }
@@ -750,14 +879,20 @@ impl Skie {
                     ("Created", W::Fixed(110.)),
                     ("", W::Fixed(90.)),
                 ];
-                let rows = s
+                let mut visible: Vec<&Volume> = s
                     .volumes
                     .iter()
                     .filter(|v| matches_filter(&q, &[&v.name, &v.mountpoint]))
+                    .collect();
+                sort_volumes(&mut visible, self.lists.sort(List::Volumes));
+                let ids = visible.iter().map(|v| v.name.clone()).collect();
+                let rows = visible
+                    .into_iter()
                     .map(|v| {
                         let key = format!("volume:{}", v.name);
                         let name = v.name.clone();
                         table_row()
+                            .child(self.row_checkbox(List::Volumes, &v.name, cx))
                             .child(text_cell(cols[0].1, v.name.clone()))
                             .child(text_cell(cols[1].1, v.driver.clone()))
                             .child(text_cell(cols[2].1, v.mountpoint.clone()))
@@ -772,13 +907,26 @@ impl Skie {
                                 )
                                 .on_click(run(
                                     cx,
+                                    format!("Remove volume {name}"),
                                     key,
                                     move |cl| cl.remove_volume(&name, false),
                                 )),
                             ))
                     })
                     .collect();
-                table("volumes-table", table_header(&cols), rows)
+                let header = self.list_header(
+                    List::Volumes,
+                    &cols,
+                    &[Some(SortKey::Name), None, None, Some(SortKey::Age), None],
+                    ids,
+                    cx,
+                );
+                self.with_bulk_bar(
+                    List::Volumes,
+                    engine,
+                    table("volumes-table", header, rows),
+                    cx,
+                )
             },
         )
     }
@@ -801,16 +949,31 @@ impl Skie {
                     ("Created", W::Fixed(110.)),
                     ("", W::Fixed(90.)),
                 ];
-                let rows = s
+                let mut visible: Vec<&Network> = s
                     .networks
                     .iter()
                     .filter(|n| matches_filter(&q, &[&n.name, &n.driver]))
+                    .collect();
+                sort_networks(&mut visible, self.lists.sort(List::Networks));
+                // Podman refuses to delete its default network, so it has no checkbox either.
+                let ids = visible
+                    .iter()
+                    .filter(|n| n.name != "podman")
+                    .map(|n| n.name.clone())
+                    .collect();
+                let rows = visible
+                    .into_iter()
                     .map(|n| {
                         let key = format!("network:{}", n.name);
                         let name = n.name.clone();
                         // Podman refuses to delete its default network; hide the button for it.
                         let removable = n.name != "podman";
                         table_row()
+                            .child(if removable {
+                                self.row_checkbox(List::Networks, &n.name, cx)
+                            } else {
+                                cell(W::Fixed(32.), div())
+                            })
                             .child(text_cell(cols[0].1, n.name.clone()))
                             .child(text_cell(cols[1].1, n.driver.clone()))
                             .child(text_cell(
@@ -836,6 +999,7 @@ impl Skie {
                                     )
                                     .on_click(run(
                                         cx,
+                                        format!("Remove network {name}"),
                                         key.clone(),
                                         move |cl| cl.remove_network(&name, false),
                                     ))
@@ -843,7 +1007,26 @@ impl Skie {
                             ))
                     })
                     .collect();
-                table("networks-table", table_header(&cols), rows)
+                let header = self.list_header(
+                    List::Networks,
+                    &cols,
+                    &[
+                        Some(SortKey::Name),
+                        None,
+                        None,
+                        None,
+                        Some(SortKey::Age),
+                        None,
+                    ],
+                    ids,
+                    cx,
+                );
+                self.with_bulk_bar(
+                    List::Networks,
+                    engine,
+                    table("networks-table", header, rows),
+                    cx,
+                )
             },
         )
     }

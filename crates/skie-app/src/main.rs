@@ -6,10 +6,14 @@ mod extensions;
 mod fmt;
 mod forms;
 mod kube;
+mod lists;
 mod machines;
 mod pages;
 mod palette;
 mod settings;
+mod sort;
+mod task_ui;
+mod tasks;
 mod theme;
 mod ui;
 
