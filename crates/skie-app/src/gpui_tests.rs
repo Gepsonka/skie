@@ -649,6 +649,68 @@ async fn extensions_page_lists_an_extension_and_runs_its_command(cx: &mut TestAp
     });
 }
 
+#[gpui::test]
+async fn the_palette_lists_and_runs_extension_commands(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    wait_until(cx, "the extension to load", |cx| {
+        cx.read_entity(&h.skie, |s, cx| {
+            s.extensions
+                .read(cx)
+                .list
+                .iter()
+                .any(|x| x.id == "skie.hello")
+        })
+    });
+
+    vcx.simulate_keystrokes(&format!("{CMD}-k"));
+    vcx.simulate_input("say hello");
+    vcx.simulate_keystrokes("enter");
+    wait_until(cx, "the command's message", |cx| {
+        cx.read_entity(&h.skie, |s, cx| {
+            s.extensions
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.text.contains("Hello from the extension!"))
+        })
+    });
+    assert!(h.skie.read_with(&vcx, |s, _| s.palette.is_none()));
+}
+
+#[gpui::test]
+async fn every_page_renders_in_the_light_theme_too(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Settings));
+    click(&mut vcx, "appearance-Light");
+    for page in Page::ALL {
+        go(&h, &mut vcx, Route::Page(page));
+        vcx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+        assert!(
+            vcx.debug_bounds(leak(format!("nav-{}", page.label())))
+                .is_some(),
+            "{page:?} failed to render in the light theme"
+        );
+    }
+}
+
+#[gpui::test]
+async fn kubernetes_page_loads_the_kubeconfig_without_contacting_a_cluster(
+    cx: &mut TestAppContext,
+) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Kubernetes));
+    assert!(vcx.debug_bounds(leak("kube-reload")).is_some());
+    click(&mut vcx, "kube-reload");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds(leak("kube-reload")).is_some());
+}
+
 fn open_skie_offline(cx: &mut TestAppContext, fake: &FakePodman) -> (Harness, VisualTestContext) {
     crate::test_support::open_skie_with(cx, fake, false)
 }

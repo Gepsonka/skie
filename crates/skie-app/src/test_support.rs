@@ -227,8 +227,19 @@ fn isolate_environment() {
         for file in ["package.json", "extension.js"] {
             std::fs::copy(fixture.join(file), hello.join(file)).unwrap();
         }
+        // A kubeconfig with one context pointing nowhere, so the Kubernetes page has something
+        // to list without ever contacting a cluster.
+        let kubeconfig = dir.join("kubeconfig.yaml");
+        std::fs::write(
+            &kubeconfig,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: nowhere\n  cluster:\n    server: https://127.0.0.1:1\n\
+             users:\n- name: nobody\n  user: {}\ncontexts:\n- name: test-ctx\n  context:\n    cluster: nowhere\n    user: nobody\n\
+             current-context: test-ctx\n",
+        )
+        .unwrap();
         // SAFETY: runs once before any test thread reads the environment through our code.
         unsafe {
+            std::env::set_var("KUBECONFIG", &kubeconfig);
             std::env::set_var("SKIE_EXTENSIONS_DIR", dir.join("extensions"));
         }
     });
