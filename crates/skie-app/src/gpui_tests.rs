@@ -198,6 +198,44 @@ async fn keyboard_shortcut_switches_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn shortcuts_reach_pages_past_the_ninth(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.run_until_parked();
+    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧5 the eleventh to fifteenth.
+    vcx.simulate_keystrokes(&format!("{CMD}-0"));
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[9]));
+    for (key, idx) in [(1, 10), (3, 12), (5, 14)] {
+        vcx.simulate_keystrokes(&format!("{CMD}-shift-{key}"));
+        assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[idx]), "⌘⇧{key}");
+    }
+    // The last one is Settings; its nav label shows its shortcut.
+    assert_eq!(Page::ALL[14], Page::Settings);
+}
+
+#[gpui::test]
+async fn registries_tabs_switch_between_search_and_credentials(cx: &mut TestAppContext) {
+    use crate::registries::Tab;
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Registries));
+    let tab = |h: &Harness, vcx: &mut VisualTestContext| {
+        h.skie.read_with(vcx, |s, cx| s.registries.read(cx).tab)
+    };
+    assert_eq!(tab(&h, &mut vcx), Tab::Search);
+
+    click(&mut vcx, "reg-tab-Credentials");
+    vcx.run_until_parked();
+    assert_eq!(tab(&h, &mut vcx), Tab::Credentials);
+    // The add-credential form is now on screen.
+    assert!(vcx.debug_bounds("reg-save").is_some());
+
+    click(&mut vcx, "reg-tab-Search images");
+    vcx.run_until_parked();
+    assert_eq!(tab(&h, &mut vcx), Tab::Search);
+}
+
+#[gpui::test]
 async fn command_palette_opens_filters_and_navigates(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);

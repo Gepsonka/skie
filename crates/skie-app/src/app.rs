@@ -27,7 +27,8 @@ use crate::{
     machines::MachinesView,
     palette::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
-        GoToPage7, GoToPage8, GoToPage9, OpenPalette, OpenSettings, Palette, Refresh,
+        GoToPage7, GoToPage8, GoToPage9, GoToPage10, GoToPage11, GoToPage12, GoToPage13,
+        GoToPage14, GoToPage15, OpenPalette, OpenSettings, Palette, Refresh,
     },
     quadlets::QuadletsView,
     registries::Registries,
@@ -959,6 +960,12 @@ impl Render for Skie {
             .on_action(cx.listener(|this, _: &GoToPage7, w, cx| this.go_to_nth(6, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage8, w, cx| this.go_to_nth(7, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage9, w, cx| this.go_to_nth(8, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage10, w, cx| this.go_to_nth(9, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage11, w, cx| this.go_to_nth(10, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage12, w, cx| this.go_to_nth(11, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage13, w, cx| this.go_to_nth(12, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage14, w, cx| this.go_to_nth(13, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage15, w, cx| this.go_to_nth(14, w, cx)))
             .relative()
             .flex()
             .size_full()

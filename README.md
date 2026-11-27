@@ -105,7 +105,7 @@ Preferences (appearance, Podman binary / API socket overrides, proxy, refresh in
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |
 | ⌘K / ⌘⇧P | Command palette: fuzzy search over pages, container/image actions, appearance, and extension commands (↑/↓, Enter, Esc) |
-| ⌘1 … ⌘9 | Go to the n-th sidebar page |
+| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧5 | Go to the 1st–9th, 10th and 11th–15th sidebar page |
 | ⌘, | Settings |
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |

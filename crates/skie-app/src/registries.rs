@@ -28,7 +28,7 @@ pub fn pull_with_credentials(client: &Client, reference: &str) -> skie_podman::R
     client.pull_image_with_auth(reference, auth.as_ref(), true)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Search,
     Credentials,
@@ -183,8 +183,10 @@ impl Skie {
         let r = self.registries.read(cx);
         let tab_button = |tab: Tab, label: &str| {
             let active = r.tab == tab;
+            let selector = format!("reg-tab-{label}");
             div()
                 .id(eid(format!("reg-tab-{label}")))
+                .debug_selector(move || selector)
                 .px_3()
                 .py_1()
                 .rounded_md()

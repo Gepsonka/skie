@@ -96,8 +96,9 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)
 - [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
 - [x] GPUI test harness (`gpui_tests.rs` + `test_support.rs`): real `Engine`/`Skie` views against a fake Podman socket; covers navigation, shortcuts, palette, container/bulk actions, forms, settings, tasks
-- [ ] GPUI tests for the remaining pages (machines, Kubernetes, registries, terminal, play-kube form); compose and extensions are covered
-- [ ] Windows named-pipe transport, extension follow-ups (tray, `when` clauses), ⌘10+ shortcuts for pages beyond the ninth
+- [ ] GPUI tests for the remaining pages (machines, terminal, play-kube form; they need CLI/keychain fakes); compose, extensions, Kubernetes, Quadlets and registries tabs are covered
+- [x] Shortcuts reach every page: ⌘1–9, ⌘0 (10th), ⌘⇧1–5 (11th–15th)
+- [ ] Windows named-pipe transport, extension follow-ups (tray items, `when` clauses)
 - [ ] Real icon artwork, real signing identity/secrets, first tagged dry run of the release workflow
 - [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)
 

@@ -35,6 +35,12 @@ actions!(
         GoToPage7,
         GoToPage8,
         GoToPage9,
+        GoToPage10,
+        GoToPage11,
+        GoToPage12,
+        GoToPage13,
+        GoToPage14,
+        GoToPage15,
     ]
 );
 
@@ -55,13 +61,36 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-7", GoToPage7, None),
         KeyBinding::new("secondary-8", GoToPage8, None),
         KeyBinding::new("secondary-9", GoToPage9, None),
+        // Past the ninth: ⌘0 is the tenth, ⌘⇧1…⌘⇧5 the eleventh to fifteenth.
+        KeyBinding::new("secondary-0", GoToPage10, None),
+        KeyBinding::new("secondary-shift-1", GoToPage11, None),
+        KeyBinding::new("secondary-shift-2", GoToPage12, None),
+        KeyBinding::new("secondary-shift-3", GoToPage13, None),
+        KeyBinding::new("secondary-shift-4", GoToPage14, None),
+        KeyBinding::new("secondary-shift-5", GoToPage15, None),
     ]);
 }
 
 /// The shortcut shown next to a page in the palette and sidebar, e.g. `⌘2`.
 pub fn page_shortcut(page: Page) -> Option<String> {
     let n = Page::ALL.iter().position(|p| *p == page)? + 1;
-    (n <= 9).then(|| format!("{}{n}", modifier_glyph()))
+    shortcut_for_position(n)
+}
+
+/// The label for the n-th (1-based) sidebar page: `⌘1`…`⌘9`, `⌘0`, then `⌘⇧1`…`⌘⇧5`.
+fn shortcut_for_position(n: usize) -> Option<String> {
+    let m = modifier_glyph();
+    let shift = if cfg!(target_os = "macos") {
+        "⇧"
+    } else {
+        "Shift+"
+    };
+    match n {
+        1..=9 => Some(format!("{m}{n}")),
+        10 => Some(format!("{m}0")),
+        11..=15 => Some(format!("{m}{shift}{}", n - 10)),
+        _ => None,
+    }
 }
 
 pub fn modifier_glyph() -> &'static str {
@@ -814,5 +843,20 @@ mod tests {
     fn page_shortcuts_follow_nav_order() {
         let first = page_shortcut(Page::ALL[0]).unwrap();
         assert!(first.ends_with('1'));
+    }
+
+    #[test]
+    fn every_page_has_a_shortcut_label() {
+        let labels: Vec<String> = Page::ALL
+            .iter()
+            .map(|p| page_shortcut(*p).unwrap_or_else(|| panic!("{p:?} has no shortcut")))
+            .collect();
+        let m = modifier_glyph();
+        assert_eq!(labels[8], format!("{m}9"));
+        assert_eq!(labels[9], format!("{m}0"));
+        assert!(labels[10].ends_with("1") && labels[10].contains('⇧') == cfg!(target_os = "macos"));
+        let unique: std::collections::HashSet<_> = labels.iter().collect();
+        assert_eq!(unique.len(), labels.len(), "labels must be unique");
+        assert_eq!(shortcut_for_position(16), None);
     }
 }
