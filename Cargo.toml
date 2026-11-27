@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skie-podman", "crates/skie-app", "crates/skie-extensions"]
+members = ["crates/skie-podman", "crates/skie-app", "crates/skie-extensions", "crates/skie-terminal"]
 default-members = ["crates/skie-app"]
 
 [workspace.package]

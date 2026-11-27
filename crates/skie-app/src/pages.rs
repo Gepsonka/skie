@@ -1,6 +1,9 @@
 //! One method per page, all on `Skie`. Each reads cached engine state and returns an element tree.
 
-use gpui::{App, ClickEvent, Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px,
+    uniform_list,
+};
 use gpui_component::{
     Icon, IconName,
     input::{Input, InputState},
@@ -11,12 +14,16 @@ use skie_podman::{Client, models::ContainerState};
 use crate::{
     app::{DetailTab, Page, Route, Skie},
     engine::{Connection, Engine},
-    fmt, theme,
+    fmt,
+    logview::LogStatus,
+    theme,
     ui::{
-        Kind, W, badge, button, card, cell, code_block, eid, empty, kv, page, table, table_header,
-        table_row, text_cell,
+        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, page, table,
+        table_header, table_row, text_cell,
     },
 };
+
+const LOG_LINE_HEIGHT: f32 = 16.;
 
 /// A click handler that runs a blocking engine operation in the background.
 fn run(
@@ -353,12 +360,19 @@ impl Skie {
         });
 
         let tabs = div().flex().gap_1().children(
-            [DetailTab::Summary, DetailTab::Logs, DetailTab::Inspect].map(|t| {
+            [
+                DetailTab::Summary,
+                DetailTab::Logs,
+                DetailTab::Inspect,
+                DetailTab::Terminal,
+            ]
+            .map(|t| {
                 let active = self.detail.tab == t;
                 let name = match t {
                     DetailTab::Summary => "Summary",
                     DetailTab::Logs => "Logs",
                     DetailTab::Inspect => "Inspect",
+                    DetailTab::Terminal => "Terminal",
                 };
                 div()
                     .id(eid(format!("tab-{name}")))
@@ -426,17 +440,13 @@ impl Skie {
                     .child(kv("Created", fmt::ago(c.created_unix().unwrap_or(0))))
                     .child(kv("Labels", c.labels.len().to_string()))
             }
-            DetailTab::Logs => match text_of(&self.detail.logs, "logs") {
-                Ok(t) if t.is_empty() => empty(
-                    "No output yet",
-                    "This container hasn't written to stdout or stderr.",
+            DetailTab::Logs => self.container_logs(cx),
+            DetailTab::Terminal => match &self.detail.terminal {
+                Some(term) => div().flex_1().min_h_0().child(term.clone()),
+                None => empty(
+                    "Terminal unavailable",
+                    "Start the container to open a shell inside it.",
                 ),
-                Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
-                    "logs",
-                    &t,
-                    &self.detail.logs_scroll,
-                )),
-                Err((title, hint)) => empty(&title, &hint),
             },
             DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
                 Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
@@ -467,6 +477,128 @@ impl Skie {
                 .child(tabs)
                 .child(body),
         )
+    }
+
+    /// The Logs tab: a follow toolbar above a virtualised, auto-scrolling list of lines.
+    fn container_logs(&self, cx: &Context<Self>) -> Div {
+        let logs = &self.detail.logs;
+        let (status, color) = match &logs.status {
+            LogStatus::Loading => ("Connecting…".to_owned(), theme::text_dim()),
+            LogStatus::Streaming => ("Live".to_owned(), theme::green()),
+            LogStatus::Ended => (
+                "Stream ended — container is not running".to_owned(),
+                theme::text_dim(),
+            ),
+            LogStatus::Error(e) => (format!("Error: {e}"), theme::red()),
+        };
+        let follow = logs.follow;
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(
+                button(
+                    "logs-follow",
+                    if follow { "Following" } else { "Follow" },
+                    if follow { Kind::Primary } else { Kind::Subtle },
+                    false,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let logs = &mut this.detail.logs;
+                    logs.follow = !logs.follow;
+                    this.follow_logs();
+                    cx.notify();
+                })),
+            )
+            .child(
+                button("logs-copy", "Copy", Kind::Subtle, false).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                            this.detail.logs.text(),
+                        ));
+                    },
+                )),
+            )
+            .child(
+                button("logs-clear", "Clear", Kind::Subtle, false).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.detail.logs.clear();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(color)
+                    .child(status)
+                    .truncate(),
+            );
+
+        let body = if logs.is_empty() {
+            empty(
+                "No output yet",
+                "This container hasn't written to stdout or stderr.",
+            )
+        } else {
+            let view = cx.entity();
+            let mut list = uniform_list(
+                "logs",
+                logs.len(),
+                move |range: std::ops::Range<usize>, _: &mut Window, cx: &mut App| {
+                    let this = view.read(cx);
+                    range
+                        .map(|ix| {
+                            let line = this.detail.logs.line(ix);
+                            div().h(px(LOG_LINE_HEIGHT)).whitespace_nowrap().child(
+                                if line.is_empty() {
+                                    "\u{a0}".to_owned()
+                                } else {
+                                    line
+                                },
+                            )
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(logs.scroll.clone())
+            .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+            .size_full();
+            list = list.with_width_from_item(logs.longest());
+            div()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .rounded_lg()
+                .bg(theme::sidebar())
+                .border_1()
+                .border_color(theme::border())
+                .font_family(MONO)
+                .text_xs()
+                .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                    // Scrolling up leaves follow mode; scrolling back to the end resumes it.
+                    let dy = ev.delta.pixel_delta(px(LOG_LINE_HEIGHT)).y;
+                    let logs = &mut this.detail.logs;
+                    if dy > px(0.) && logs.follow {
+                        logs.follow = false;
+                        cx.notify();
+                    } else if dy < px(0.) && !logs.follow && logs.at_bottom() {
+                        logs.follow = true;
+                        cx.notify();
+                    }
+                }))
+                .child(list)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(toolbar)
+            .child(body)
     }
 
     pub fn images(&self, engine: &Engine, cx: &Context<Self>) -> Div {

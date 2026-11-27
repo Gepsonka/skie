@@ -1,17 +1,26 @@
 //! Root view: window chrome, routing, sidebar, toasts, and the state shared by pages.
 
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
-    ClickEvent, Context, Div, Entity, FontWeight, IntoElement, Render, ScrollHandle, Subscription,
-    Task, Window, WindowControlArea, div, prelude::*, px,
+    ClickEvent, Context, Div, Entity, FontWeight, IntoElement, Render, ScrollHandle,
+    ScrollStrategy, Subscription, Task, Window, WindowControlArea, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
-use skie_podman::RunSpec;
+use skie_podman::{CancelHandle, LogOptions, RunSpec};
+use skie_terminal::{Palette, TerminalView};
 
 use crate::{
     engine::{Connection, Engine},
     extensions::Extensions,
-    forms, theme,
+    forms,
+    logview::{LogStatus, LogView},
+    theme,
     ui::{self, Kind, eid},
 };
 
@@ -65,15 +74,38 @@ pub enum DetailTab {
     Summary,
     Logs,
     Inspect,
+    Terminal,
 }
 
 pub struct Detail {
     pub tab: DetailTab,
-    pub logs: Option<Result<String, String>>,
+    pub logs: LogView,
     pub inspect: Option<Result<String, String>>,
-    pub logs_scroll: ScrollHandle,
     pub inspect_scroll: ScrollHandle,
+    /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
+    pub terminal: Option<Entity<TerminalView>>,
     task: Option<Task<()>>,
+}
+
+/// Cancels a followed log stream when dropped, so closing the page closes the connection.
+struct LogFollower {
+    cancel: Arc<Mutex<Option<CancelHandle>>>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Drop for LogFollower {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.cancel.lock().ok().and_then(|mut g| g.take()) {
+            handle.cancel();
+        }
+    }
+}
+
+/// What the log reader thread reports back to the UI.
+enum LogMsg {
+    Data(Vec<u8>),
+    Failed(String),
 }
 
 pub struct RunForm {
@@ -137,10 +169,10 @@ impl Skie {
             pull,
             detail: Detail {
                 tab: DetailTab::Summary,
-                logs: None,
+                logs: LogView::new(),
                 inspect: None,
-                logs_scroll: ScrollHandle::new(),
                 inspect_scroll: ScrollHandle::new(),
+                terminal: None,
                 task: None,
             },
             run: None,
@@ -150,7 +182,7 @@ impl Skie {
         this
     }
 
-    /// Dev convenience for screenshots: `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect]`.
+    /// Dev convenience for screenshots: `SKIE_OPEN=run:nginx` or `SKIE_OPEN=container:<name>[:logs|inspect|terminal]`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -162,6 +194,7 @@ impl Skie {
                 let tab = match parts.next() {
                     Some("logs") => DetailTab::Logs,
                     Some("inspect") => DetailTab::Inspect,
+                    Some("terminal") => DetailTab::Terminal,
                     _ => DetailTab::Summary,
                 };
                 let name = name.to_owned();
@@ -203,8 +236,9 @@ impl Skie {
         self.filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.detail.task = None;
         self.detail.tab = DetailTab::Summary;
-        self.detail.logs = None;
+        self.detail.logs = LogView::new();
         self.detail.inspect = None;
+        self.detail.terminal = None;
         self.run = None;
         if let Route::Run(image) = &route {
             self.run = Some(RunForm {
@@ -237,13 +271,43 @@ impl Skie {
 
     pub fn set_tab(&mut self, tab: DetailTab, cx: &mut Context<Self>) {
         self.detail.tab = tab;
+        if tab == DetailTab::Terminal {
+            self.open_terminal(cx);
+        }
         cx.notify();
     }
 
-    /// Fetches inspect once and keeps logs fresh while the container page is open.
+    /// Creates the terminal view for the open container if it is running and none exists yet.
+    fn open_terminal(&mut self, cx: &mut Context<Self>) {
+        let Route::Container(id) = &self.route else {
+            return;
+        };
+        if self.detail.terminal.is_some() {
+            return;
+        }
+        let engine = self.engine.read(cx);
+        let running = engine
+            .snapshot
+            .containers
+            .iter()
+            .any(|c| &c.id == id && c.is_running());
+        let Some(client) = engine.client().filter(|_| running) else {
+            return;
+        };
+        let id = id.clone();
+        let palette = Palette::themed(0xe8e8ec, 0x0e0e11);
+        self.detail.terminal = Some(cx.new(|cx| TerminalView::new(client, id, palette, cx)));
+    }
+
+    /// Fetches inspect once and follows the container's logs while the page is open.
+    ///
+    /// The log stream is a blocking read, so it lives on its own thread and hands chunks to this
+    /// task through a channel. When the container stops the stream ends; we wait for it to run
+    /// again and reattach (showing only new output).
     fn watch_container(&mut self, id: String, cx: &mut Context<Self>) {
         self.detail.task = Some(cx.spawn(async move |this, cx| {
             let mut first = true;
+            let mut inspected = false;
             loop {
                 let client = this
                     .update(cx, |this, cx| this.engine.read(cx).client())
@@ -255,44 +319,141 @@ impl Skie {
                         .await;
                     continue;
                 };
-                let (c, cid) = (client.clone(), id.clone());
-                let logs = cx
-                    .background_executor()
-                    .spawn(async move { c.container_logs(&cid, 500) })
-                    .await;
-                let inspect = if first {
-                    let (c, cid) = (client, id.clone());
-                    Some(
-                        cx.background_executor()
-                            .spawn(async move { c.inspect_container(&cid) })
-                            .await,
-                    )
-                } else {
-                    None
+                if !inspected {
+                    let (c, cid) = (client.clone(), id.clone());
+                    let inspect = cx
+                        .background_executor()
+                        .spawn(async move { c.inspect_container(&cid) })
+                        .await;
+                    inspected = true;
+                    let ok = this.update(cx, |this, cx| {
+                        this.detail.inspect = Some(inspect.map_err(|e| e.to_string()));
+                        cx.notify();
+                    });
+                    if ok.is_err() {
+                        return;
+                    }
+                }
+
+                // Reattaching after a restart only wants output from now on.
+                let opts = LogOptions {
+                    tail: Some(if first { 500 } else { 0 }),
+                    since: None,
+                    follow: true,
                 };
                 first = false;
-                let updated = this.update(cx, |this, cx| {
-                    let stick = this.detail.logs.is_none()
-                        || this.detail.logs_scroll.max_offset().height
-                            + this.detail.logs_scroll.offset().y
-                            <= px(24.);
-                    this.detail.logs = Some(logs.map_err(|e| e.to_string()));
-                    if let Some(i) = inspect {
-                        this.detail.inspect = Some(i.map_err(|e| e.to_string()));
-                    }
-                    if stick {
-                        this.detail.logs_scroll.scroll_to_bottom();
-                    }
+                let (tx, mut rx) = unbounded::<LogMsg>();
+                let follower = LogFollower {
+                    cancel: Arc::default(),
+                    stopped: Arc::default(),
+                };
+                {
+                    let (c, cid) = (client.clone(), id.clone());
+                    let (cancel, stopped) = (follower.cancel.clone(), follower.stopped.clone());
+                    std::thread::spawn(move || {
+                        let mut stream = match c.stream_logs(&cid, &opts) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                let _ = tx.unbounded_send(LogMsg::Failed(e.to_string()));
+                                return;
+                            }
+                        };
+                        if let Ok(mut slot) = cancel.lock() {
+                            *slot = Some(stream.cancel_handle());
+                        }
+                        if stopped.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        loop {
+                            match stream.read_chunk() {
+                                Ok(Some(bytes)) => {
+                                    if tx.unbounded_send(LogMsg::Data(bytes)).is_err() {
+                                        return;
+                                    }
+                                }
+                                Ok(None) => return,
+                                Err(e) => {
+                                    let _ = tx.unbounded_send(LogMsg::Failed(e.to_string()));
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                }
+
+                let ok = this.update(cx, |this, cx| {
+                    this.detail.logs.status = LogStatus::Streaming;
                     cx.notify();
                 });
-                if updated.is_err() {
-                    break;
+                if ok.is_err() {
+                    return;
                 }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
+                let mut failure = None;
+                while let Some(msg) = rx.next().await {
+                    // Drain whatever else is already queued so a burst costs one repaint.
+                    let mut batch = vec![msg];
+                    while let Ok(next) = rx.try_recv() {
+                        batch.push(next);
+                    }
+                    let ok = this.update(cx, |this, cx| {
+                        let mut failed = None;
+                        for msg in batch {
+                            match msg {
+                                LogMsg::Data(bytes) => this.detail.logs.push(&bytes),
+                                LogMsg::Failed(e) => failed = Some(e),
+                            }
+                        }
+                        this.follow_logs();
+                        cx.notify();
+                        failed
+                    });
+                    match ok {
+                        Ok(failed) => failure = failure.or(failed),
+                        Err(_) => return,
+                    }
+                }
+                drop(follower);
+
+                let ok = this.update(cx, |this, cx| {
+                    this.detail.logs.status = match &failure {
+                        Some(e) => LogStatus::Error(e.clone()),
+                        None => LogStatus::Ended,
+                    };
+                    cx.notify();
+                });
+                if ok.is_err() {
+                    return;
+                }
+                // Wait for the container to run before reattaching.
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let running = this.update(cx, |this, cx| {
+                        this.engine
+                            .read(cx)
+                            .snapshot
+                            .containers
+                            .iter()
+                            .any(|c| c.id == id && c.is_running())
+                    });
+                    match running {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(_) => return,
+                    }
+                }
             }
         }));
+    }
+
+    /// Keeps the log list pinned to its newest line while following.
+    pub fn follow_logs(&mut self) {
+        let logs = &self.detail.logs;
+        if logs.follow && !logs.is_empty() {
+            logs.scroll
+                .scroll_to_item(logs.len() - 1, ScrollStrategy::Bottom);
+        }
     }
 
     pub fn pull_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {

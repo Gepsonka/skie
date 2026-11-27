@@ -57,12 +57,12 @@ the `/libpod/events` stream.
 
 ### M1 — Daily-driver basics 🚧
 - [x] Search/filter on every list
-- [x] Container details: summary, live-refreshing logs, inspect JSON
+- [x] Container details: summary, logs, inspect JSON
 - [x] Pull image (blocking, with in-band error reporting)
 - [x] Run image form: name, ports, env vars, command
 - [x] Extension host (QuickJS, Podman Desktop-style API subset) + Extensions page — see docs/extensions.md
 - [ ] Podman machine create/remove, resources (CPU/RAM/disk), set default
-- [ ] Container terminal (exec) and streaming logs (follow)
+- [x] Container terminal (exec) and streaming logs (follow) — `skie-terminal`; logs follow with auto-scroll, copy and reattach on restart; terminal has colors, scrollback, selection, paste, resize
 - [ ] Pull progress, push, tag, build from Containerfile; run form volumes + network
 - [ ] Sort, multi-select with bulk actions
 - [ ] Task manager for long-running operations

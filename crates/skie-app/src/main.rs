@@ -3,6 +3,7 @@ mod engine;
 mod extensions;
 mod fmt;
 mod forms;
+mod logview;
 mod pages;
 mod theme;
 mod ui;
