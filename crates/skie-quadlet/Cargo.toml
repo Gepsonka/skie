@@ -1,0 +1,13 @@
+[package]
+name = "skie-quadlet"
+description = "Quadlet manager for Skie: list, edit, validate and run Podman Quadlet units (locally or inside a Podman machine)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+skie-podman.workspace = true
+thiserror.workspace = true

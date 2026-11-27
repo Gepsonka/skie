@@ -6330,6 +6330,7 @@ dependencies = [
  "skie-extensions",
  "skie-kube",
  "skie-podman",
+ "skie-quadlet",
  "skie-release",
  "skie-terminal",
  "tray-icon",
@@ -6370,6 +6371,16 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "skie-quadlet"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "skie-podman",
  "thiserror 2.0.21",
 ]
 

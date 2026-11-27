@@ -340,3 +340,194 @@ pub fn open_skie_with(
         vcx,
     )
 }
+
+/// An in-memory stand-in for the quadlet shell (systemd + the quadlet directory).
+pub mod fake_quadlets {
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    use skie_quadlet::{Result, Shell, shell::Output};
+
+    #[derive(Default)]
+    pub struct FakeShell {
+        /// file name -> (content, active)
+        pub files: Mutex<BTreeMap<String, (String, bool)>>,
+        pub scripts: Mutex<Vec<String>>,
+    }
+
+    impl FakeShell {
+        pub fn with(files: &[(&str, &str, bool)]) -> Self {
+            let s = FakeShell::default();
+            for (n, c, a) in files {
+                s.files
+                    .lock()
+                    .unwrap()
+                    .insert((*n).to_owned(), ((*c).to_owned(), *a));
+            }
+            s
+        }
+
+        pub fn saw(&self, needle: &str) -> bool {
+            self.scripts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains(needle))
+        }
+
+        pub fn content(&self, name: &str) -> Option<String> {
+            self.files.lock().unwrap().get(name).map(|(c, _)| c.clone())
+        }
+    }
+
+    /// The first single-quoted token after `after` in `script`.
+    fn quoted(script: &str, after: &str) -> Option<String> {
+        let rest = &script[script.find(after)? + after.len()..];
+        let start = rest.find('\'')? + 1;
+        let end = start + rest[start..].find('\'')?;
+        Some(rest[start..end].to_owned())
+    }
+
+    fn ok(stdout: impl Into<String>) -> Result<Output> {
+        Ok(Output {
+            ok: true,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
+    }
+
+    fn fail(msg: &str) -> Result<Output> {
+        Ok(Output {
+            ok: false,
+            stdout: String::new(),
+            stderr: msg.into(),
+        })
+    }
+
+    impl Shell for FakeShell {
+        fn sh(&self, script: &str, stdin: Option<&str>) -> Result<Output> {
+            self.scripts.lock().unwrap().push(script.to_owned());
+            let mut files = self.files.lock().unwrap();
+            if script.starts_with("podman quadlet list") {
+                let items: Vec<_> = files
+                    .iter()
+                    .map(|(name, (_, active))| {
+                        serde_json::json!({
+                            "Name": name,
+                            "UnitName": crate::quadlets::unit_name(name),
+                            "Path": format!("/q/{name}"),
+                            "Status": if *active { "active/running" } else { "inactive/dead" },
+                            "App": "",
+                        })
+                    })
+                    .collect();
+                return ok(serde_json::to_string(&items).unwrap());
+            }
+            if let Some(unit) = quoted(script, "systemctl --user start ") {
+                for (name, (_, active)) in files.iter_mut() {
+                    if crate::quadlets::unit_name(name) == unit {
+                        *active = true;
+                    }
+                }
+                return ok("");
+            }
+            if script.starts_with("systemctl --user stop ")
+                && !script.contains("rm -f")
+                && let Some(unit) = quoted(script, "systemctl --user stop ")
+            {
+                for (name, (_, active)) in files.iter_mut() {
+                    if crate::quadlets::unit_name(name) == unit {
+                        *active = false;
+                    }
+                }
+                return ok("");
+            }
+            if script.starts_with("cat ") {
+                let name = quoted(script, "/").unwrap_or_default();
+                return match files.get(&name) {
+                    Some((c, _)) => ok(c.clone()),
+                    None => fail("No such file"),
+                };
+            }
+            if script.contains("cat > ") {
+                let name = quoted(script, "cat > ").unwrap_or_default();
+                if script.starts_with("[ ! -e") && files.contains_key(&name) {
+                    return fail(&format!("{name} already exists"));
+                }
+                files.insert(name, (stdin.unwrap_or_default().to_owned(), false));
+                return ok("");
+            }
+            if script.contains("rm -f") {
+                // `rm -f "$DIR"/'name'`
+                let name = script.split("rm -f").nth(1).and_then(|r| quoted(r, "/"));
+                files.remove(&name.unwrap_or_default());
+                return ok("");
+            }
+            if script.contains("journalctl") {
+                return ok("Nov 27 demo log line");
+            }
+            ok("")
+        }
+    }
+}
+
+/// A scripted `kubectl`: records every call and answers from canned cluster state.
+pub mod fake_kube {
+    use std::sync::Mutex;
+
+    use skie_kube::{Result, Runner};
+
+    #[derive(Default)]
+    pub struct FakeKubectl {
+        pub calls: Mutex<Vec<(Vec<String>, Option<String>)>>,
+    }
+
+    impl FakeKubectl {
+        /// Whether some call's arguments contained all of `words`, in order.
+        pub fn saw(&self, words: &[&str]) -> bool {
+            self.calls.lock().unwrap().iter().any(|(args, _)| {
+                let mut it = args.iter();
+                words.iter().all(|w| it.any(|a| a == w || a.starts_with(w)))
+            })
+        }
+
+        pub fn stdin_of(&self, word: &str) -> Option<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(a, _)| a.iter().any(|x| x == word))
+                .and_then(|(_, s)| s.clone())
+        }
+    }
+
+    const POD: &str = r#"{"items":[{"metadata":{"name":"api-0","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"n1","containers":[{"name":"c"}]},"status":{"phase":"Running","containerStatuses":[{"name":"c","ready":true,"restartCount":0,"state":{"running":{}}}]}}]}"#;
+    const DEPLOY: &str = r#"{"items":[{"metadata":{"name":"api","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"replicas":2},"status":{"replicas":2,"readyReplicas":2,"updatedReplicas":2,"availableReplicas":2}}]}"#;
+    const NAMESPACES: &str = r#"{"items":[{"metadata":{"name":"default"},"status":{"phase":"Active"}},{"metadata":{"name":"web"},"status":{"phase":"Active"}}]}"#;
+
+    impl Runner for FakeKubectl {
+        fn run(&self, args: &[String], stdin: Option<&str>) -> Result<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((args.to_vec(), stdin.map(str::to_owned)));
+            let has = |w: &str| args.iter().any(|a| a == w);
+            Ok(if has("get") && has("namespaces") {
+                NAMESPACES.into()
+            } else if has("get") && has("pods") {
+                POD.into()
+            } else if has("get") && has("deployments") {
+                DEPLOY.into()
+            } else if has("get") && (has("services") || has("nodes")) {
+                r#"{"items":[]}"#.into()
+            } else if has("yaml") {
+                "apiVersion: v1\nkind: Pod\n".into()
+            } else if has("describe") {
+                "Name: api-0\nEvents: none\n".into()
+            } else if has("logs") {
+                "2026-01-01T00:00:00Z hello from the pod\n".into()
+            } else {
+                "done\n".into()
+            })
+        }
+    }
+}

@@ -13,10 +13,12 @@ use std::{
 
 use crate::{
     Error, Result,
-    resources::{self, Deployment, Namespace, Node, Pod, Service},
+    resources::{self, Deployment, Namespace, Node, Pod, ResourceKind, Service},
 };
 
 const REQUEST_TIMEOUT: &str = "--request-timeout=20s";
+/// A typo (an extra zero) shouldn't be able to ask a cluster for a thousand pods.
+const MAX_REPLICAS: u32 = 1000;
 
 /// Where a command runs: one context, optionally narrowed to one namespace
 /// (`None` = all namespaces, for list calls only).
@@ -66,6 +68,24 @@ fn check_namespace(ns: &str) -> Result<()> {
     } else {
         Err(Error::Invalid(format!(
             "“{ns}” is not a valid namespace name"
+        )))
+    }
+}
+
+/// Object names are DNS subdomains; refusing anything else also keeps a name from ever being read
+/// as a flag.
+fn check_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 253
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        && !name.starts_with(['-', '.']);
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "“{name}” is not a valid object name"
         )))
     }
 }
@@ -244,6 +264,126 @@ impl<R: Runner> Kubectl<R> {
         self.runner.run(&args, Some(yaml))
     }
 
+    /// `--context`, plus `--namespace` for kinds that live in one. A namespaced kind without a
+    /// namespace is an error rather than an implicit `default`.
+    fn scoped(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<Vec<String>> {
+        check_name(name)?;
+        let mut args = vec![format!("--context={}", target.context)];
+        if kind.namespaced() {
+            let ns = target.namespace.as_deref().ok_or_else(|| {
+                Error::Invalid(format!(
+                    "a namespace is needed for {} “{name}”",
+                    kind.label()
+                ))
+            })?;
+            args.push(format!("--namespace={ns}"));
+        }
+        Ok(args)
+    }
+
+    /// The object as YAML (`kubectl get <kind> <name> -o yaml`).
+    pub fn yaml(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
+        let mut args = self.scoped(target, kind, name)?;
+        args.extend([
+            "get".into(),
+            kind.kubectl().into(),
+            name.into(),
+            "-o".into(),
+            "yaml".into(),
+        ]);
+        args.push(REQUEST_TIMEOUT.into());
+        self.runner.run(&args, None)
+    }
+
+    /// `kubectl describe`, including recent events.
+    pub fn describe(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
+        let mut args = self.scoped(target, kind, name)?;
+        args.extend(["describe".into(), kind.kubectl().into(), name.into()]);
+        args.push(REQUEST_TIMEOUT.into());
+        self.runner.run(&args, None)
+    }
+
+    /// The last `tail` log lines of a pod (all of its containers, with prefixes when several).
+    pub fn logs(&self, target: &Target, pod: &str, tail: u32) -> Result<String> {
+        let mut args = self.scoped(target, ResourceKind::Pod, pod)?;
+        args.extend([
+            "logs".into(),
+            pod.into(),
+            format!("--tail={}", tail.clamp(1, 10_000)),
+            "--all-containers=true".into(),
+            "--prefix=true".into(),
+            "--timestamps=true".into(),
+        ]);
+        args.push(REQUEST_TIMEOUT.into());
+        self.runner.run(&args, None)
+    }
+
+    /// Deletes one object. Cluster-scoped kinds need no namespace; everything else does.
+    pub fn delete(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
+        if kind == ResourceKind::Node {
+            return Err(Error::Invalid("Skie does not delete nodes".into()));
+        }
+        let mut args = self.scoped(target, kind, name)?;
+        args.extend(["delete".into(), kind.kubectl().into(), name.into()]);
+        args.push(REQUEST_TIMEOUT.into());
+        self.runner.run(&args, None)
+    }
+
+    /// Sets a deployment's replica count.
+    pub fn scale(&self, target: &Target, deployment: &str, replicas: u32) -> Result<String> {
+        if replicas > MAX_REPLICAS {
+            return Err(Error::Invalid(format!(
+                "refusing to scale to more than {MAX_REPLICAS} replicas"
+            )));
+        }
+        let mut args = self.scoped(target, ResourceKind::Deployment, deployment)?;
+        args.extend([
+            "scale".into(),
+            format!("deployment/{deployment}"),
+            format!("--replicas={replicas}"),
+        ]);
+        args.push(REQUEST_TIMEOUT.into());
+        self.runner.run(&args, None)
+    }
+
+    /// `kubectl rollout restart`: recreates a deployment's pods one by one.
+    pub fn restart(&self, target: &Target, deployment: &str) -> Result<String> {
+        let mut args = self.scoped(target, ResourceKind::Deployment, deployment)?;
+        args.extend([
+            "rollout".into(),
+            "restart".into(),
+            format!("deployment/{deployment}"),
+        ]);
+        args.push(REQUEST_TIMEOUT.into());
+        self.runner.run(&args, None)
+    }
+
+    pub fn create_namespace(&self, context: &str, name: &str) -> Result<String> {
+        check_context(context)?;
+        check_namespace(name)?;
+        let args = [
+            format!("--context={context}"),
+            "create".into(),
+            "namespace".into(),
+            name.into(),
+            REQUEST_TIMEOUT.into(),
+        ];
+        self.runner.run(&args, None)
+    }
+
+    pub fn delete_namespace(&self, context: &str, name: &str) -> Result<String> {
+        check_context(context)?;
+        check_namespace(name)?;
+        let args = [
+            format!("--context={context}"),
+            "delete".into(),
+            "namespace".into(),
+            name.into(),
+            REQUEST_TIMEOUT.into(),
+        ];
+        self.runner.run(&args, None)
+    }
+
     /// Makes `context` kubectl's default (`kubectl config use-context`), i.e. rewrites the
     /// kubeconfig's `current-context`. Only ever called from an explicit user action.
     pub fn use_context(&self, context: &str) -> Result<()> {
@@ -368,6 +508,121 @@ The connection to the server 127.0.0.1:1 was refused\n";
         }
         k.apply(&t, "kind: Pod\n", true).unwrap();
         assert!(last_args(&fake).contains(&"--dry-run=server".to_owned()));
+    }
+
+    fn t(ns: Option<&str>) -> Target {
+        Target::new("kind-dev", ns.map(str::to_owned)).unwrap()
+    }
+
+    #[test]
+    fn inspecting_pins_context_and_namespace() {
+        let fake = Fake::replying("apiVersion: v1\n");
+        let k = Kubectl::with_runner(&fake);
+        k.yaml(&t(Some("web")), ResourceKind::Pod, "api-0").unwrap();
+        assert_eq!(
+            last_args(&fake)[..5],
+            [
+                "--context=kind-dev",
+                "--namespace=web",
+                "get",
+                "pod",
+                "api-0"
+            ]
+        );
+        assert!(last_args(&fake).windows(2).any(|w| w == ["-o", "yaml"]));
+        k.describe(&t(Some("web")), ResourceKind::Service, "svc")
+            .unwrap();
+        assert_eq!(last_args(&fake)[2..5], ["describe", "service", "svc"]);
+
+        // Cluster-scoped kinds take no namespace; namespaced ones refuse to guess.
+        k.yaml(&t(None), ResourceKind::Node, "node-1").unwrap();
+        assert!(
+            !last_args(&fake)
+                .iter()
+                .any(|a| a.starts_with("--namespace"))
+        );
+        assert!(k.yaml(&t(None), ResourceKind::Pod, "api-0").is_err());
+    }
+
+    #[test]
+    fn logs_are_bounded_and_cover_all_containers() {
+        let fake = Fake::replying("line\n");
+        let k = Kubectl::with_runner(&fake);
+        k.logs(&t(Some("web")), "api-0", 500).unwrap();
+        let args = last_args(&fake);
+        assert!(args.contains(&"--tail=500".to_owned()));
+        assert!(args.contains(&"--all-containers=true".to_owned()));
+        k.logs(&t(Some("web")), "api-0", 10_000_000).unwrap();
+        assert!(last_args(&fake).contains(&"--tail=10000".to_owned()));
+        assert!(k.logs(&t(None), "api-0", 10).is_err());
+    }
+
+    #[test]
+    fn names_that_look_like_flags_never_reach_kubectl() {
+        let fake = Fake::default();
+        let k = Kubectl::with_runner(&fake);
+        for bad in ["--all", "-n", "Pod", "a b", "x;y", "", ".hidden"] {
+            assert!(
+                k.yaml(&t(Some("web")), ResourceKind::Pod, bad).is_err(),
+                "{bad}"
+            );
+            assert!(
+                k.delete(&t(Some("web")), ResourceKind::Pod, bad).is_err(),
+                "{bad}"
+            );
+            assert!(k.scale(&t(Some("web")), bad, 1).is_err(), "{bad}");
+            assert!(k.restart(&t(Some("web")), bad).is_err(), "{bad}");
+        }
+        assert!(k.create_namespace("kind-dev", "--all").is_err());
+        assert!(k.delete_namespace("kind-dev", "Bad_NS").is_err());
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_scale_restart_build_the_expected_commands() {
+        let fake = Fake::replying("ok");
+        let k = Kubectl::with_runner(&fake);
+        let web = t(Some("web"));
+        k.delete(&web, ResourceKind::Deployment, "api").unwrap();
+        assert_eq!(
+            last_args(&fake)[..5],
+            [
+                "--context=kind-dev",
+                "--namespace=web",
+                "delete",
+                "deployment",
+                "api"
+            ]
+        );
+        k.scale(&web, "api", 3).unwrap();
+        assert_eq!(
+            last_args(&fake)[2..],
+            ["scale", "deployment/api", "--replicas=3", REQUEST_TIMEOUT]
+        );
+        k.scale(&web, "api", 0).unwrap();
+        assert!(last_args(&fake).contains(&"--replicas=0".to_owned()));
+        assert!(k.scale(&web, "api", 1001).is_err());
+        k.restart(&web, "api").unwrap();
+        assert_eq!(
+            last_args(&fake)[2..5],
+            ["rollout", "restart", "deployment/api"]
+        );
+        // Nodes are never deleted from here.
+        assert!(k.delete(&t(None), ResourceKind::Node, "node-1").is_err());
+    }
+
+    #[test]
+    fn namespaces_are_created_and_deleted_by_context() {
+        let fake = Fake::replying("ok");
+        let k = Kubectl::with_runner(&fake);
+        k.create_namespace("kind-dev", "staging").unwrap();
+        assert_eq!(
+            last_args(&fake)[..4],
+            ["--context=kind-dev", "create", "namespace", "staging"]
+        );
+        k.delete_namespace("kind-dev", "staging").unwrap();
+        assert_eq!(last_args(&fake)[1..3], ["delete", "namespace"]);
+        assert!(k.create_namespace("", "staging").is_err());
     }
 
     #[test]

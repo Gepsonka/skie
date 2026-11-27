@@ -29,6 +29,7 @@ use crate::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, OpenPalette, OpenSettings, Palette, Refresh,
     },
+    quadlets::QuadletsView,
     registries::Registries,
     resources::Resources,
     settings::{self, SettingsView},
@@ -56,10 +57,11 @@ pub enum Page {
     Settings,
     Compose,
     Registries,
+    Quadlets,
 }
 
 impl Page {
-    pub const ALL: [Page; 14] = [
+    pub const ALL: [Page; 15] = [
         Page::Dashboard,
         Page::Containers,
         Page::Images,
@@ -70,6 +72,7 @@ impl Page {
         Page::Registries,
         Page::Machines,
         Page::Kubernetes,
+        Page::Quadlets,
         Page::Docker,
         Page::Tasks,
         Page::Extensions,
@@ -90,6 +93,7 @@ impl Page {
             Page::Tasks => "Tasks",
             Page::Compose => "Compose",
             Page::Registries => "Registries",
+            Page::Quadlets => "Quadlets",
             Page::Extensions => "Extensions",
             Page::Settings => "Settings",
         }
@@ -110,6 +114,7 @@ impl Page {
             Page::Tasks => "tasks",
             Page::Compose => "compose",
             Page::Registries => "registries",
+            Page::Quadlets => "quadlets",
             Page::Extensions => "extensions",
             Page::Settings => "settings",
         }
@@ -180,7 +185,8 @@ enum LogMsg {
 pub struct Skie {
     pub engine: Entity<Engine>,
     pub extensions: Entity<Extensions>,
-    kube: Entity<KubeView>,
+    pub(crate) kube: Entity<KubeView>,
+    pub(crate) quadlets: Entity<QuadletsView>,
     docker: Entity<DockerView>,
     pub machines_view: Entity<MachinesView>,
     pub ext_ui: ExtUi,
@@ -261,13 +267,15 @@ impl Skie {
             .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted))
             .unwrap_or_else(|| settings::get(cx).startup());
 
-        let kube = cx.new(|cx| KubeView::new(engine.clone(), cx));
+        let kube = cx.new(|cx| KubeView::new(engine.clone(), window, cx));
+        let quadlets = cx.new(|cx| QuadletsView::new(engine.clone(), window, cx));
         let docker = cx.new(|cx| DockerView::new(engine.clone(), cx));
         let ext_ui = ExtUi::new(window, cx);
         let mut this = Self {
             engine,
             extensions,
             kube,
+            quadlets,
             docker,
             machines_view,
             ext_ui,
@@ -904,6 +912,7 @@ impl Render for Skie {
             Route::Page(Page::Networks) => self.networks(engine, cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
             Route::Page(Page::Kubernetes) => div().size_full().child(self.kube.clone()),
+            Route::Page(Page::Quadlets) => div().size_full().child(self.quadlets.clone()),
             Route::Page(Page::Docker) => div().size_full().child(self.docker.clone()),
             Route::Page(Page::Tasks) => self.tasks_page(cx),
             Route::Page(Page::Compose) => self.compose_page(engine, cx),

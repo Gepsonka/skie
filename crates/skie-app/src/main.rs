@@ -19,6 +19,7 @@ mod networks;
 mod pages;
 mod palette;
 mod pods;
+mod quadlets;
 mod registries;
 mod resources;
 mod settings;

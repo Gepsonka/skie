@@ -15,6 +15,44 @@ pub enum Health {
     Unknown,
 }
 
+/// The kinds Skie can inspect and manage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    Pod,
+    Deployment,
+    Service,
+    Node,
+    Namespace,
+}
+
+impl ResourceKind {
+    /// The name `kubectl` takes (`kubectl get pod web`).
+    pub fn kubectl(self) -> &'static str {
+        match self {
+            ResourceKind::Pod => "pod",
+            ResourceKind::Deployment => "deployment",
+            ResourceKind::Service => "service",
+            ResourceKind::Node => "node",
+            ResourceKind::Namespace => "namespace",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ResourceKind::Pod => "Pod",
+            ResourceKind::Deployment => "Deployment",
+            ResourceKind::Service => "Service",
+            ResourceKind::Node => "Node",
+            ResourceKind::Namespace => "Namespace",
+        }
+    }
+
+    /// Lives inside a namespace (so commands need one).
+    pub fn namespaced(self) -> bool {
+        !matches!(self, ResourceKind::Node | ResourceKind::Namespace)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Namespace {
     pub name: String,

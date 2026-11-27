@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/skie-podman", "crates/skie-app", "crates/skie-extensions", "crates/skie-release", "crates/skie-kube", "crates/skie-terminal", "crates/skie-wasm"]
+members = ["crates/skie-podman", "crates/skie-app", "crates/skie-extensions", "crates/skie-release", "crates/skie-kube", "crates/skie-terminal", "crates/skie-wasm", "crates/skie-quadlet"]
 # Guest fixtures are built for wasm32-wasip2 with their own workspace.
 exclude = ["crates/skie-wasm/tests/fixtures/hello-wasm"]
 default-members = ["crates/skie-app"]

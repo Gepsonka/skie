@@ -17,7 +17,8 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 - `crates/skie-podman` – libpod REST client over the unix socket (incl. streaming/followed logs and hijacked exec connections), models, `podman machine` helpers
 - `crates/skie-extensions` – extension host (QuickJS for JS extensions; install, enable/disable, settings, providers)
 - `crates/skie-wasm` – wasmtime host and WIT API for WASM extensions
-- `crates/skie-kube` – kubeconfig parsing, resource summaries, `kubectl` runner (list/apply)
+- `crates/skie-kube` – kubeconfig parsing, resource summaries, `kubectl` runner (list, inspect, delete, scale, restart, namespaces, apply)
+- `crates/skie-quadlet` – Quadlet manager: list, edit, lint, save and run Podman Quadlet units, locally or inside a Podman machine
 - `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
 - `crates/skie-release` – opt-in update check and local crash logs
@@ -77,9 +78,18 @@ Text scales with cmd/ctrl `=` / `-` / `0` (or `SKIE_TEXT_SCALE=1.25`). Known gap
 [docs/accessibility.md](docs/accessibility.md).
 ## Kubernetes
 
-The **Kubernetes** page reads `$KUBECONFIG` (else `~/.kube/config`), lists contexts, and — only after you click one — browses its namespaces, pods, deployments, services and nodes. It drives the cluster through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>`, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request.
+The **Kubernetes** page reads `$KUBECONFIG` (else `~/.kube/config`), lists contexts, and — only after you click one — manages its namespaces, pods, deployments, services and nodes. It drives the cluster through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
 
-*Deploy a Podman pod*: pick a pod (YAML comes from `/libpod/generate/kube`), pick a namespace, optionally **Dry run** (`--dry-run=server`), then **Deploy** and confirm with a second click. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
+- **Inspect:** click any name for its YAML, `describe` output (with events) or, for pods, the last 500 log lines of all containers.
+- **Manage:** delete pods, deployments, services and namespaces (a second click confirms), scale a deployment with − / +, rolling-restart it, create namespaces. `default` and `kube-*` namespaces can't be deleted from here, nodes are read-only, and object names are validated so they can never be read as flags.
+- **Apply YAML:** paste any manifest, pick a namespace, **Dry run** (`--dry-run=server`), then **Apply** with a confirming click.
+- **Deploy a Podman pod:** pick a pod (YAML comes from `/libpod/generate/kube`), pick a namespace, optionally dry run, then deploy with a second click.
+
+## Quadlets
+
+The **Quadlets** page manages [Podman Quadlets](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html): the `.container`, `.pod`, `.volume`, `.network`, `.kube`, `.image` and `.build` files that systemd turns into services. It lists every quadlet with its unit and live state (`active/running`, `failed`…), and lets you start, stop, restart and delete them, create one from a starter template, edit the file with live linting, and read its **Generated unit** (what Podman's generator produces), `systemctl status` and journal logs.
+
+Quadlets live where systemd runs. On Linux that is your own user session (`~/.config/containers/systemd`); on macOS and Windows the host's Podman client has no `quadlet` command, so Skie runs the same operations inside the running Podman machine over `podman machine ssh`. Saving writes the file and runs `systemctl --user daemon-reload`, then asks Podman's generator for any complaints about it. Nothing polls: the list reloads when you open the page, after each action and on Refresh.
 
 ## Docker compatibility
 

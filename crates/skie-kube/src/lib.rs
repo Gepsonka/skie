@@ -15,6 +15,7 @@ pub mod resources;
 
 pub use kubeconfig::{KubeContext, Kubeconfig};
 pub use kubectl::{Kubectl, Runner, Target};
+pub use resources::ResourceKind;
 
 pub type Result<T> = std::result::Result<T, Error>;
 

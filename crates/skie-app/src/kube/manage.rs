@@ -1,0 +1,881 @@
+//! Managing what the Kubernetes page lists: inspect (YAML / describe / logs), delete, scale,
+//! restart, create and delete namespaces, and apply arbitrary manifests.
+//!
+//! Same safety rules as the rest of the page: every call pins the context the user picked and
+//! the object's own namespace, destructive actions need a second click, and applying needs a
+//! namespace chosen in the UI.
+
+use std::sync::Arc;
+
+use gpui::{ClickEvent, Context, Div, FontWeight, Stateful, Window, div, prelude::*};
+use gpui_component::input::Input;
+use skie_kube::{Kubectl, ResourceKind, Runner, Target, resources};
+
+use super::{KubeView, health, list_or_state, now_unix};
+use crate::{
+    theme,
+    ui::{
+        Kind, W, badge, button, card, cell, code_block, eid, empty, table, table_header, table_row,
+        text_cell,
+    },
+};
+
+/// How many log lines the inspector fetches.
+const LOG_LINES: u32 = 500;
+
+/// Runs the real `kubectl`, or a stand-in under test.
+#[derive(Clone)]
+pub struct DynRunner(pub Arc<dyn Runner>);
+
+impl Runner for DynRunner {
+    fn run(&self, args: &[String], stdin: Option<&str>) -> skie_kube::Result<String> {
+        self.0.run(args, stdin)
+    }
+}
+
+#[cfg(test)]
+pub struct KubectlOverride(pub Arc<dyn Runner>);
+#[cfg(test)]
+impl gpui::Global for KubectlOverride {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Yaml,
+    Describe,
+    Logs,
+}
+
+impl View {
+    fn label(self) -> &'static str {
+        match self {
+            View::Yaml => "YAML",
+            View::Describe => "Describe",
+            View::Logs => "Logs",
+        }
+    }
+}
+
+/// The object whose details are open.
+pub struct Inspect {
+    pub kind: ResourceKind,
+    pub name: String,
+    pub namespace: Option<String>,
+    pub view: View,
+    /// `None` while loading.
+    pub text: Option<Result<String, String>>,
+}
+
+#[derive(Default)]
+pub struct ApplyState {
+    pub namespace: Option<String>,
+    /// First click on Apply arms it; the second applies.
+    pub armed: bool,
+    pub running: bool,
+    pub result: Option<Result<String, String>>,
+}
+
+fn key(kind: ResourceKind, ns: &str, name: &str) -> String {
+    format!("{}:{ns}/{name}", kind.kubectl())
+}
+
+impl KubeView {
+    pub(super) fn runner(&self, cx: &Context<Self>) -> DynRunner {
+        #[cfg(test)]
+        if let Some(o) = cx.try_global::<KubectlOverride>() {
+            return DynRunner(o.0.clone());
+        }
+        let _ = cx;
+        DynRunner(Arc::new(skie_kube::kubectl::SystemRunner))
+    }
+
+    pub(super) fn kubectl_installed(&self, cx: &Context<Self>) -> bool {
+        #[cfg(test)]
+        if cx.has_global::<KubectlOverride>() {
+            return true;
+        }
+        let _ = cx;
+        Kubectl::is_installed()
+    }
+
+    // ---- inspector ----------------------------------------------------------------------
+
+    pub(super) fn open_inspect(
+        &mut self,
+        kind: ResourceKind,
+        name: String,
+        namespace: Option<String>,
+        view: View,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspect = Some(Inspect {
+            kind,
+            name,
+            namespace,
+            view,
+            text: None,
+        });
+        self.armed = None;
+        self.fetch_inspect(cx);
+        cx.notify();
+    }
+
+    fn set_inspect_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if let Some(i) = &mut self.inspect {
+            i.view = view;
+            i.text = None;
+        }
+        self.fetch_inspect(cx);
+        cx.notify();
+    }
+
+    fn close_inspect(&mut self, cx: &mut Context<Self>) {
+        self.inspect = None;
+        self.armed = None;
+        cx.notify();
+    }
+
+    fn fetch_inspect(&mut self, cx: &mut Context<Self>) {
+        let (Some(ctx), Some(i)) = (self.context.clone(), &self.inspect) else {
+            return;
+        };
+        let (kind, name, ns, view) = (i.kind, i.name.clone(), i.namespace.clone(), i.view);
+        let (n2, ns2) = (name.clone(), ns.clone());
+        self.spawn_kube(
+            cx,
+            move |k| {
+                let target = Target::new(ctx, ns)?;
+                match view {
+                    View::Yaml => k.yaml(&target, kind, &name),
+                    View::Describe => k.describe(&target, kind, &name),
+                    View::Logs => k.logs(&target, &name, LOG_LINES),
+                }
+            },
+            move |this, r, _| {
+                // Drop answers for something the user has since navigated away from.
+                if let Some(i) = &mut this.inspect
+                    && i.name == n2
+                    && i.namespace == ns2
+                    && i.view == view
+                {
+                    i.text = Some(r);
+                }
+            },
+        );
+    }
+
+    // ---- actions ------------------------------------------------------------------------
+
+    /// Runs a mutation, reports its output, then reloads the lists.
+    fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Kubectl<DynRunner>) -> skie_kube::Result<String> + Send + 'static,
+        after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if self.acting || self.context.is_none() {
+            return;
+        }
+        self.acting = true;
+        self.armed = None;
+        self.notice = None;
+        self.spawn_kube(cx, work, move |this, r, cx| {
+            this.acting = false;
+            let ok = r.is_ok();
+            this.notice = Some(r.map(|out| out.trim().to_owned()));
+            if ok {
+                after(this, cx);
+            }
+            this.pods = None;
+            this.deployments = None;
+            this.services = None;
+            this.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    /// Delete needs two clicks: the first arms, the second sends.
+    pub(super) fn delete(
+        &mut self,
+        kind: ResourceKind,
+        name: String,
+        ns: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let armed_key = key(kind, ns.as_deref().unwrap_or(""), &name);
+        if self.armed.as_deref() != Some(armed_key.as_str()) {
+            self.armed = Some(armed_key);
+            cx.notify();
+            return;
+        }
+        let Some(ctx) = self.context.clone() else {
+            return;
+        };
+        let was_open = self
+            .inspect
+            .as_ref()
+            .is_some_and(|i| i.kind == kind && i.name == name);
+        self.act(
+            cx,
+            move |k| match kind {
+                ResourceKind::Namespace => k.delete_namespace(&ctx, &name),
+                _ => k.delete(&Target::new(ctx, ns)?, kind, &name),
+            },
+            move |this, _| {
+                if was_open {
+                    this.inspect = None;
+                }
+            },
+        );
+    }
+
+    pub(super) fn scale(
+        &mut self,
+        name: String,
+        ns: String,
+        replicas: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.context.clone() else {
+            return;
+        };
+        self.act(
+            cx,
+            move |k| k.scale(&Target::new(ctx, Some(ns))?, &name, replicas),
+            |_, _| {},
+        );
+    }
+
+    pub(super) fn restart(&mut self, name: String, ns: String, cx: &mut Context<Self>) {
+        let Some(ctx) = self.context.clone() else {
+            return;
+        };
+        self.act(
+            cx,
+            move |k| k.restart(&Target::new(ctx, Some(ns))?, &name),
+            |_, _| {},
+        );
+    }
+
+    pub(super) fn create_namespace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ctx), name) = (
+            self.context.clone(),
+            self.new_ns.read(cx).value().trim().to_owned(),
+        ) else {
+            return;
+        };
+        self.new_ns.update(cx, |s, cx| s.set_value("", window, cx));
+        self.act(cx, move |k| k.create_namespace(&ctx, &name), |_, _| {});
+    }
+
+    // ---- apply YAML ---------------------------------------------------------------------
+
+    pub(super) fn choose_apply_namespace(&mut self, ns: String, cx: &mut Context<Self>) {
+        self.apply.namespace = Some(ns);
+        self.apply.armed = false;
+        self.apply.result = None;
+        cx.notify();
+    }
+
+    pub(super) fn apply_manifest(&mut self, dry_run: bool, cx: &mut Context<Self>) {
+        let (Some(ctx), Some(ns)) = (self.context.clone(), self.apply.namespace.clone()) else {
+            return;
+        };
+        let yaml = self.manifest.read(cx).value().to_string();
+        if self.apply.running || yaml.trim().is_empty() {
+            return;
+        }
+        if !dry_run && !self.apply.armed {
+            self.apply.armed = true;
+            cx.notify();
+            return;
+        }
+        self.apply.armed = false;
+        self.apply.running = true;
+        self.apply.result = None;
+        self.spawn_kube(
+            cx,
+            move |k| k.apply(&Target::new(ctx, Some(ns))?, &yaml, dry_run),
+            move |this, r, cx| {
+                this.apply.running = false;
+                let ok = r.is_ok();
+                this.apply.result = Some(r.map(|out| {
+                    if dry_run {
+                        format!("Dry run passed (nothing was changed):\n{out}")
+                    } else {
+                        out
+                    }
+                }));
+                if ok && !dry_run {
+                    this.pods = None;
+                    this.deployments = None;
+                    this.services = None;
+                    this.refresh(cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    // ---- row pieces ---------------------------------------------------------------------
+
+    /// A name that opens the inspector.
+    pub(super) fn name_link(
+        &self,
+        w: W,
+        kind: ResourceKind,
+        name: &str,
+        ns: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = format!("kube-open-{}-{name}", kind.kubectl());
+        let selector = id.clone();
+        let (n, ns) = (name.to_owned(), ns.to_owned());
+        cell(
+            w,
+            div()
+                .id(eid(id))
+                .debug_selector(move || selector)
+                .truncate()
+                .cursor_pointer()
+                .text_color(theme::accent_hover())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let ns = (!ns.is_empty()).then(|| ns.clone());
+                    this.open_inspect(kind, n.clone(), ns, View::Yaml, cx)
+                }))
+                .child(name.to_owned()),
+        )
+    }
+
+    pub(super) fn delete_button(
+        &self,
+        kind: ResourceKind,
+        name: &str,
+        ns: &str,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let armed = self.armed.as_deref() == Some(key(kind, ns, name).as_str());
+        let (n, ns2) = (name.to_owned(), ns.to_owned());
+        button(
+            format!("kube-delete-{}-{name}", kind.kubectl()),
+            if armed { "Sure?" } else { "Delete" },
+            Kind::Danger,
+            self.acting,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let ns = (!ns2.is_empty()).then(|| ns2.clone());
+            this.delete(kind, n.clone(), ns, cx)
+        }))
+    }
+
+    pub(super) fn logs_button(&self, name: &str, ns: &str, cx: &Context<Self>) -> Stateful<Div> {
+        let (n, ns) = (name.to_owned(), ns.to_owned());
+        button(format!("kube-logs-{name}"), "Logs", Kind::Subtle, false).on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| {
+                this.open_inspect(
+                    ResourceKind::Pod,
+                    n.clone(),
+                    Some(ns.clone()),
+                    View::Logs,
+                    cx,
+                )
+            },
+        ))
+    }
+
+    pub(super) fn deployment_actions(
+        &self,
+        name: &str,
+        ns: &str,
+        desired: u32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (n1, ns1) = (name.to_owned(), ns.to_owned());
+        let (n2, ns2) = (name.to_owned(), ns.to_owned());
+        let (n3, ns3) = (name.to_owned(), ns.to_owned());
+        div()
+            .flex()
+            .gap_1p5()
+            .child(
+                button(
+                    format!("kube-scale-down-{name}"),
+                    "−",
+                    Kind::Subtle,
+                    self.acting || desired == 0,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.scale(n1.clone(), ns1.clone(), desired.saturating_sub(1), cx)
+                })),
+            )
+            .child(
+                button(
+                    format!("kube-scale-up-{name}"),
+                    "+",
+                    Kind::Subtle,
+                    self.acting,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.scale(n2.clone(), ns2.clone(), desired + 1, cx)
+                })),
+            )
+            .child(
+                button(
+                    format!("kube-restart-{name}"),
+                    "Restart",
+                    Kind::Subtle,
+                    self.acting,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.restart(n3.clone(), ns3.clone(), cx)
+                })),
+            )
+            .child(self.delete_button(ResourceKind::Deployment, name, ns, cx))
+    }
+
+    // ---- panels -------------------------------------------------------------------------
+
+    pub(super) fn inspect_panel(&self, cx: &Context<Self>) -> Div {
+        let Some(i) = &self.inspect else {
+            return div();
+        };
+        let title = match &i.namespace {
+            Some(ns) => format!("{} {ns}/{}", i.kind.label(), i.name),
+            None => format!("{} {}", i.kind.label(), i.name),
+        };
+        let views: &[View] = if i.kind == ResourceKind::Pod {
+            &[View::Yaml, View::Describe, View::Logs]
+        } else {
+            &[View::Yaml, View::Describe]
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        button("kube-inspect-back", "← Back", Kind::Subtle, false).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_inspect(cx)),
+                        ),
+                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(views.iter().map(|&v| {
+                        button(
+                            format!("kube-view-{}", v.label().to_lowercase()),
+                            v.label(),
+                            if v == i.view {
+                                Kind::Primary
+                            } else {
+                                Kind::Subtle
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| this.set_inspect_view(v, cx),
+                        ))
+                    }))
+                    .child(
+                        button("kube-inspect-reload", "Reload", Kind::Subtle, false).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(i) = &mut this.inspect {
+                                    i.text = None;
+                                }
+                                this.fetch_inspect(cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .when(i.kind != ResourceKind::Node, |d| {
+                        d.child(self.delete_button(
+                            i.kind,
+                            &i.name,
+                            i.namespace.as_deref().unwrap_or(""),
+                            cx,
+                        ))
+                    }),
+            );
+        let body = match &i.text {
+            None => empty("Loading…", ""),
+            Some(Err(e)) => div().text_sm().text_color(theme::red()).child(e.clone()),
+            Some(Ok(t)) if t.trim().is_empty() => empty("Nothing to show", "The output is empty."),
+            Some(Ok(t)) => div().flex().flex_1().min_h_0().child(code_block(
+                "kube-inspect-text",
+                t,
+                &self.inspect_scroll,
+            )),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(header)
+            .child(body)
+    }
+
+    pub(super) fn namespaces_panel(&self, cx: &Context<Self>) -> Div {
+        let create = card().flex_none().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(Input::new(&self.new_ns)))
+                .child(
+                    button(
+                        "kube-ns-create",
+                        "Create namespace",
+                        Kind::Primary,
+                        self.acting,
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.create_namespace(window, cx),
+                    )),
+                ),
+        );
+        let table = list_or_state("namespaces", &self.namespaces, self.pending, |items| {
+            let cols = [
+                ("Status", W::Fixed(120.)),
+                ("Name", W::Flex),
+                ("", W::Fixed(110.)),
+            ];
+            let rows = items
+                .iter()
+                .map(|n| {
+                    let system = n.name == "default" || n.name.starts_with("kube-");
+                    table_row()
+                        .child(cell(
+                            cols[0].1,
+                            badge(
+                                n.status.clone(),
+                                if n.status == "Active" {
+                                    theme::green()
+                                } else {
+                                    theme::amber()
+                                },
+                            ),
+                        ))
+                        .child(self.name_link(cols[1].1, ResourceKind::Namespace, &n.name, "", cx))
+                        .child(cell(
+                            cols[2].1,
+                            div().when(!system, |d| {
+                                d.child(self.delete_button(
+                                    ResourceKind::Namespace,
+                                    &n.name,
+                                    "",
+                                    cx,
+                                ))
+                            }),
+                        ))
+                })
+                .collect();
+            table("kube-namespaces", table_header(&cols), rows)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(create)
+            .child(table)
+    }
+
+    pub(super) fn apply_panel(&self, ctx: &str, cx: &Context<Self>) -> Div {
+        let ns_chips = match &self.namespaces {
+            Some(Ok(list)) if !list.is_empty() => {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .children(list.iter().map(|n| {
+                        let name = n.name.clone();
+                        button(
+                            format!("kube-apply-ns-{}", n.name),
+                            &n.name,
+                            if self.apply.namespace.as_deref() == Some(n.name.as_str()) {
+                                Kind::Primary
+                            } else {
+                                Kind::Subtle
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.choose_apply_namespace(name.clone(), cx)
+                            },
+                        ))
+                    }))
+            }
+            Some(Err(_)) => div()
+                .text_sm()
+                .text_color(theme::red())
+                .child("Could not list namespaces on this cluster."),
+            _ => div()
+                .text_sm()
+                .text_color(theme::text_dim())
+                .child("Loading namespaces…"),
+        };
+        let has_text = !self.manifest.read(cx).value().trim().is_empty();
+        let ready = self.apply.namespace.is_some() && has_text && !self.apply.running;
+        let go_label = if self.apply.armed {
+            format!("Confirm: apply to {ctx}")
+        } else {
+            "Apply".to_owned()
+        };
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                button("kube-apply-dry", "Dry run", Kind::Subtle, !ready).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        if ready {
+                            this.apply_manifest(true, cx)
+                        }
+                    },
+                )),
+            )
+            .child(
+                button(
+                    "kube-apply-go",
+                    &go_label,
+                    if self.apply.armed {
+                        Kind::Danger
+                    } else {
+                        Kind::Primary
+                    },
+                    !ready,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if ready {
+                        this.apply_manifest(false, cx)
+                    }
+                })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_dim())
+                    .child(if self.apply.running {
+                        "Applying…".to_owned()
+                    } else {
+                        match &self.apply.namespace {
+                            Some(ns) => format!("Apply to {ctx} / {ns}"),
+                            None => "Choose a namespace to apply into".to_owned(),
+                        }
+                    }),
+            );
+        let result = self.apply.result.as_ref().map(|r| match r {
+            Ok(out) => div()
+                .text_sm()
+                .text_color(theme::green())
+                .child(out.trim().to_owned()),
+            Err(e) => div().text_sm().text_color(theme::red()).child(e.clone()),
+        });
+        let section = |t: &str| {
+            div()
+                .text_xs()
+                .text_color(theme::text_faint())
+                .child(t.to_uppercase())
+        };
+        card()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(
+                div().text_sm().text_color(theme::text_dim()).child(
+                    "Paste any manifest (Deployment, Service, ConfigMap…) and apply it with kubectl apply -f -.",
+                ),
+            )
+            .child(section("1 · Namespace"))
+            .child(ns_chips)
+            .child(section("2 · Manifest"))
+            .child(
+                div()
+                    .id("kube-manifest")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(Input::new(&self.manifest)),
+            )
+            .child(actions)
+            .children(result)
+    }
+
+    // ---- list tables --------------------------------------------------------------------
+
+    pub(super) fn pods_table(&self, cx: &Context<Self>) -> Div {
+        list_or_state("pods", &self.pods, self.pending, |items| {
+            let cols = [
+                ("Status", W::Fixed(140.)),
+                ("Name", W::Flex),
+                ("Namespace", W::Fixed(130.)),
+                ("Ready", W::Fixed(60.)),
+                ("Restarts", W::Fixed(70.)),
+                ("Node", W::Fixed(130.)),
+                ("Age", W::Fixed(50.)),
+                ("", W::Fixed(140.)),
+            ];
+            let now = now_unix();
+            let rows = items
+                .iter()
+                .map(|p| {
+                    table_row()
+                        .child(cell(cols[0].1, badge(p.status.clone(), health(p.health))))
+                        .child(self.name_link(
+                            cols[1].1,
+                            ResourceKind::Pod,
+                            &p.name,
+                            &p.namespace,
+                            cx,
+                        ))
+                        .child(text_cell(cols[2].1, p.namespace.clone()))
+                        .child(text_cell(cols[3].1, p.ready.clone()))
+                        .child(text_cell(cols[4].1, p.restarts.to_string()))
+                        .child(text_cell(cols[5].1, p.node.clone()))
+                        .child(text_cell(cols[6].1, resources::age(&p.created, now)))
+                        .child(cell(
+                            cols[7].1,
+                            div()
+                                .flex()
+                                .gap_1p5()
+                                .child(self.logs_button(&p.name, &p.namespace, cx))
+                                .child(self.delete_button(
+                                    ResourceKind::Pod,
+                                    &p.name,
+                                    &p.namespace,
+                                    cx,
+                                )),
+                        ))
+                })
+                .collect();
+            table("kube-pods", table_header(&cols), rows)
+        })
+    }
+
+    pub(super) fn deployments_table(&self, cx: &Context<Self>) -> Div {
+        list_or_state("deployments", &self.deployments, self.pending, |items| {
+            let cols = [
+                ("Status", W::Fixed(110.)),
+                ("Name", W::Flex),
+                ("Namespace", W::Fixed(120.)),
+                ("Ready", W::Fixed(70.)),
+                ("Up-to-date", W::Fixed(90.)),
+                ("Age", W::Fixed(50.)),
+                ("", W::Fixed(250.)),
+            ];
+            let now = now_unix();
+            let rows = items
+                .iter()
+                .map(|d| {
+                    let label = match d.health {
+                        resources::Health::Ok => "Available",
+                        resources::Health::Warn => "Progressing",
+                        resources::Health::Bad => "Unavailable",
+                        resources::Health::Unknown => "Unknown",
+                    };
+                    table_row()
+                        .child(cell(cols[0].1, badge(label, health(d.health))))
+                        .child(self.name_link(
+                            cols[1].1,
+                            ResourceKind::Deployment,
+                            &d.name,
+                            &d.namespace,
+                            cx,
+                        ))
+                        .child(text_cell(cols[2].1, d.namespace.clone()))
+                        .child(text_cell(cols[3].1, format!("{}/{}", d.ready, d.desired)))
+                        .child(text_cell(cols[4].1, d.updated.to_string()))
+                        .child(text_cell(cols[5].1, resources::age(&d.created, now)))
+                        .child(cell(
+                            cols[6].1,
+                            self.deployment_actions(&d.name, &d.namespace, d.desired, cx),
+                        ))
+                })
+                .collect();
+            table("kube-deployments", table_header(&cols), rows)
+        })
+    }
+
+    pub(super) fn services_table(&self, cx: &Context<Self>) -> Div {
+        list_or_state("services", &self.services, self.pending, |items| {
+            let cols = [
+                ("Name", W::Flex),
+                ("Namespace", W::Fixed(130.)),
+                ("Type", W::Fixed(100.)),
+                ("Cluster IP", W::Fixed(110.)),
+                ("External", W::Fixed(110.)),
+                ("Ports", W::Fixed(150.)),
+                ("Age", W::Fixed(50.)),
+                ("", W::Fixed(80.)),
+            ];
+            let now = now_unix();
+            let rows = items
+                .iter()
+                .map(|s| {
+                    table_row()
+                        .child(self.name_link(
+                            cols[0].1,
+                            ResourceKind::Service,
+                            &s.name,
+                            &s.namespace,
+                            cx,
+                        ))
+                        .child(text_cell(cols[1].1, s.namespace.clone()))
+                        .child(text_cell(cols[2].1, s.kind.clone()))
+                        .child(text_cell(cols[3].1, s.cluster_ip.clone()))
+                        .child(text_cell(
+                            cols[4].1,
+                            if s.external.is_empty() {
+                                "—".to_owned()
+                            } else {
+                                s.external.clone()
+                            },
+                        ))
+                        .child(text_cell(cols[5].1, s.ports.clone()))
+                        .child(text_cell(cols[6].1, resources::age(&s.created, now)))
+                        .child(cell(
+                            cols[7].1,
+                            self.delete_button(ResourceKind::Service, &s.name, &s.namespace, cx),
+                        ))
+                })
+                .collect();
+            table("kube-services", table_header(&cols), rows)
+        })
+    }
+
+    pub(super) fn nodes_table(&self, cx: &Context<Self>) -> Div {
+        list_or_state("nodes", &self.nodes, self.pending, |items| {
+            let cols = [
+                ("Status", W::Fixed(110.)),
+                ("Name", W::Flex),
+                ("Roles", W::Fixed(160.)),
+                ("Version", W::Fixed(120.)),
+                ("Age", W::Fixed(60.)),
+            ];
+            let now = now_unix();
+            let rows = items
+                .iter()
+                .map(|n| {
+                    let label = if n.ready { "Ready" } else { "NotReady" };
+                    table_row()
+                        .child(cell(cols[0].1, badge(label, health(n.health))))
+                        .child(self.name_link(cols[1].1, ResourceKind::Node, &n.name, "", cx))
+                        .child(text_cell(cols[2].1, n.roles.clone()))
+                        .child(text_cell(cols[3].1, n.version.clone()))
+                        .child(text_cell(cols[4].1, resources::age(&n.created, now)))
+                })
+                .collect();
+            table("kube-nodes", table_header(&cols), rows)
+        })
+    }
+}

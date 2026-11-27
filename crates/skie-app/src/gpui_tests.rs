@@ -739,3 +739,334 @@ async fn kubernetes_page_loads_the_kubeconfig_without_contacting_a_cluster(
 fn open_skie_offline(cx: &mut TestAppContext, fake: &FakePodman) -> (Harness, VisualTestContext) {
     crate::test_support::open_skie_with(cx, fake, false)
 }
+
+// ---- Quadlets -------------------------------------------------------------------------------
+
+const DEMO: &str = "[Container]\nImage=docker.io/library/alpine\n";
+
+fn quadlet_app(
+    cx: &mut TestAppContext,
+    shell: std::sync::Arc<crate::test_support::fake_quadlets::FakeShell>,
+) -> (Harness, VisualTestContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.update(|_, cx| cx.set_global(crate::quadlets::ShellOverride(shell)));
+    go(&h, &mut vcx, Route::Page(Page::Quadlets));
+    (h, vcx)
+}
+
+fn wait_for_element(cx: &mut TestAppContext, vcx: &mut VisualTestContext, selector: &'static str) {
+    wait_until(cx, selector, |_| {
+        vcx.run_until_parked();
+        vcx.debug_bounds(selector).is_some()
+    });
+}
+
+#[gpui::test]
+async fn quadlets_page_lists_installed_quadlets_and_starts_one(cx: &mut TestAppContext) {
+    use crate::test_support::fake_quadlets::FakeShell;
+    let shell = std::sync::Arc::new(FakeShell::with(&[
+        ("web.container", DEMO, false),
+        ("data.volume", "[Volume]\n", false),
+    ]));
+    let (_h, mut vcx) = quadlet_app(cx, shell.clone());
+    wait_for_element(cx, &mut vcx, "qd-open-web.container");
+    assert!(vcx.debug_bounds("qd-open-data.volume").is_some());
+
+    click(&mut vcx, "qd-start-web.container");
+    wait_until(cx, "the unit to start", |_| {
+        vcx.run_until_parked();
+        shell.saw("systemctl --user start 'web.service'")
+    });
+    // The list refreshes and the row now offers Stop.
+    wait_for_element(cx, &mut vcx, "qd-stop-web.container");
+}
+
+#[gpui::test]
+async fn creating_a_quadlet_writes_the_file_and_opens_it(cx: &mut TestAppContext) {
+    use crate::test_support::fake_quadlets::FakeShell;
+    let shell = std::sync::Arc::new(FakeShell::default());
+    let (h, mut vcx) = quadlet_app(cx, shell.clone());
+    wait_for_element(cx, &mut vcx, "quadlet-create");
+
+    click(&mut vcx, "quadlet-create");
+    let view = h.skie.read_with(&vcx, |s, _| s.quadlets.clone());
+    // No name yet: saving is refused.
+    click(&mut vcx, "quadlet-save-new");
+    vcx.run_until_parked();
+    assert!(shell.files.lock().unwrap().is_empty());
+
+    vcx.update(|window, cx| {
+        let name = view.read(cx).name.clone();
+        name.update(cx, |s, cx| s.set_value("web", window, cx));
+    });
+    // Choosing another type and back keeps the typed name in the template.
+    click(&mut vcx, "qd-kind-volume");
+    click(&mut vcx, "qd-kind-container");
+    click(&mut vcx, "quadlet-save-new");
+    wait_until(cx, "the quadlet to be written", |_| {
+        vcx.run_until_parked();
+        shell.content("web.container").is_some()
+    });
+    let text = shell.content("web.container").unwrap();
+    assert!(
+        text.contains("[Container]") && text.contains("ContainerName=web"),
+        "{text}"
+    );
+    // And the editor now shows its tabs.
+    wait_for_element(cx, &mut vcx, "qd-tab-logs");
+}
+
+#[gpui::test]
+async fn editing_and_saving_a_quadlet_rewrites_it(cx: &mut TestAppContext) {
+    use crate::test_support::fake_quadlets::FakeShell;
+    let shell = std::sync::Arc::new(FakeShell::with(&[("web.container", DEMO, false)]));
+    let (h, mut vcx) = quadlet_app(cx, shell.clone());
+    wait_for_element(cx, &mut vcx, "qd-open-web.container");
+    click(&mut vcx, "qd-open-web.container");
+    let view = h.skie.read_with(&vcx, |s, _| s.quadlets.clone());
+    wait_until(cx, "the file to load", |cx| {
+        vcx.run_until_parked();
+        view.read_with(cx, |v, cx| v.editor.read(cx).value().contains("alpine"))
+    });
+
+    vcx.update(|window, cx| {
+        let ed = view.read(cx).editor.clone();
+        ed.update(cx, |s, cx| {
+            s.set_value("[Container]\nImage=docker.io/library/nginx\n", window, cx)
+        });
+    });
+    vcx.run_until_parked();
+    click(&mut vcx, "quadlet-save");
+    wait_until(cx, "the edit to be saved", |_| {
+        vcx.run_until_parked();
+        shell
+            .content("web.container")
+            .is_some_and(|c| c.contains("nginx"))
+    });
+    assert!(shell.saw("daemon-reload"));
+
+    // An invalid edit is refused before anything is written.
+    vcx.update(|window, cx| {
+        let ed = view.read(cx).editor.clone();
+        ed.update(cx, |s, cx| s.set_value("[Container]\n", window, cx));
+    });
+    vcx.run_until_parked();
+    click(&mut vcx, "quadlet-save");
+    vcx.run_until_parked();
+    assert!(shell.content("web.container").unwrap().contains("nginx"));
+
+    // The logs tab reads the journal.
+    click(&mut vcx, "qd-tab-logs");
+    wait_until(cx, "the journal", |_| {
+        vcx.run_until_parked();
+        shell.saw("journalctl --user -u 'web.service'")
+    });
+}
+
+#[gpui::test]
+async fn deleting_a_quadlet_needs_a_second_click(cx: &mut TestAppContext) {
+    use crate::test_support::fake_quadlets::FakeShell;
+    let shell = std::sync::Arc::new(FakeShell::with(&[("web.container", DEMO, true)]));
+    let (_h, mut vcx) = quadlet_app(cx, shell.clone());
+    wait_for_element(cx, &mut vcx, "qd-delete-web.container");
+
+    click(&mut vcx, "qd-delete-web.container");
+    vcx.run_until_parked();
+    assert!(
+        shell.content("web.container").is_some(),
+        "first click only arms"
+    );
+    click(&mut vcx, "qd-delete-web.container");
+    wait_until(cx, "the quadlet to go", |_| {
+        vcx.run_until_parked();
+        shell.content("web.container").is_none()
+    });
+    assert!(shell.saw("systemctl --user stop 'web.service'"));
+}
+
+// ---- Kubernetes manager ---------------------------------------------------------------------
+
+fn kube_app(
+    cx: &mut TestAppContext,
+    kubectl: std::sync::Arc<crate::test_support::fake_kube::FakeKubectl>,
+) -> (Harness, VisualTestContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.update(|_, cx| cx.set_global(crate::kube::KubectlOverride(kubectl)));
+    go(&h, &mut vcx, Route::Page(Page::Kubernetes));
+    click(&mut vcx, "ctx-test-ctx");
+    (h, vcx)
+}
+
+fn kube_tab(
+    cx: &mut TestAppContext,
+    vcx: &mut VisualTestContext,
+    label: &str,
+    wait_for: &'static str,
+) {
+    click(vcx, &format!("kube-tab-{label}"));
+    wait_for_element(cx, vcx, wait_for);
+}
+
+#[gpui::test]
+async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (_h, mut vcx) = kube_app(cx, kubectl.clone());
+    wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
+
+    click(&mut vcx, "kube-open-pod-api-0");
+    wait_until(cx, "the YAML", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&[
+            "--context=test-ctx",
+            "--namespace=web",
+            "get",
+            "pod",
+            "api-0",
+            "yaml",
+        ])
+    });
+    wait_for_element(cx, &mut vcx, "kube-inspect-back");
+
+    click(&mut vcx, "kube-view-describe");
+    wait_until(cx, "describe", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["describe", "pod", "api-0"])
+    });
+    click(&mut vcx, "kube-view-logs");
+    wait_until(cx, "logs", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["--namespace=web", "logs", "api-0", "--tail=500"])
+    });
+    // Back returns to the list.
+    click(&mut vcx, "kube-inspect-back");
+    wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
+}
+
+#[gpui::test]
+async fn kubernetes_delete_needs_a_second_click_and_pins_the_namespace(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (_h, mut vcx) = kube_app(cx, kubectl.clone());
+    wait_for_element(cx, &mut vcx, "kube-delete-pod-api-0");
+
+    click(&mut vcx, "kube-delete-pod-api-0");
+    vcx.run_until_parked();
+    assert!(!kubectl.saw(&["delete"]), "first click only arms");
+    click(&mut vcx, "kube-delete-pod-api-0");
+    wait_until(cx, "the delete", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&[
+            "--context=test-ctx",
+            "--namespace=web",
+            "delete",
+            "pod",
+            "api-0",
+        ])
+    });
+}
+
+#[gpui::test]
+async fn kubernetes_deployments_scale_and_restart(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (_h, mut vcx) = kube_app(cx, kubectl.clone());
+    kube_tab(cx, &mut vcx, "Deployments", "kube-scale-up-api");
+
+    click(&mut vcx, "kube-scale-up-api");
+    wait_until(cx, "scale up", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["scale", "deployment/api", "--replicas=3"])
+    });
+    wait_for_element(cx, &mut vcx, "kube-scale-down-api");
+    click(&mut vcx, "kube-scale-down-api");
+    wait_until(cx, "scale down", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["scale", "deployment/api", "--replicas=1"])
+    });
+    wait_for_element(cx, &mut vcx, "kube-restart-api");
+    click(&mut vcx, "kube-restart-api");
+    wait_until(cx, "restart", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["rollout", "restart", "deployment/api"])
+    });
+}
+
+#[gpui::test]
+async fn kubernetes_namespaces_can_be_created_and_deleted(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (h, mut vcx) = kube_app(cx, kubectl.clone());
+    kube_tab(cx, &mut vcx, "Namespaces", "kube-ns-create");
+
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    vcx.update(|window, cx| {
+        let input = view.read(cx).new_ns.clone();
+        input.update(cx, |s, cx| s.set_value("staging", window, cx));
+    });
+    click(&mut vcx, "kube-ns-create");
+    wait_until(cx, "create", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["create", "namespace", "staging"])
+    });
+
+    // "default" is protected; "web" can go, after a confirming click.
+    assert!(vcx.debug_bounds("kube-delete-namespace-default").is_none());
+    wait_for_element(cx, &mut vcx, "kube-delete-namespace-web");
+    click(&mut vcx, "kube-delete-namespace-web");
+    vcx.run_until_parked();
+    assert!(!kubectl.saw(&["delete", "namespace"]));
+    click(&mut vcx, "kube-delete-namespace-web");
+    wait_until(cx, "delete namespace", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["--context=test-ctx", "delete", "namespace", "web"])
+    });
+}
+
+#[gpui::test]
+async fn kubernetes_apply_yaml_validates_then_confirms(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (h, mut vcx) = kube_app(cx, kubectl.clone());
+    kube_tab(cx, &mut vcx, "Apply YAML", "kube-apply-ns-web");
+
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    vcx.update(|window, cx| {
+        let input = view.read(cx).manifest.clone();
+        input.update(cx, |s, cx| s.set_value("kind: ConfigMap\n", window, cx));
+    });
+    vcx.run_until_parked();
+    click(&mut vcx, "kube-apply-ns-web");
+
+    click(&mut vcx, "kube-apply-dry");
+    wait_until(cx, "the dry run", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["--namespace=web", "apply", "--dry-run=server"])
+    });
+    assert_eq!(
+        kubectl.stdin_of("apply").as_deref(),
+        Some("kind: ConfigMap\n")
+    );
+
+    // A real apply is armed by the first click.
+    click(&mut vcx, "kube-apply-go");
+    vcx.run_until_parked();
+    let applies = |k: &FakeKubectl| {
+        k.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, _)| {
+                a.iter().any(|x| x == "apply") && !a.iter().any(|x| x.starts_with("--dry-run"))
+            })
+            .count()
+    };
+    assert_eq!(applies(&kubectl), 0);
+    click(&mut vcx, "kube-apply-go");
+    wait_until(cx, "the apply", |_| {
+        vcx.run_until_parked();
+        applies(&kubectl) == 1
+    });
+}

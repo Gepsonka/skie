@@ -11,18 +11,21 @@ use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, IntoElement, Render, ScrollHandle, Window, div,
     prelude::*, px,
 };
+use gpui_component::input::InputState;
 use skie_kube::{
     KubeContext, Kubeconfig, Kubectl, Target,
-    resources::{self, Deployment, Health, Namespace, Node, Pod, Service},
+    resources::{Deployment, Health, Namespace, Node, Pod, Service},
 };
+
+mod manage;
+#[cfg(test)]
+pub use manage::KubectlOverride;
+use manage::{ApplyState, DynRunner, Inspect};
 
 use crate::{
     engine::Engine,
     theme,
-    ui::{
-        Kind, W, badge, button, card, cell, code_block, eid, empty, page, table, table_header,
-        table_row, text_cell,
-    },
+    ui::{Kind, badge, button, card, code_block, eid, empty, page},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,15 +34,19 @@ enum Tab {
     Deployments,
     Services,
     Nodes,
+    Namespaces,
+    Apply,
     Deploy,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [
+    const ALL: [Tab; 7] = [
         Tab::Pods,
         Tab::Deployments,
         Tab::Services,
         Tab::Nodes,
+        Tab::Namespaces,
+        Tab::Apply,
         Tab::Deploy,
     ];
 
@@ -49,6 +56,8 @@ impl Tab {
             Tab::Deployments => "Deployments",
             Tab::Services => "Services",
             Tab::Nodes => "Nodes",
+            Tab::Namespaces => "Namespaces",
+            Tab::Apply => "Apply YAML",
             Tab::Deploy => "Deploy a Podman pod",
         }
     }
@@ -95,11 +104,29 @@ pub struct KubeView {
     notice: Option<Result<String, String>>,
     deploy: Deploy,
     yaml_scroll: ScrollHandle,
+    /// The object whose YAML / describe / logs are open, replacing the list.
+    inspect: Option<Inspect>,
+    inspect_scroll: ScrollHandle,
+    /// Key of the object whose Delete button has been clicked once.
+    armed: Option<String>,
+    /// A mutation (delete, scale, restart, namespace) is in flight.
+    acting: bool,
+    pub(crate) new_ns: Entity<InputState>,
+    pub(crate) manifest: Entity<InputState>,
+    apply: ApplyState,
 }
 
 impl KubeView {
-    pub fn new(engine: Entity<Engine>, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&engine, |_, _, cx| cx.notify()).detach();
+        let new_ns =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New namespace, e.g. staging"));
+        let manifest = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .rows(14)
+                .placeholder("Paste a Kubernetes manifest here")
+        });
         let (config, warnings) = Kubeconfig::load();
         Self {
             engine,
@@ -121,6 +148,13 @@ impl KubeView {
                 ..Deploy::default()
             },
             yaml_scroll: ScrollHandle::new(),
+            inspect: None,
+            inspect_scroll: ScrollHandle::new(),
+            armed: None,
+            acting: false,
+            new_ns,
+            manifest,
+            apply: ApplyState::default(),
         }
     }
 
@@ -153,6 +187,10 @@ impl KubeView {
         self.deploy.armed = false;
         self.deploy.running = false;
         self.deploy.result = None;
+        self.inspect = None;
+        self.armed = None;
+        self.acting = false;
+        self.apply = ApplyState::default();
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
@@ -170,6 +208,8 @@ impl KubeView {
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.inspect = None;
+        self.armed = None;
         self.deploy.armed = false;
         if self.tab_data_missing() {
             self.fetch_tab(cx);
@@ -195,7 +235,7 @@ impl KubeView {
             Tab::Deployments => self.deployments.is_none(),
             Tab::Services => self.services.is_none(),
             Tab::Nodes => self.nodes.is_none(),
-            Tab::Deploy => false,
+            Tab::Namespaces | Tab::Apply | Tab::Deploy => false,
         }
     }
 
@@ -254,7 +294,7 @@ impl KubeView {
                     },
                 );
             }
-            Tab::Deploy => {}
+            Tab::Namespaces | Tab::Apply | Tab::Deploy => {}
         }
     }
 
@@ -263,14 +303,15 @@ impl KubeView {
     fn spawn_kube<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(Kubectl) -> skie_kube::Result<T> + Send + 'static,
+        work: impl FnOnce(Kubectl<DynRunner>) -> skie_kube::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
     ) {
         let epoch = self.epoch;
+        let runner = self.runner(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { work(Kubectl::new()).map_err(|e| e.to_string()) })
+                .spawn(async move { work(Kubectl::with_runner(runner)).map_err(|e| e.to_string()) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.epoch == epoch {
@@ -447,6 +488,10 @@ impl KubeView {
             .child(
                 div()
                     .id(eid(format!("ctx-{}", c.name)))
+                    .debug_selector({
+                        let s = format!("ctx-{}", c.name);
+                        move || s
+                    })
                     .cursor_pointer()
                     .flex()
                     .flex_col()
@@ -605,138 +650,17 @@ impl KubeView {
         if self.tab.namespaced() {
             col = col.child(self.namespace_chips(cx));
         }
+        if self.inspect.is_some() {
+            return col.child(self.inspect_panel(cx));
+        }
         col.child(match self.tab {
-            Tab::Pods => self.pods_table(),
-            Tab::Deployments => self.deployments_table(),
-            Tab::Services => self.services_table(),
-            Tab::Nodes => self.nodes_table(),
+            Tab::Pods => self.pods_table(cx),
+            Tab::Deployments => self.deployments_table(cx),
+            Tab::Services => self.services_table(cx),
+            Tab::Nodes => self.nodes_table(cx),
+            Tab::Namespaces => self.namespaces_panel(cx),
+            Tab::Apply => self.apply_panel(ctx, cx),
             Tab::Deploy => self.deploy_panel(ctx, cx),
-        })
-    }
-
-    fn pods_table(&self) -> Div {
-        list_or_state("pods", &self.pods, self.pending, |items| {
-            let cols = [
-                ("Status", W::Fixed(150.)),
-                ("Name", W::Flex),
-                ("Namespace", W::Fixed(150.)),
-                ("Ready", W::Fixed(70.)),
-                ("Restarts", W::Fixed(80.)),
-                ("Node", W::Fixed(160.)),
-                ("Age", W::Fixed(60.)),
-            ];
-            let now = now_unix();
-            let rows = items
-                .iter()
-                .map(|p| {
-                    table_row()
-                        .child(cell(cols[0].1, badge(p.status.clone(), health(p.health))))
-                        .child(text_cell(cols[1].1, p.name.clone()))
-                        .child(text_cell(cols[2].1, p.namespace.clone()))
-                        .child(text_cell(cols[3].1, p.ready.clone()))
-                        .child(text_cell(cols[4].1, p.restarts.to_string()))
-                        .child(text_cell(cols[5].1, p.node.clone()))
-                        .child(text_cell(cols[6].1, resources::age(&p.created, now)))
-                })
-                .collect();
-            table("kube-pods", table_header(&cols), rows)
-        })
-    }
-
-    fn deployments_table(&self) -> Div {
-        list_or_state("deployments", &self.deployments, self.pending, |items| {
-            let cols = [
-                ("Status", W::Fixed(110.)),
-                ("Name", W::Flex),
-                ("Namespace", W::Fixed(150.)),
-                ("Ready", W::Fixed(80.)),
-                ("Up-to-date", W::Fixed(100.)),
-                ("Available", W::Fixed(90.)),
-                ("Age", W::Fixed(60.)),
-            ];
-            let now = now_unix();
-            let rows = items
-                .iter()
-                .map(|d| {
-                    let label = match d.health {
-                        Health::Ok => "Available",
-                        Health::Warn => "Progressing",
-                        Health::Bad => "Unavailable",
-                        Health::Unknown => "Unknown",
-                    };
-                    table_row()
-                        .child(cell(cols[0].1, badge(label, health(d.health))))
-                        .child(text_cell(cols[1].1, d.name.clone()))
-                        .child(text_cell(cols[2].1, d.namespace.clone()))
-                        .child(text_cell(cols[3].1, format!("{}/{}", d.ready, d.desired)))
-                        .child(text_cell(cols[4].1, d.updated.to_string()))
-                        .child(text_cell(cols[5].1, d.available.to_string()))
-                        .child(text_cell(cols[6].1, resources::age(&d.created, now)))
-                })
-                .collect();
-            table("kube-deployments", table_header(&cols), rows)
-        })
-    }
-
-    fn services_table(&self) -> Div {
-        list_or_state("services", &self.services, self.pending, |items| {
-            let cols = [
-                ("Name", W::Flex),
-                ("Namespace", W::Fixed(150.)),
-                ("Type", W::Fixed(110.)),
-                ("Cluster IP", W::Fixed(120.)),
-                ("External", W::Fixed(130.)),
-                ("Ports", W::Fixed(170.)),
-                ("Age", W::Fixed(60.)),
-            ];
-            let now = now_unix();
-            let rows = items
-                .iter()
-                .map(|s| {
-                    table_row()
-                        .child(text_cell(cols[0].1, s.name.clone()))
-                        .child(text_cell(cols[1].1, s.namespace.clone()))
-                        .child(text_cell(cols[2].1, s.kind.clone()))
-                        .child(text_cell(cols[3].1, s.cluster_ip.clone()))
-                        .child(text_cell(
-                            cols[4].1,
-                            if s.external.is_empty() {
-                                "—".to_owned()
-                            } else {
-                                s.external.clone()
-                            },
-                        ))
-                        .child(text_cell(cols[5].1, s.ports.clone()))
-                        .child(text_cell(cols[6].1, resources::age(&s.created, now)))
-                })
-                .collect();
-            table("kube-services", table_header(&cols), rows)
-        })
-    }
-
-    fn nodes_table(&self) -> Div {
-        list_or_state("nodes", &self.nodes, self.pending, |items| {
-            let cols = [
-                ("Status", W::Fixed(110.)),
-                ("Name", W::Flex),
-                ("Roles", W::Fixed(160.)),
-                ("Version", W::Fixed(120.)),
-                ("Age", W::Fixed(60.)),
-            ];
-            let now = now_unix();
-            let rows = items
-                .iter()
-                .map(|n| {
-                    let label = if n.ready { "Ready" } else { "NotReady" };
-                    table_row()
-                        .child(cell(cols[0].1, badge(label, health(n.health))))
-                        .child(text_cell(cols[1].1, n.name.clone()))
-                        .child(text_cell(cols[2].1, n.roles.clone()))
-                        .child(text_cell(cols[3].1, n.version.clone()))
-                        .child(text_cell(cols[4].1, resources::age(&n.created, now)))
-                })
-                .collect();
-            table("kube-nodes", table_header(&cols), rows)
         })
     }
 
@@ -987,7 +911,7 @@ impl Render for KubeView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
             );
 
-        let body = if !Kubectl::is_installed() {
+        let body = if !self.kubectl_installed(cx) {
             empty(
                 "kubectl was not found",
                 "Install kubectl (https://kubernetes.io/docs/tasks/tools/) to browse clusters.",
