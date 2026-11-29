@@ -88,19 +88,25 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Extensions: providers API (Dashboard card), `contributes.configuration` (Settings UI, persisted), `contributes.menus` on container/image rows, clickable status area, enable/disable (persisted), install from folder or OCI image, uninstall
 - [x] WASM extension kind (wasmtime component model + WIT host API, `skie-wasm`), alongside the JS host
 - [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`; macOS + Windows tray, Linux has none)
-- [ ] Extensions follow-ups: extension tray items (the tray itself now exists), `when` clauses in menus, config-change events for WASM, zstd image layers, registry/auth providers
+- [x] `when` clauses in `contributes.menus` (`skie-extensions/src/when.rs`; documented in docs/extensions.md)
+- [x] Extension tray items: `tray.registerMenuItem` (JS), shown in the tray menu, check items, click runs a command (docs/extensions.md)
+- [ ] Extensions follow-ups: tray items and config-change events for WASM guests, zstd image layers, registry/auth providers
 
 ### M3 — Polish & distribution
 - [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)
-- [x] Scalable text (cmd/ctrl `=`/`-`/`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus, contrast, screen reader are still open)
+- [x] Scalable text (cmd/ctrl `=`/`-`/`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus and WCAG AA contrast are done and tested; screen-reader support depends on GPUI)
 - [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization (verified locally, ad-hoc signed); Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI config (cargo-wix, untested). See [packaging/README.md](packaging/README.md)
 - [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)
 - [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
 - [x] GPUI test harness (`gpui_tests.rs` + `test_support.rs`): real `Engine`/`Skie` views against a fake Podman socket; covers navigation, shortcuts, palette, container/bulk actions, forms, settings, tasks
-- [ ] GPUI tests for the remaining pages (machines, terminal, play-kube form; they need CLI/keychain fakes); compose, extensions, Kubernetes, Quadlets and registries tabs are covered
+- [x] GPUI tests for the remaining pages: machines (a fake `podman` CLI in `test_support/fake_cli.rs` that records calls, so no test touches a real machine), the container terminal (a hijacked exec session on the fake engine, keystrokes round-trip) and the play-kube form; compose, extensions, Kubernetes, Quadlets and registries were covered already. Still untested: the Registries credentials tab against a keychain fake
 - [x] Shortcuts reach every page: ⌘1–9, ⌘0 (10th), ⌘⇧1–5 (11th–15th)
-- [ ] Windows named-pipe transport, extension follow-ups (tray items, `when` clauses)
-- [ ] Real icon artwork, real signing identity/secrets, first tagged dry run of the release workflow
+- [x] Windows named-pipe transport (`skie-podman/src/transport.rs`): builds and passes the workspace tests on Windows, and talks to a WSL Podman machine
+- [x] Windows: MSI builds end to end with WiX 3 + cargo-wix (`dist/Skie-<v>-x86_64.msi`), CI job (clippy + tests), GUI subsystem with the icon embedded, no flashing child consoles
+- [x] Custom title bar (drag, minimise, maximise/restore, close) on Windows/Linux; macOS keeps its traffic lights
+- [x] Strict linting: clippy all/pedantic/nursery/cargo + restriction lints, rustdoc, cargo-deny, machete, typos, taplo, ruff, actionlint, shellcheck, PSScriptAnalyzer (see README)
+- [x] Real icon artwork (`packaging/assets/gen_icon.py`: container cube + sparkle)
+- [ ] Real signing identity/secrets, first tagged dry run of the release workflow (enable the Windows job with `SKIE_BUILD_WINDOWS=true` once a dry run gives a good MSI)
 - [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)
 
 ## Platform notes
@@ -111,9 +117,16 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - **Linux:** GPUI uses Vulkan (blade) + Wayland/X11. Podman socket is `$XDG_RUNTIME_DIR/podman/podman.sock`
   (enable with `systemctl --user enable --now podman.socket`).
 - **Windows:** GPUI/Direct3D works; Podman uses named pipes, so `skie-podman` needs a named-pipe transport
-  behind the same `Client` API (not started). Design note below.
+  behind the same `Client` API (done, see `transport.rs`). Design note below.
 
-### Design note: Windows named-pipe transport (not implemented)
+### Design note: Windows named-pipe transport (implemented)
+
+As built: `Client` still holds a `PathBuf`; a `\\.\pipe\...` path is a named pipe. `transport::connect`
+returns `Conn`, which is `UnixStream` on unix and, on Windows, an overlapped-I/O wrapper with
+read/write timeouts, `try_clone` and a `shutdown` that cancels in-flight I/O and closes the pipe
+(so the peer sees EOF, as with a socket). `transport::Listener` is the matching fake-engine server
+for tests. `machine inspect` prefers `ConnectionInfo.PodmanPipe.Path`. The notes below are the
+original plan.
 
 `skie-podman` today hard-wires `std::os::unix::net::UnixStream` (`http.rs`) and a `PathBuf` socket in
 `Client`, so the crate does not even compile on Windows. Plan:

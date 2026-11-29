@@ -1,5 +1,16 @@
 //! Dev tool: `cargo run -p skie-podman --example events [-- SECONDS]` streams `/libpod/events`
 //! from the local engine, reconnecting if the stream drops, then exits after SECONDS (default 15).
+
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::missing_assert_message,
+    reason = "dev tool: prints its findings and aborts on failure"
+)]
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,

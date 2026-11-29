@@ -15,6 +15,7 @@ pub mod machine;
 pub mod models;
 mod networks;
 mod pods;
+pub mod process;
 mod progress;
 pub mod registry;
 mod run_spec;
@@ -23,7 +24,16 @@ mod stream;
 #[cfg(test)]
 mod testutil;
 mod transfer;
+pub mod transport;
 mod volumes;
+
+/// The user's home directory: `$HOME`, else `%USERPROFILE%` (Windows does not set `HOME`).
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
+        .map(std::path::PathBuf::from)
+}
 
 pub use build::{BuildLine, BuildOutcome, BuildSpec, IgnoreRules, parse_build_line};
 pub use client::{Client, qualify_image_ref};

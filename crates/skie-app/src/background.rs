@@ -13,17 +13,17 @@
 //! without a tray and quits when its window closes.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use gpui::{App, BorrowAppContext, Entity, Global};
+use gpui::{App, BorrowAppContext as _, Entity, Global};
 use skie_podman::machine::Machine;
 
 use crate::{
     engine::{Connection, Engine},
-    extensions::Extensions,
+    extensions::{Extensions, TrayItem},
     fmt, settings,
     tasks::{TaskRecord, TaskState},
 };
@@ -54,29 +54,42 @@ pub enum TrayAction {
     Quit,
     StartMachine(String),
     StopMachine(String),
+    /// An entry an extension added through `tray.registerMenuItem`.
+    Extension {
+        extension: String,
+        id: String,
+    },
 }
 
 impl TrayAction {
     /// The menu item id carrying this action through the platform menu.
     pub fn id(&self) -> String {
         match self {
-            TrayAction::Show => "show".into(),
-            TrayAction::Quit => "quit".into(),
-            TrayAction::StartMachine(n) => format!("machine-start:{n}"),
-            TrayAction::StopMachine(n) => format!("machine-stop:{n}"),
+            Self::Show => "show".into(),
+            Self::Quit => "quit".into(),
+            Self::StartMachine(n) => format!("machine-start:{n}"),
+            Self::StopMachine(n) => format!("machine-stop:{n}"),
+            Self::Extension { extension, id } => format!("ext:{extension}:{id}"),
         }
     }
 
-    pub fn parse(id: &str) -> Option<TrayAction> {
+    pub fn parse(id: &str) -> Option<Self> {
         match id {
-            "show" => Some(TrayAction::Show),
-            "quit" => Some(TrayAction::Quit),
+            "show" => Some(Self::Show),
+            "quit" => Some(Self::Quit),
             _ => {
                 if let Some(n) = id.strip_prefix("machine-start:") {
-                    Some(TrayAction::StartMachine(n.to_owned()))
+                    Some(Self::StartMachine(n.to_owned()))
+                } else if let Some(rest) = id.strip_prefix("ext:") {
+                    // Extension ids contain no colon; the item id after it may.
+                    let (extension, id) = rest.split_once(':')?;
+                    Some(Self::Extension {
+                        extension: extension.to_owned(),
+                        id: id.to_owned(),
+                    })
                 } else {
                     id.strip_prefix("machine-stop:")
-                        .map(|n| TrayAction::StopMachine(n.to_owned()))
+                        .map(|n| Self::StopMachine(n.to_owned()))
                 }
             }
         }
@@ -91,7 +104,24 @@ pub enum Entry {
         label: String,
         action: TrayAction,
     },
+    /// An extension's entry: may be disabled, and is a check item when `checked` is set.
+    Extension {
+        label: String,
+        enabled: bool,
+        checked: Option<bool>,
+        action: TrayAction,
+    },
     Separator,
+}
+
+/// One extension-contributed tray entry, as shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionEntry {
+    pub extension: String,
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    pub checked: Option<bool>,
 }
 
 /// Everything the tray shows. Compared against the previous value so the platform menu is only
@@ -104,6 +134,8 @@ pub struct TrayModel {
     pub running: bool,
     /// `(name, running)` for every Podman machine.
     pub machines: Vec<(String, bool)>,
+    /// Entries extensions registered, in extension then id order.
+    pub extensions: Vec<ExtensionEntry>,
 }
 
 impl TrayModel {
@@ -113,7 +145,7 @@ impl TrayModel {
         containers_total: usize,
         tasks_running: usize,
         machines: &[Machine],
-    ) -> TrayModel {
+    ) -> Self {
         let mut status = match connection {
             Connection::Connecting => "Connecting to Podman…".to_owned(),
             Connection::NoPodman => "Podman is not installed".to_owned(),
@@ -130,20 +162,36 @@ impl TrayModel {
             status.push_str(&format!(" · {}", fmt::count(tasks_running, "task")));
             status.push_str(" running");
         }
-        TrayModel {
+        Self {
             status,
             running: *connection == Connection::Running,
             machines: machines
                 .iter()
                 .map(|m| (m.name.clone(), m.running))
                 .collect(),
+            extensions: Vec::new(),
         }
     }
 
-    pub fn from_engine(engine: &Engine) -> TrayModel {
+    /// Adds the entries extensions registered with `tray.registerMenuItem`.
+    pub fn with_extensions(mut self, items: &BTreeMap<(String, String), TrayItem>) -> Self {
+        self.extensions = items
+            .iter()
+            .map(|((extension, id), item)| ExtensionEntry {
+                extension: extension.clone(),
+                id: id.clone(),
+                label: item.label.clone(),
+                enabled: item.enabled,
+                checked: item.checked,
+            })
+            .collect();
+        self
+    }
+
+    pub fn from_engine(engine: &Engine) -> Self {
         let s = &engine.snapshot;
         let up = s.containers.iter().filter(|c| c.state == "running").count();
-        TrayModel::new(
+        Self::new(
             &engine.connection,
             up,
             s.containers.len(),
@@ -182,6 +230,18 @@ impl TrayModel {
                 });
             }
         }
+        if !self.extensions.is_empty() {
+            out.push(Entry::Separator);
+            out.extend(self.extensions.iter().map(|e| Entry::Extension {
+                label: e.label.clone(),
+                enabled: e.enabled,
+                checked: e.checked,
+                action: TrayAction::Extension {
+                    extension: e.extension.clone(),
+                    id: e.id.clone(),
+                },
+            }));
+        }
         out.push(Entry::Separator);
         out.push(Entry::Item {
             label: "Quit Skie".into(),
@@ -198,13 +258,14 @@ pub fn icon_rgba(running: bool) -> (Vec<u8>, u32, u32) {
     let (r, g, b) = if cfg!(target_os = "macos") {
         (0, 0, 0)
     } else {
-        (0x3b, 0x82, 0xf6)
+        // The logo's violet (the app accent).
+        (0x7c, 0x5c, 0xff)
     };
     let mut px = Vec::with_capacity((N * N * 4) as usize);
     let c = (N as f32 - 1.0) / 2.0;
     for y in 0..N {
         for x in 0..N {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+            let d = (x as f32 - c).hypot(y as f32 - c);
             // Anti-aliased coverage of a shape whose edge sits at `edge`.
             let inside = |edge: f32| (edge + 0.5 - d).clamp(0.0, 1.0);
             let ring = inside(19.0) - inside(14.5);
@@ -271,8 +332,8 @@ pub struct Alerts {
 }
 
 impl Alerts {
-    pub fn new(engine: &Engine) -> Alerts {
-        Alerts {
+    pub fn new(engine: &Engine) -> Self {
+        Self {
             // Whatever already finished before we started watching is old news.
             seen: engine
                 .tasks
@@ -323,7 +384,14 @@ pub fn deliver(notice: &Notice) {
     });
 }
 
-/// The AppleScript that posts `notice`. Both strings are escaped for AppleScript literals.
+/// The `AppleScript` that posts `notice`. Both strings are escaped for `AppleScript` literals.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS notifier calls it; tests cover it everywhere"
+    )
+)]
 pub fn applescript(notice: &Notice) -> String {
     let esc = |s: &str| {
         s.replace('\\', "\\\\")
@@ -441,6 +509,7 @@ fn set_autostart_in(dir: &Path, enabled: bool, hidden: bool, exe: &Path) -> Resu
 fn windows_autostart(enabled: bool, hidden: bool, exe: &Path) -> Result<(), String> {
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let mut cmd = std::process::Command::new("reg");
+    skie_podman::process::no_console(&mut cmd);
     if enabled {
         let value = format!(
             "\"{}\"{}",
@@ -473,7 +542,7 @@ pub fn autostart_installed() -> bool {
 
 /// Whether closing the last window should quit the app. Background mode needs somewhere to come
 /// back from: a tray icon, or the macOS dock.
-pub fn quit_when_last_window_closes(run_in_background: bool, tray_active: bool) -> bool {
+pub const fn quit_when_last_window_closes(run_in_background: bool, tray_active: bool) -> bool {
     !(run_in_background && (tray_active || cfg!(target_os = "macos")))
 }
 
@@ -495,11 +564,11 @@ pub struct Tray {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Tray {
-    pub fn supported() -> bool {
+    pub const fn supported() -> bool {
         true
     }
 
-    pub fn new(model: &TrayModel) -> Option<Tray> {
+    pub fn new(model: &TrayModel) -> Option<Self> {
         let icon = tray_icon::TrayIconBuilder::new()
             .with_icon(Self::glyph(model.running)?)
             .with_icon_as_template(true)
@@ -508,7 +577,7 @@ impl Tray {
             .build()
             .inspect_err(|e| eprintln!("skie: could not create the tray icon: {e}"))
             .ok()?;
-        Some(Tray {
+        Some(Self {
             icon,
             shown: model.clone(),
         })
@@ -534,7 +603,7 @@ impl Tray {
     }
 
     fn menu(model: &TrayModel) -> tray_icon::menu::Menu {
-        use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
+        use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
         let menu = Menu::new();
         for entry in model.entries() {
             let _ = match entry {
@@ -542,6 +611,24 @@ impl Tray {
                 Entry::Item { label, action } => {
                     menu.append(&MenuItem::with_id(action.id(), label, true, None))
                 }
+                Entry::Extension {
+                    label,
+                    enabled,
+                    checked: Some(checked),
+                    action,
+                } => menu.append(&CheckMenuItem::with_id(
+                    action.id(),
+                    label,
+                    enabled,
+                    checked,
+                    None,
+                )),
+                Entry::Extension {
+                    label,
+                    enabled,
+                    checked: None,
+                    action,
+                } => menu.append(&MenuItem::with_id(action.id(), label, enabled, None)),
                 Entry::Separator => menu.append(&PredefinedMenuItem::separator()),
             };
         }
@@ -592,13 +679,16 @@ impl Global for Background {}
 /// before opening the first window.
 pub fn init(cx: &mut App, core: Core) {
     let engine = core.engine.clone();
+    let extensions = core.extensions.clone();
     let alerts = Alerts::new(engine.read(cx));
     cx.set_global(core);
     cx.set_global(Background { tray: None, alerts });
     reconcile_tray(cx);
 
+    cx.observe(&extensions, |_, cx| refresh_tray(cx)).detach();
+
     cx.observe(&engine, |engine, cx| {
-        let model = TrayModel::from_engine(engine.read(cx));
+        let model = current_model(cx);
         let notices = cx.update_global::<Background, _>(|bg, cx| {
             if let Some(tray) = &mut bg.tray {
                 tray.update(&model);
@@ -634,11 +724,27 @@ pub fn init(cx: &mut App, core: Core) {
     }
 }
 
+/// What the tray should show right now: the engine's state plus the extensions' entries.
+fn current_model(cx: &App) -> TrayModel {
+    let core = cx.global::<Core>();
+    TrayModel::from_engine(core.engine.read(cx))
+        .with_extensions(&core.extensions.read(cx).tray_items)
+}
+
+/// Pushes the current model into the tray (the engine observer does this for engine changes).
+fn refresh_tray(cx: &mut App) {
+    let model = current_model(cx);
+    cx.update_global::<Background, _>(|bg, _| {
+        if let Some(tray) = &mut bg.tray {
+            tray.update(&model);
+        }
+    });
+}
+
 /// Creates or removes the tray to match the settings.
 fn reconcile_tray(cx: &mut App) {
     let want = settings::get(cx).show_tray_icon && Tray::supported();
-    let core = cx.global::<Core>().clone();
-    let model = TrayModel::from_engine(core.engine.read(cx));
+    let model = current_model(cx);
     cx.update_global::<Background, _>(|bg, _| match (want, bg.tray.is_some()) {
         (true, false) => bg.tray = Tray::new(&model),
         (false, true) => bg.tray = None,
@@ -674,6 +780,10 @@ fn run_action(action: TrayAction, cx: &mut App) {
         TrayAction::Quit => cx.quit(),
         TrayAction::StartMachine(name) => set_machine(name, true, cx),
         TrayAction::StopMachine(name) => set_machine(name, false, cx),
+        TrayAction::Extension { extension, id } => {
+            let extensions = cx.global::<Core>().extensions.clone();
+            extensions.update(cx, |e, cx| e.run_tray_item(&extension, &id, cx));
+        }
     }
 }
 
@@ -711,6 +821,10 @@ mod tests {
             TrayAction::Quit,
             TrayAction::StartMachine("podman-machine-default".into()),
             TrayAction::StopMachine("dev:1".into()),
+            TrayAction::Extension {
+                extension: "acme.demo".into(),
+                id: "toggle:fast".into(),
+            },
         ] {
             assert_eq!(TrayAction::parse(&a.id()), Some(a));
         }
@@ -735,6 +849,128 @@ mod tests {
         assert_eq!(
             m(Connection::NoPodman, 0, 0, 1),
             "Podman is not installed · 1 task running"
+        );
+    }
+
+    #[test]
+    fn extension_items_sit_between_the_machines_and_quit() {
+        let item = |label: &str, enabled, checked| TrayItem {
+            label: label.into(),
+            enabled,
+            checked,
+            command: "cmd".into(),
+        };
+        let mut items = BTreeMap::new();
+        items.insert(
+            ("b.ext".to_owned(), "two".to_owned()),
+            item("Two", false, None),
+        );
+        items.insert(
+            ("a.ext".to_owned(), "one".to_owned()),
+            item("One", true, Some(true)),
+        );
+        let model = TrayModel::new(&Connection::Running, 0, 0, 0, &[machine("m", false)])
+            .with_extensions(&items);
+
+        let entries = model.entries();
+        let shown: Vec<String> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item { label, .. } | Entry::Extension { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+        // Extension entries come in extension-then-id order, before Quit.
+        assert_eq!(shown, ["Show Skie", "Start m", "One", "Two", "Quit Skie"]);
+
+        let one = entries
+            .iter()
+            .find_map(|e| match e {
+                Entry::Extension {
+                    label,
+                    enabled,
+                    checked,
+                    action,
+                } if label == "One" => Some((*enabled, *checked, action.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            one,
+            (
+                true,
+                Some(true),
+                TrayAction::Extension {
+                    extension: "a.ext".into(),
+                    id: "one".into()
+                }
+            )
+        );
+        // No extension items: the menu is unchanged.
+        let plain = TrayModel::new(&Connection::Running, 0, 0, 0, &[]);
+        assert!(
+            plain
+                .entries()
+                .iter()
+                .all(|e| !matches!(e, Entry::Extension { .. }))
+        );
+        assert_ne!(
+            plain, model,
+            "a new entry makes the model differ, so the tray is rebuilt"
+        );
+    }
+
+    /// The real platform menu: extension entries become native items, check items where asked.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn the_native_menu_carries_extension_entries() {
+        use tray_icon::menu::MenuItemKind;
+
+        let mut items = BTreeMap::new();
+        items.insert(
+            ("a.ext".to_owned(), "plain".to_owned()),
+            TrayItem {
+                label: "Plain".into(),
+                enabled: true,
+                checked: None,
+                command: "c".into(),
+            },
+        );
+        items.insert(
+            ("a.ext".to_owned(), "check".to_owned()),
+            TrayItem {
+                label: "Check".into(),
+                enabled: false,
+                checked: Some(true),
+                command: "c".into(),
+            },
+        );
+        let model = TrayModel::new(&Connection::Running, 0, 0, 0, &[]).with_extensions(&items);
+        let menu = Tray::menu(&model);
+
+        let found = |label: &str| {
+            menu.items().into_iter().find_map(|kind| match kind {
+                MenuItemKind::MenuItem(i) if i.text() == label => {
+                    Some((i.id().0.clone(), i.is_enabled(), None))
+                }
+                MenuItemKind::Check(i) if i.text() == label => {
+                    Some((i.id().0.clone(), i.is_enabled(), Some(i.is_checked())))
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(
+            found("Check"),
+            Some(("ext:a.ext:check".into(), false, Some(true)))
+        );
+        assert_eq!(found("Plain"), Some(("ext:a.ext:plain".into(), true, None)));
+        // The id round-trips into the action the click handler runs.
+        assert_eq!(
+            TrayAction::parse("ext:a.ext:check"),
+            Some(TrayAction::Extension {
+                extension: "a.ext".into(),
+                id: "check".into()
+            })
         );
     }
 

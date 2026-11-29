@@ -1,6 +1,14 @@
 //! Loads the prebuilt sample component (`tests/fixtures/hello-wasm/hello.wasm`, see its Cargo.toml
 //! for the build step) and drives it through a recording host.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration tests: a failed assertion or unwrap is the failure report"
+)]
+
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -37,7 +45,7 @@ fn load() -> (skie_wasm::WasmExtension, Calls) {
         .load(
             &wasm_path(),
             Box::new(Recorder {
-                calls: calls.clone(),
+                calls: Arc::clone(&calls),
             }),
         )
         .expect("load hello.wasm");

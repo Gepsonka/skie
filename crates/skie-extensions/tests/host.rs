@@ -1,3 +1,10 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration tests: a failed assertion or unwrap is the failure report"
+)]
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use skie_extensions::{ExtState, ExtensionHost, HostEvent, Level};

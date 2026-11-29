@@ -1,0 +1,24 @@
+# Python is only used for packaging/assets/gen_icon.py; lint it as strictly as ruff allows.
+target-version = "py39"
+line-length = 100
+
+[lint]
+select = ["ALL"]
+ignore = [
+  "D203",   # conflicts with D211
+  "D213",   # conflicts with D212
+  "COM812", # conflicts with the formatter
+  "ISC001", # conflicts with the formatter
+  "T201",   # print is fine in a CLI script
+  "PLR2004", # magic numbers are the artwork's geometry
+  "PLR0913", # long argument lists are not an issue here
+  "N806",   # uppercase constants inside functions mirror the artwork tables
+  "S101",   # asserts are fine in a generator script
+  "FBT",    # boolean positional arguments
+  "ANN",    # type annotations
+  "D",      # docstrings
+  "C901",   # complexity of the rasteriser
+  "PLR0912", "PLR0915", "PERF401", "PTH",
+  "INP001", # a script, not a package
+  "CPY001", # no per-file copyright header policy
+]

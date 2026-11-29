@@ -1,4 +1,15 @@
 //! Dev tool: `cargo run -p skie-podman --example probe` prints what Skie sees from the engine.
+
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::missing_assert_message,
+    reason = "dev tool: prints its findings and aborts on failure"
+)]
 use skie_podman::{Client, machine};
 
 fn main() {

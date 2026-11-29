@@ -10,9 +10,12 @@ root `Cargo.toml`.
 | Linux | `.deb`, `.rpm` (nfpm), `.AppImage`, `.desktop` + AppStream metainfo | `linux/build-packages.sh`, `linux/build-appimage.sh` |
 | Windows | `.msi` (cargo-wix) | `windows/build-msi.ps1`, `crates/skie-app/wix/main.wxs` |
 
-`assets/gen_icon.py` renders the **placeholder** icon (stdlib only, slow at 1024px). `assets/skie-1024.png`,
-`assets/skie-512.png` and `assets/skie.ico` are its checked-in output; replace the artwork before a public release and keep
-the file names.
+`assets/gen_icon.py` renders the Skie logo (an isometric container cube under a sparkle, on the app's
+violet) with the standard library only: `python packaging/assets/gen_icon.py --all` rewrites
+`assets/skie-1024.png`, `assets/skie-512.png`, `assets/skie.ico` and `assets/skie.svg`, which are the
+checked-in output. The SVG is generated from the same geometry, so edit the script, not the outputs.
+After changing the icon also copy `assets/skie.ico` to `crates/skie-app/wix/skie.ico` (the MSI's copy);
+`crates/skie-app/build.rs` embeds `assets/skie.ico` in the Windows executable.
 
 ## macOS
 
@@ -61,14 +64,14 @@ cargo install cargo-wix --locked
 .\packaging\windows\build-msi.ps1
 ```
 
-The WiX source is at `crates/skie-app/wix/main.wxs` (cargo-wix's expected location). It has never
-been run on Windows: `skie-podman` needs a named-pipe transport first (see PLAN.md), so the release
-workflow's Windows job is off until the repository variable `SKIE_BUILD_WINDOWS` is `true`.
+The WiX source is at `crates/skie-app/wix/main.wxs` (cargo-wix's expected location). Skie itself builds,
+lints and passes its tests on Windows (CI runs them), but the MSI has not been built end to end yet, so
+the release workflow's Windows job stays off until the repository variable `SKIE_BUILD_WINDOWS` is `true`.
 
 ## GitHub Actions
 
-- `.github/workflows/ci.yml`: rustfmt, clippy (`-D warnings`) and tests on macOS + Linux for every
-  push to `main` and every pull request.
+- `.github/workflows/ci.yml`: rustfmt, clippy (`-D warnings`) and tests on macOS, Linux and Windows
+  for every push to `main` and every pull request.
 - `.github/workflows/release.yml`: on a `v*` tag, builds the universal macOS DMG, Linux
   `.deb`/`.rpm`/AppImage (x86_64 and aarch64), then creates a GitHub release with the artifacts and
   `SHA256SUMS.txt`. Run it by hand (workflow_dispatch) for a dry run that creates no release.

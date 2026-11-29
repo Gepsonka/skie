@@ -26,7 +26,7 @@ pub struct NetStats {
 }
 
 /// One container's entry in the stats report.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct RawStats {
     #[serde(rename = "ContainerID")]
@@ -68,8 +68,7 @@ pub fn parse_report(body: &[u8]) -> Result<Vec<RawStats>> {
         let message = err
             .get("Message")
             .and_then(|m| m.as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| err.to_string());
+            .map_or_else(|| err.to_string(), str::to_owned);
         return Err(crate::Error::Api {
             status: 500,
             message,
@@ -270,7 +269,7 @@ mod tests {
         assert_eq!(stats.len(), 1);
         let s = &stats[0];
         assert_eq!((s.id.as_str(), s.name.as_str()), ("abc", "web"));
-        assert_eq!(s.mem_usage, 458_752);
+        assert_eq!(s.mem_usage, 0x0007_0000);
         let sample = Sample::from(s);
         assert_eq!((sample.net_rx, sample.net_tx), (600, 560));
         assert_eq!(sample.pids, 3);

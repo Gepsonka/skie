@@ -6,8 +6,9 @@
 # Optional signing (skipped when unset):
 #   $env:WINDOWS_CERTIFICATE_PFX_BASE64 / $env:WINDOWS_CERTIFICATE_PASSWORD   Authenticode cert
 #
-# NOTE: Skie cannot talk to Podman on Windows until skie-podman gains a named-pipe transport
-# (see PLAN.md). This script exists so the installer is ready when that lands.
+# NOTE: Skie talks to Podman on Windows over its named pipe (skie-podman/src/transport.rs). The
+# release executable is a GUI-subsystem program with the icon from packaging/assets embedded by
+# crates/skie-app/build.rs; this script has not been run end to end yet (needs the WiX 3 toolset).
 $ErrorActionPreference = 'Stop'
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dist = if ($env:DIST_DIR) { $env:DIST_DIR } else { Join-Path $repo 'dist' }
@@ -17,8 +18,13 @@ try {
     $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
         Select-Object -First 1).Matches[0].Groups[1].Value
     $msi = Join-Path $dist "Skie-$version-x86_64.msi"
+    # cargo reports progress on stderr. Windows PowerShell 5.1 turns native stderr into a terminating
+    # error under 'Stop', so judge the command by its exit code instead.
+    $ErrorActionPreference = 'Continue'
     cargo wix --package skie-app --nocapture --output $msi
-    if ($LASTEXITCODE -ne 0) { throw 'cargo wix failed' }
+    $wixExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($wixExit -ne 0) { throw 'cargo wix failed' }
 
     if ($env:WINDOWS_CERTIFICATE_PFX_BASE64) {
         $pfx = Join-Path $env:RUNNER_TEMP 'skie-cert.pfx'

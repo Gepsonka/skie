@@ -118,8 +118,9 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
-  # Windows needs the named-pipe transport in skie-podman first (PLAN.md). Enable the job by
-  # setting the repository variable SKIE_BUILD_WINDOWS=true once that lands.
+  # The named-pipe transport is in and the app runs on Windows, but the MSI itself (cargo-wix, WiX 3)
+  # has not been built end to end yet. Enable the job by setting the repository variable
+  # SKIE_BUILD_WINDOWS=true once a dry run (workflow_dispatch) produces a good installer.
   windows:
     if: ${{ vars.SKIE_BUILD_WINDOWS == 'true' }}
     runs-on: windows-latest

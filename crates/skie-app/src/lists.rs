@@ -1,6 +1,7 @@
 //! The widgets that drive `sort.rs`: sortable table headers, row checkboxes and the bulk-action
 //! bar shown above a list when rows are selected.
 
+use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Stateful, div, prelude::*};
 use skie_podman::Client;
 
@@ -117,7 +118,7 @@ pub fn checkbox(id: String, checked: bool) -> Stateful<Div> {
         .size_4()
         .rounded_sm()
         .border_1()
-        .cursor_pointer()
+        .clickable()
         .border_color(if checked {
             theme::accent()
         } else {
@@ -131,7 +132,7 @@ pub fn checkbox(id: String, checked: bool) -> Stateful<Div> {
 
 impl Skie {
     /// Drops selected ids that no longer exist. Called before every render.
-    pub fn prune_selection(&mut self, cx: &Context<Self>) {
+    pub fn prune_selection(&mut self, cx: &Context<'_, Self>) {
         let snap = &self.engine.read(cx).snapshot;
         for list in [
             List::Containers,
@@ -144,7 +145,7 @@ impl Skie {
         }
     }
 
-    pub fn row_checkbox(&self, list: List, id: &str, cx: &Context<Self>) -> Div {
+    pub fn row_checkbox(&self, list: List, id: &str, cx: &Context<'_, Self>) -> Div {
         let checked = self.lists.is_selected(list, id);
         let target = id.to_owned();
         cell(
@@ -166,7 +167,7 @@ impl Skie {
         cols: &[(&str, W)],
         keys: &[Option<SortKey>],
         visible: Vec<String>,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Div {
         let sort = self.lists.sort(list);
         let all = !visible.is_empty() && visible.iter().all(|id| self.lists.is_selected(list, id));
@@ -191,7 +192,7 @@ impl Skie {
                     .id(eid(format!("sort-{list:?}-{title}")))
                     .flex()
                     .gap_1()
-                    .cursor_pointer()
+                    .clickable()
                     .when(active, |d| d.text_color(theme::text()))
                     .hover(|s| s.text_color(theme::text()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -222,7 +223,7 @@ impl Skie {
         list: List,
         engine: &Engine,
         table: Div,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Div {
         let selected = self.lists.selected(list);
         let bar = (!selected.is_empty()).then(|| {
@@ -287,7 +288,7 @@ impl Skie {
     }
 
     /// Applies `action` to the selected rows as one tracked task.
-    pub fn run_bulk(&mut self, list: List, action: BulkAction, cx: &mut Context<Self>) {
+    pub fn run_bulk(&mut self, list: List, action: BulkAction, cx: &mut Context<'_, Self>) {
         let items = bulk_items(list, &self.engine.read(cx).snapshot);
         let targets = bulk_targets(action, &items, &self.lists.selected(list));
         if targets.is_empty() {

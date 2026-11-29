@@ -1,8 +1,8 @@
 //! Extension host for Skie.
 //!
-//! Extensions are Podman Desktop-style packages (a `package.json` plus either a CommonJS entry point
+//! Extensions are Podman Desktop-style packages (a `package.json` plus either a `CommonJS` entry point
 //! exporting `activate`/`deactivate` or a WebAssembly component) run on a dedicated host thread.
-//! JavaScript extensions run in QuickJS, one isolated context each, against a compatible subset of
+//! JavaScript extensions run in `QuickJS`, one isolated context each, against a compatible subset of
 //! the `@podman-desktop/api` module; WASM extensions run in wasmtime (see the `skie-wasm` crate).
 //! Both kinds share one native bridge, so they see the same commands, window, engine,
 //! configuration and provider APIs.
@@ -12,6 +12,7 @@ mod host;
 pub mod install;
 mod manifest;
 mod state;
+pub mod when;
 
 pub use bridge::{ConnectionInfo, ProviderInfo};
 pub use host::{

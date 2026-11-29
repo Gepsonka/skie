@@ -1,0 +1,19 @@
+# TOML formatting for https://taplo.tamasfe.dev (`taplo fmt --check`).
+include = [
+    "Cargo.toml",
+    "clippy.toml",
+    "rustfmt.toml",
+    "rust-toolchain.toml",
+    "deny.toml",
+    "crates/*/Cargo.toml",
+    ".typos.toml",
+    ".taplo.toml",
+]
+
+[formatting]
+align_entries = false
+array_auto_expand = true
+array_auto_collapse = true
+column_width = 100
+indent_string = "    "
+reorder_keys = false

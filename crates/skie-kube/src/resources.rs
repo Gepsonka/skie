@@ -27,29 +27,29 @@ pub enum ResourceKind {
 
 impl ResourceKind {
     /// The name `kubectl` takes (`kubectl get pod web`).
-    pub fn kubectl(self) -> &'static str {
+    pub const fn kubectl(self) -> &'static str {
         match self {
-            ResourceKind::Pod => "pod",
-            ResourceKind::Deployment => "deployment",
-            ResourceKind::Service => "service",
-            ResourceKind::Node => "node",
-            ResourceKind::Namespace => "namespace",
+            Self::Pod => "pod",
+            Self::Deployment => "deployment",
+            Self::Service => "service",
+            Self::Node => "node",
+            Self::Namespace => "namespace",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            ResourceKind::Pod => "Pod",
-            ResourceKind::Deployment => "Deployment",
-            ResourceKind::Service => "Service",
-            ResourceKind::Node => "Node",
-            ResourceKind::Namespace => "Namespace",
+            Self::Pod => "Pod",
+            Self::Deployment => "Deployment",
+            Self::Service => "Service",
+            Self::Node => "Node",
+            Self::Namespace => "Namespace",
         }
     }
 
     /// Lives inside a namespace (so commands need one).
-    pub fn namespaced(self) -> bool {
-        !matches!(self, ResourceKind::Node | ResourceKind::Namespace)
+    pub const fn namespaced(self) -> bool {
+        !matches!(self, Self::Node | Self::Namespace)
     }
 }
 
@@ -126,15 +126,13 @@ fn s(v: &Value, ptr: &str) -> String {
 fn n(v: &Value, ptr: &str) -> u32 {
     v.pointer(ptr)
         .and_then(Value::as_u64)
-        .map(|x| x.min(u32::MAX as u64) as u32)
-        .unwrap_or(0)
+        .map_or(0, |x| x.min(u64::from(u32::MAX)) as u32)
 }
 
 fn arr<'a>(v: &'a Value, ptr: &str) -> &'a [Value] {
     v.pointer(ptr)
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+        .map_or(&[][..], Vec::as_slice)
 }
 
 pub fn parse_namespaces(json: &str) -> Result<Vec<Namespace>> {
@@ -209,8 +207,7 @@ pub fn parse_deployments(json: &str) -> Result<Vec<Deployment>> {
             let desired = i
                 .pointer("/spec/replicas")
                 .and_then(Value::as_u64)
-                .map(|x| x as u32)
-                .unwrap_or(1);
+                .map_or(1, |x| x as u32);
             let ready = n(i, "/status/readyReplicas");
             let health = if desired == 0 || ready >= desired {
                 Health::Ok

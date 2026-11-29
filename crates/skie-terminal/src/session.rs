@@ -2,7 +2,7 @@
 //! pump bytes in and out of it. Everything here is blocking-thread based and GPUI-free.
 
 use std::{
-    io::{Read, Write},
+    io::{Read as _, Write as _},
     sync::mpsc,
     thread,
     time::Duration,
@@ -34,12 +34,16 @@ pub struct Session {
 impl Session {
     /// Creates the exec and attaches to it. Blocks on the engine, so call it off the UI thread.
     /// Output and the closing notice arrive on the returned receiver.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "`n` is the byte count the read just returned, so it is within the buffer"
+    )]
     pub fn start(
         client: &Client,
         container: &str,
         cols: u16,
         rows: u16,
-    ) -> skie_podman::Result<(Session, UnboundedReceiver<SessionEvent>)> {
+    ) -> skie_podman::Result<(Self, UnboundedReceiver<SessionEvent>)> {
         let spec = ExecSpec {
             cmd: vec!["/bin/sh".into(), "-c".into(), SHELL_SCRIPT.into()],
             env: vec!["TERM=xterm-256color".into(), "COLORTERM=truecolor".into()],
@@ -55,7 +59,7 @@ impl Session {
             for bytes in input_rx {
                 if writer
                     .write_all(&bytes)
-                    .and_then(|_| writer.flush())
+                    .and_then(|()| writer.flush())
                     .is_err()
                 {
                     break;
@@ -66,7 +70,7 @@ impl Session {
         let mut reader = conn.reader;
         let (c, id) = (client.clone(), exec_id.clone());
         thread::spawn(move || {
-            let mut buf = [0u8; 16 * 1024];
+            let mut buf = [0_u8; 16 * 1024];
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
@@ -89,7 +93,7 @@ impl Session {
         });
 
         Ok((
-            Session {
+            Self {
                 client: client.clone(),
                 exec_id,
                 input: input_tx,
@@ -133,15 +137,12 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::{StreamExt, executor::block_on};
-    use std::{
-        io::{Read, Write},
-        os::unix::net::{UnixListener, UnixStream},
-    };
+    use futures::{StreamExt as _, executor::block_on};
+    use skie_podman::transport::{Conn as UnixStream, Listener as UnixListener, test_endpoint};
 
     fn read_request(conn: &mut UnixStream) -> String {
         let mut buf = Vec::new();
-        let mut byte = [0u8; 1];
+        let mut byte = [0_u8; 1];
         while !buf.ends_with(b"\r\n\r\n") {
             conn.read_exact(&mut byte).unwrap();
             buf.push(byte[0]);
@@ -152,7 +153,7 @@ mod tests {
             .find_map(|l| l.strip_prefix("Content-Length: "))
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(0);
-        let mut body = vec![0u8; len];
+        let mut body = vec![0_u8; len];
         conn.read_exact(&mut body).unwrap();
         head + &String::from_utf8(body).unwrap()
     }
@@ -166,15 +167,15 @@ mod tests {
     }
 
     /// Plays the engine side of a whole session: create, start (hijack), resize, inspect.
-    fn fake_engine(name: &str) -> (Client, std::thread::JoinHandle<Vec<String>>) {
-        let path = std::env::temp_dir().join(format!("skie-{name}-{}.sock", std::process::id()));
+    fn fake_engine(name: &str) -> (Client, thread::JoinHandle<Vec<String>>) {
+        let path = test_endpoint(name);
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let client = Client::new(&path);
-        let handle = std::thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut seen = Vec::new();
             // 1. create
-            let (mut c, _) = listener.accept().unwrap();
+            let (mut c, ()) = listener.accept().unwrap();
             let req = read_request(&mut c);
             assert!(req.contains(r#""Tty":true"#) && req.contains("TERM=xterm-256color"));
             assert!(req.contains(SHELL_SCRIPT));
@@ -182,23 +183,23 @@ mod tests {
             reply(&mut c, "201 Created", r#"{"Id":"e1"}"#);
             drop(c); // the client's plain requests read until EOF
             // 2. start: hijack, greet, echo one line, then exit the "shell".
-            let (mut c, _) = listener.accept().unwrap();
+            let (mut c, ()) = listener.accept().unwrap();
             let req = read_request(&mut c);
             seen.push(req.lines().next().unwrap().to_owned());
             c.write_all(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$ ")
                 .unwrap();
-            let mut buf = [0u8; 16];
+            let mut buf = [0_u8; 16];
             let n = c.read(&mut buf).unwrap();
             c.write_all(&buf[..n]).unwrap();
             // 3. the client asks for a resize while the session is open.
-            let (mut r, _) = listener.accept().unwrap();
+            let (mut r, ()) = listener.accept().unwrap();
             let req = read_request(&mut r);
             seen.push(req.lines().next().unwrap().to_owned());
             reply(&mut r, "201 Created", "");
             drop(r);
             drop(c);
             // 4. after the hangup the client inspects the exec for its exit code.
-            let (mut i, _) = listener.accept().unwrap();
+            let (mut i, ()) = listener.accept().unwrap();
             let req = read_request(&mut i);
             seen.push(req.lines().next().unwrap().to_owned());
             reply(&mut i, "200 OK", r#"{"Running":false,"ExitCode":7}"#);
@@ -237,16 +238,16 @@ mod tests {
 
     #[test]
     fn dropping_a_session_asks_the_shell_to_exit() {
-        let path = std::env::temp_dir().join(format!("skie-sess-drop-{}.sock", std::process::id()));
+        let path = test_endpoint("sess-drop");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let client = Client::new(&path);
-        let server = std::thread::spawn(move || {
-            let (mut c, _) = listener.accept().unwrap();
+        let server = thread::spawn(move || {
+            let (mut c, ()) = listener.accept().unwrap();
             read_request(&mut c);
             reply(&mut c, "201 Created", r#"{"Id":"e1"}"#);
             drop(c);
-            let (mut c, _) = listener.accept().unwrap();
+            let (mut c, ()) = listener.accept().unwrap();
             read_request(&mut c);
             c.write_all(b"HTTP/1.1 101 UPGRADED\r\nUpgrade: tcp\r\n\r\n")
                 .unwrap();
@@ -263,12 +264,12 @@ mod tests {
 
     #[test]
     fn start_reports_engine_errors() {
-        let path = std::env::temp_dir().join(format!("skie-sess-err-{}.sock", std::process::id()));
+        let path = test_endpoint("sess-err");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let client = Client::new(&path);
-        let server = std::thread::spawn(move || {
-            let (mut c, _) = listener.accept().unwrap();
+        let server = thread::spawn(move || {
+            let (mut c, ()) = listener.accept().unwrap();
             read_request(&mut c);
             reply(
                 &mut c,

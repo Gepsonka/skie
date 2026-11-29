@@ -175,7 +175,7 @@ impl Ctx {
     }
 }
 
-fn level_name(level: Level) -> &'static str {
+const fn level_name(level: Level) -> &'static str {
     match level {
         Level::Log => "log",
         Level::Info => "info",

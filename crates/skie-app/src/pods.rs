@@ -1,5 +1,6 @@
 //! Pods: list, create (optionally adopting existing containers), details, Kubernetes YAML.
 
+use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
 use gpui_component::input::Input;
 use skie_podman::{PodSpec, models::Pod};
@@ -27,7 +28,7 @@ fn pod_color(status: &str) -> gpui::Rgba {
 }
 
 impl Skie {
-    pub fn pods(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn pods(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
         let actions = div()
@@ -109,12 +110,9 @@ impl Skie {
                         };
                         let delete =
                             button(format!("rm-pod-{}", p.id), "Delete", Kind::Danger, busy)
-                                .on_click(run(
-                                    cx,
-                                    format!("Remove pod {name}"),
-                                    key.clone(),
-                                    move |cl| cl.remove_pod(&id, true),
-                                ));
+                                .on_click(run(cx, format!("Remove pod {name}"), key, move |cl| {
+                                    cl.remove_pod(&id, true)
+                                }));
                         let open_id = p.id.clone();
                         table_row()
                             .child(self.row_checkbox(List::Pods, &p.id, cx))
@@ -127,11 +125,11 @@ impl Skie {
                                 div()
                                     .id(eid(format!("open-pod-{}", p.id)))
                                     .truncate()
-                                    .cursor_pointer()
-                                    .text_color(theme::accent_hover())
+                                    .clickable()
+                                    .text_color(theme::accent_text())
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
-                                            this.go(Route::Pod(open_id.clone()), window, cx)
+                                            this.go(Route::Pod(open_id.clone()), window, cx);
                                         },
                                     ))
                                     .child(p.name.clone()),
@@ -176,7 +174,7 @@ impl Skie {
         )
     }
 
-    pub fn pod_detail(&self, id: &str, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn pod_detail(&self, id: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back = button("back-pods", "← Pods", Kind::Subtle, false).on_click(cx.listener(
             |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Pods), window, cx),
         ));
@@ -221,14 +219,14 @@ impl Skie {
         ));
         let pid = pod.id.clone();
         let delete = button("pd-delete", "Delete", Kind::Danger, busy).on_click({
-            let remove = run(
-                cx,
-                format!("Remove pod {}", pod.name),
-                key.clone(),
-                move |cl| cl.remove_pod(&pid, true),
-            );
-            cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                remove(ev, window, cx);
+            let title = format!("Remove pod {}", pod.name);
+            // One handler does both steps: calling `run(..)`'s listener from inside this one
+            // would update `Skie` while it is already being updated, which gpui turns into a panic.
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let (title, key, pid) = (title.clone(), key.clone(), pid.clone());
+                this.engine.update(cx, |e, cx| {
+                    e.run_task(title, vec![key], cx, move |cl| cl.remove_pod(&pid, true));
+                });
                 this.go(Route::Page(Page::Pods), window, cx);
             })
         });
@@ -292,12 +290,7 @@ impl Skie {
         )
     }
 
-    fn pod_summary(
-        &self,
-        pod: &skie_podman::models::Pod,
-        engine: &Engine,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn pod_summary(&self, pod: &Pod, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let summary = card()
             .flex_none()
             .child(kv("Status", pod.status.clone()))
@@ -328,10 +321,10 @@ impl Skie {
                     div()
                         .id(eid(format!("pod-c-{}", c.id)))
                         .truncate()
-                        .cursor_pointer()
-                        .text_color(theme::accent_hover())
+                        .clickable()
+                        .text_color(theme::accent_text())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.go(Route::Container(open_id.clone()), window, cx)
+                            this.go(Route::Container(open_id.clone()), window, cx);
                         }))
                         .child(name)
                         .into_any_element()
@@ -360,7 +353,7 @@ impl Skie {
             .child(table("pod-containers", table_header(&cols), rows))
     }
 
-    pub fn pod_create(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn pod_create(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.res.pod_form else {
             return page("Create pod", None, div(), empty("Nothing to create", ""));
         };
@@ -380,7 +373,7 @@ impl Skie {
                     engine.is_busy("pod:create"),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.submit_pod_create(window, cx)
+                    this.submit_pod_create(window, cx);
                 })),
             );
 
@@ -455,7 +448,7 @@ impl Skie {
         )
     }
 
-    pub fn submit_pod_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_pod_create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.pod_form else {
             return;
         };
@@ -518,7 +511,7 @@ impl Skie {
         );
     }
 
-    pub fn play_kube_form(&self, cx: &Context<Self>) -> Div {
+    pub fn play_kube_form(&self, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.res.kube_form else {
             return page("Play Kube", None, div(), empty("Nothing to play", ""));
         };
@@ -567,7 +560,7 @@ impl Skie {
         )
     }
 
-    pub fn submit_play_kube(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_play_kube(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.kube_form else {
             return;
         };

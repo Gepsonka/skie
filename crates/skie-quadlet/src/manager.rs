@@ -25,17 +25,17 @@ pub enum UnitAction {
 }
 
 impl UnitAction {
-    fn verb(self) -> &'static str {
+    const fn verb(self) -> &'static str {
         match self {
-            UnitAction::Start => "start",
-            UnitAction::Stop => "stop",
-            UnitAction::Restart => "restart",
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
         }
     }
 }
 
 impl<S: Shell> Quadlets<S> {
-    pub fn new(shell: S) -> Self {
+    pub const fn new(shell: S) -> Self {
         Self { shell }
     }
 
@@ -191,7 +191,7 @@ mod tests {
 
     impl Fake {
         fn new(stdout: &str) -> Self {
-            Fake {
+            Self {
                 calls: Mutex::default(),
                 reply: Mutex::new(Output {
                     ok: true,
@@ -201,7 +201,7 @@ mod tests {
             }
         }
         fn failing(stderr: &str) -> Self {
-            let f = Fake::new("");
+            let f = Self::new("");
             *f.reply.lock().unwrap() = Output {
                 ok: false,
                 stdout: String::new(),

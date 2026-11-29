@@ -8,8 +8,7 @@
 
 use std::{
     collections::HashMap,
-    io::{ErrorKind, Read, Write},
-    os::unix::net::UnixStream,
+    io::{ErrorKind, Read as _, Write as _},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -20,6 +19,7 @@ use crate::{
     client::{API_PREFIX, Client},
     error::{Error, Result},
     models::nullable,
+    transport::{self, Conn},
 };
 
 /// How long a blocking read waits before reporting [`Next::Idle`], so callers can poll a stop flag.
@@ -75,12 +75,12 @@ pub struct Event {
 
 impl Event {
     /// Parses one line of the stream. Returns `None` for blank or malformed lines.
-    pub fn parse(line: &str) -> Option<Event> {
+    pub fn parse(line: &str) -> Option<Self> {
         let line = line.trim();
         if line.is_empty() {
             return None;
         }
-        let ev: Event = serde_json::from_str(line).ok()?;
+        let ev: Self = serde_json::from_str(line).ok()?;
         // Not an event at all (e.g. an in-band error object).
         (!ev.kind.is_empty() || !ev.action.is_empty() || !ev.status.is_empty()).then_some(ev)
     }
@@ -133,13 +133,13 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
     Event(Event),
-    /// Nothing arrived within [`IDLE_TICK`]; the stream is still open.
+    /// Nothing arrived within `IDLE_TICK`; the stream is still open.
     Idle,
 }
 
 /// A connected, streaming events request.
 pub struct EventStream {
-    stream: UnixStream,
+    stream: Conn,
     decoder: BodyDecoder,
     ready: std::collections::VecDeque<Event>,
 }
@@ -156,7 +156,7 @@ impl Client {
 
 impl EventStream {
     fn open(socket: &std::path::Path, target: &str) -> Result<Self> {
-        let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
+        let mut stream = transport::connect(socket).map_err(|source| Error::Connect {
             path: socket.to_path_buf(),
             source,
         })?;
@@ -172,7 +172,7 @@ impl EventStream {
 
         // Read until the header block is complete.
         let mut raw = Vec::new();
-        let mut chunk = [0u8; 4096];
+        let mut chunk = [0_u8; 4096];
         let (status, chunked, head_len) = loop {
             let n = stream.read(&mut chunk)?;
             if n == 0 {
@@ -180,14 +180,14 @@ impl EventStream {
                     "stream closed before response headers".into(),
                 ));
             }
-            raw.extend_from_slice(&chunk[..n]);
+            raw.extend_from_slice(chunk.get(..n).unwrap_or_default());
             if let Some(head) = parse_head(&raw)? {
                 break head;
             }
         };
         if !(200..300).contains(&status) {
             // Error bodies are small and the server closes the connection afterwards.
-            let mut body = raw[head_len..].to_vec();
+            let mut body = raw.get(head_len..).unwrap_or_default().to_vec();
             stream.read_to_end(&mut body).ok();
             let body = if chunked {
                 let mut d = BodyDecoder::new(true);
@@ -207,9 +207,9 @@ impl EventStream {
         let mut this = Self {
             stream,
             decoder: BodyDecoder::new(chunked),
-            ready: Default::default(),
+            ready: std::collections::VecDeque::default(),
         };
-        this.ingest(&raw[head_len..])?;
+        this.ingest(raw.get(head_len..).unwrap_or_default())?;
         Ok(this)
     }
 
@@ -222,9 +222,9 @@ impl EventStream {
         Ok(())
     }
 
-    /// Blocks up to [`IDLE_TICK`] for the next event. `Err` means the stream is over.
+    /// Blocks up to `IDLE_TICK` for the next event. `Err` means the stream is over.
     pub fn next_event(&mut self) -> Result<Next> {
-        let mut buf = [0u8; 8192];
+        let mut buf = [0_u8; 8192];
         loop {
             if let Some(ev) = self.ready.pop_front() {
                 return Ok(Next::Event(ev));
@@ -234,7 +234,7 @@ impl EventStream {
             }
             match self.stream.read(&mut buf) {
                 Ok(0) => return Err(Error::Protocol("event stream closed by Podman".into())),
-                Ok(n) => self.ingest(&buf[..n])?,
+                Ok(n) => self.ingest(buf.get(..n).unwrap_or_default())?,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     return Ok(Next::Idle);
                 }
@@ -287,7 +287,7 @@ struct BodyDecoder {
 }
 
 impl BodyDecoder {
-    fn new(chunked: bool) -> Self {
+    const fn new(chunked: bool) -> Self {
         Self {
             chunked,
             state: ChunkState::Size,
@@ -322,11 +322,11 @@ impl BodyDecoder {
                     let Some(end) = self.raw.windows(2).position(|w| w == b"\r\n") else {
                         return Ok(());
                     };
-                    let size_line = std::str::from_utf8(&self.raw[..end])
-                        .map_err(|_| Error::Protocol("non-utf8 chunk size".into()))?;
+                    let size_line = std::str::from_utf8(self.raw.get(..end).unwrap_or_default())
+                        .map_err(|_err| Error::Protocol("non-utf8 chunk size".into()))?;
                     let size_str = size_line.split(';').next().unwrap_or("").trim();
                     let size = usize::from_str_radix(size_str, 16)
-                        .map_err(|_| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
+                        .map_err(|_err| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
                     self.raw.drain(..end + 2);
                     self.state = if size == 0 {
                         ChunkState::Done
@@ -391,7 +391,7 @@ impl Backoff {
         d
     }
 
-    pub fn reset(&mut self) {
+    pub const fn reset(&mut self) {
         self.current = MIN_BACKOFF;
     }
 }
@@ -468,7 +468,6 @@ fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use std::{
-        os::unix::net::UnixListener,
         path::PathBuf,
         sync::{Arc, Mutex, atomic::AtomicUsize},
     };
@@ -548,8 +547,7 @@ mod tests {
     fn decodes_chunked_bodies_split_at_every_byte() {
         let body = format!("{CREATE}\n{START}\n");
         // Chunk boundaries deliberately fall in the middle of JSON objects.
-        let (a, b) = body.split_at(40);
-        let mut wire = chunked(&[a, b]);
+        let mut wire = chunked(&[&body[..40], &body[40..]]);
         wire.extend_from_slice(b"0\r\n\r\n");
 
         for step in [1, 2, 3, 7, 64, wire.len()] {
@@ -579,7 +577,9 @@ mod tests {
     #[test]
     fn backoff_doubles_then_caps_and_resets() {
         let mut b = Backoff::default();
-        let delays: Vec<_> = (0..7).map(|_| b.next_delay().as_millis()).collect();
+        let delays: Vec<_> = std::iter::repeat_with(|| b.next_delay().as_millis())
+            .take(7)
+            .collect();
         assert_eq!(delays, vec![500, 1000, 2000, 4000, 8000, 10_000, 10_000]);
         b.reset();
         assert_eq!(b.next_delay(), MIN_BACKOFF);
@@ -588,21 +588,16 @@ mod tests {
     /// A fake Podman: serves each scripted response body to successive connections.
     fn fake_podman(responses: Vec<Vec<u8>>) -> (PathBuf, Arc<AtomicUsize>) {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "skie-ev-{}-{}.sock",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let path = transport::test_endpoint(&format!("ev{}", N.fetch_add(1, Ordering::Relaxed)));
+        let listener = transport::Listener::bind(&path).unwrap();
         let served = Arc::new(AtomicUsize::new(0));
-        let counter = served.clone();
+        let counter = Arc::clone(&served);
         std::thread::spawn(move || {
             for resp in responses {
-                let Ok((mut conn, _)) = listener.accept() else {
+                let Ok((mut conn, ())) = listener.accept() else {
                     return;
                 };
-                let mut req = [0u8; 1024];
+                let mut req = [0_u8; 1024];
                 let n = conn.read(&mut req).unwrap_or(0);
                 assert!(
                     String::from_utf8_lossy(&req[..n])

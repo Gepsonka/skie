@@ -61,8 +61,8 @@ impl Kubeconfig {
 
     /// Merges configs the way kubectl does for a `KUBECONFIG` list: the first file that sets
     /// `current-context` wins, and for duplicate context names the first definition wins.
-    pub fn merge(configs: impl IntoIterator<Item = Kubeconfig>) -> Self {
-        let mut merged = Kubeconfig::default();
+    pub fn merge(configs: impl IntoIterator<Item = Self>) -> Self {
+        let mut merged = Self::default();
         for cfg in configs {
             if merged.current_context.is_none() {
                 merged.current_context = cfg.current_context;
@@ -86,7 +86,7 @@ impl Kubeconfig {
     pub fn load() -> (Self, Vec<String>) {
         let paths = config_paths(
             env::var_os("KUBECONFIG").as_deref(),
-            env::var_os("HOME").map(PathBuf::from).as_deref(),
+            skie_podman::home_dir().as_deref(),
         );
         Self::load_files(&paths)
     }
@@ -188,7 +188,7 @@ struct RawCluster {
 mod tests {
     use super::*;
 
-    const KIND: &str = r#"
+    const KIND: &str = "
 apiVersion: v1
 kind: Config
 current-context: kind-dev
@@ -221,7 +221,7 @@ users:
     exec:
       apiVersion: client.authentication.k8s.io/v1beta1
       command: aws
-"#;
+";
 
     #[test]
     fn parses_contexts_and_current() {
@@ -320,8 +320,7 @@ users:
         let bad = dir.join("bad");
         fs::write(&good, KIND).unwrap();
         fs::write(&bad, "contexts: [oops").unwrap();
-        let (cfg, warnings) =
-            Kubeconfig::load_files(&[dir.join("missing"), bad.clone(), good.clone()]);
+        let (cfg, warnings) = Kubeconfig::load_files(&[dir.join("missing"), bad, good]);
         assert_eq!(cfg.contexts.len(), 2);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("bad"));

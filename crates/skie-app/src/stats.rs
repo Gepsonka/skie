@@ -28,7 +28,7 @@ pub struct StatsStore {
 }
 
 impl StatsStore {
-    pub fn new(engine: Entity<Engine>, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, cx: &mut Context<'_, Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 let wanted = this.read_with(cx, |this, _| this.active).unwrap_or(false);
@@ -79,7 +79,7 @@ impl StatsStore {
 
     /// Starts or stops sampling. Restarting begins a fresh history, since the gap would otherwise
     /// be averaged into the first point.
-    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<'_, Self>) {
         if self.active == active {
             return;
         }
@@ -94,7 +94,7 @@ impl StatsStore {
 }
 
 /// Does this route show resource usage?
-pub fn route_wants_stats(route: &Route) -> bool {
+pub const fn route_wants_stats(route: &Route) -> bool {
     matches!(route, Route::Page(Page::Dashboard) | Route::Container(_))
 }
 
@@ -168,13 +168,17 @@ fn waiting() -> Div {
 
 impl Skie {
     /// Keeps the stats poller running only while a page that needs it is showing.
-    pub fn sync_stats(&self, cx: &mut Context<Self>) {
+    pub fn sync_stats(&self, cx: &mut Context<'_, Self>) {
         let wanted = route_wants_stats(&self.route);
         self.stats.update(cx, |s, cx| s.set_active(wanted, cx));
     }
 
     /// CPU / memory / network charts for one container (container details, summary tab).
-    pub fn container_stats_panel(&self, id: &str, running: bool, cx: &Context<Self>) -> Div {
+    #[allow(
+        clippy::expect_used,
+        reason = "the empty history was filtered out above"
+    )]
+    pub fn container_stats_panel(&self, id: &str, running: bool, cx: &Context<'_, Self>) -> Div {
         if !running {
             return card().child(
                 div()
@@ -253,9 +257,9 @@ impl Skie {
     }
 
     /// Engine-wide resource usage for the dashboard.
-    pub fn dashboard_usage(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn dashboard_usage(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let store = self.stats.read(cx);
-        let cpus = engine.snapshot.info.host.cpus.max(1) as f64;
+        let cpus = f64::from(engine.snapshot.info.host.cpus.max(1));
         let mem_total = engine.snapshot.info.host.mem_total;
         let Some(now) = store.totals.back().copied() else {
             return card()
@@ -287,8 +291,7 @@ impl Skie {
                     .containers
                     .iter()
                     .find(|c| &c.id == id)
-                    .map(|c| c.name().to_owned())
-                    .unwrap_or_else(|| id.chars().take(12).collect());
+                    .map_or_else(|| id.chars().take(12).collect(), |c| c.name().to_owned());
                 h.latest().map(|p| (name, *p))
             })
             .collect();

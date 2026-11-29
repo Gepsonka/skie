@@ -6,7 +6,7 @@ use gpui::{Context, Task};
 use serde_json::Value;
 use skie_extensions::{
     EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, MenuInfo, ProviderInfo,
-    default_extensions_dir,
+    default_extensions_dir, when::Context as WhenContext,
 };
 
 #[derive(Clone, Debug)]
@@ -25,6 +25,17 @@ pub struct StatusItem {
     pub command: String,
 }
 
+/// A system tray menu entry registered by an extension (`tray.registerMenuItem`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayItem {
+    pub label: String,
+    pub enabled: bool,
+    /// `Some` makes it a check item.
+    pub checked: Option<bool>,
+    /// Command (of the same extension) to run on click.
+    pub command: String,
+}
+
 pub struct Extensions {
     host: ExtensionHost,
     pub dir: PathBuf,
@@ -32,6 +43,8 @@ pub struct Extensions {
     pub notices: Vec<Notice>,
     /// `(extension, item id)` -> item, for visible status bar items.
     pub status_items: BTreeMap<(String, String), StatusItem>,
+    /// `(extension, item id)` -> entry, for visible tray menu items.
+    pub tray_items: BTreeMap<(String, String), TrayItem>,
     pub logs: Vec<(String, Level, String)>,
     /// Set while an install or uninstall is running (shown on the Extensions page).
     pub busy: Option<String>,
@@ -40,7 +53,7 @@ pub struct Extensions {
 }
 
 impl Extensions {
-    pub fn new(engine: EngineProvider, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: EngineProvider, cx: &mut Context<'_, Self>) -> Self {
         let dir = default_extensions_dir();
         let (host, events) = ExtensionHost::start(dir.clone(), engine);
         let task = Self::drain_events(events, cx);
@@ -50,6 +63,7 @@ impl Extensions {
             list: Vec::new(),
             notices: Vec::new(),
             status_items: BTreeMap::new(),
+            tray_items: BTreeMap::new(),
             logs: Vec::new(),
             busy: None,
             next_notice: 0,
@@ -58,7 +72,7 @@ impl Extensions {
     }
 
     /// Polls the host's event channel; cheap (a non-blocking `try_recv` every 150 ms).
-    fn drain_events(events: Receiver<HostEvent>, cx: &mut Context<Self>) -> Task<()> {
+    fn drain_events(events: Receiver<HostEvent>, cx: &mut Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
                 let mut batch = Vec::new();
@@ -76,7 +90,7 @@ impl Extensions {
         })
     }
 
-    fn handle(&mut self, events: Vec<HostEvent>, cx: &mut Context<Self>) {
+    fn handle(&mut self, events: Vec<HostEvent>, cx: &mut Context<'_, Self>) {
         let mut changed = false;
         for ev in events {
             match ev {
@@ -118,8 +132,32 @@ impl Extensions {
                         self.status_items.remove(&(extension, id));
                     }
                 }
+                HostEvent::TrayItem {
+                    extension,
+                    id,
+                    label,
+                    enabled,
+                    checked,
+                    command,
+                    visible,
+                } => {
+                    if visible {
+                        self.tray_items.insert(
+                            (extension, id),
+                            TrayItem {
+                                label,
+                                enabled,
+                                checked,
+                                command,
+                            },
+                        );
+                    } else {
+                        self.tray_items.remove(&(extension, id));
+                    }
+                }
                 HostEvent::Stopped { extension } => {
                     self.status_items.retain(|(ext, _), _| *ext != extension);
+                    self.tray_items.retain(|(ext, _), _| *ext != extension);
                 }
                 HostEvent::OpenExternal { uri } => cx.open_url(&uri),
                 HostEvent::Changed => changed = true,
@@ -140,12 +178,12 @@ impl Extensions {
         });
     }
 
-    pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub fn dismiss(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         self.notices.retain(|n| n.id != id);
         cx.notify();
     }
 
-    pub fn refresh_list(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_list(&mut self, cx: &mut Context<'_, Self>) {
         let host = self.host.clone();
         cx.spawn(async move |this, cx| {
             let list = cx
@@ -161,14 +199,15 @@ impl Extensions {
         .detach();
     }
 
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, cx: &mut Context<'_, Self>) {
         let host = self.host.clone();
         self.status_items.clear();
+        self.tray_items.clear();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .spawn(async move { host.reload() })
                 .await;
-            this.update(cx, |this, cx| this.refresh_list(cx)).ok();
+            this.update(cx, Self::refresh_list).ok();
         })
         .detach();
     }
@@ -178,9 +217,9 @@ impl Extensions {
         &mut self,
         label: String,
         busy: Option<String>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(ExtensionHost) -> Result<T, String> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<'_, Self>) + 'static,
     ) {
         let host = self.host.clone();
         if busy.is_some() {
@@ -205,8 +244,20 @@ impl Extensions {
         .detach();
     }
 
-    pub fn run_command(&mut self, extension: String, command: String, cx: &mut Context<Self>) {
+    pub fn run_command(&mut self, extension: String, command: String, cx: &mut Context<'_, Self>) {
         self.run_command_with(extension, command, Vec::new(), cx);
+    }
+
+    /// Runs the command of a tray item the user clicked. Disabled or unknown items do nothing.
+    pub fn run_tray_item(&mut self, extension: &str, id: &str, cx: &mut Context<'_, Self>) {
+        let command = self
+            .tray_items
+            .get(&(extension.to_owned(), id.to_owned()))
+            .filter(|item| item.enabled)
+            .map(|item| item.command.clone());
+        if let Some(command) = command {
+            self.run_command(extension.to_owned(), command, cx);
+        }
     }
 
     /// Runs a command with arguments (menu items pass the container or image they were used on).
@@ -215,7 +266,7 @@ impl Extensions {
         extension: String,
         command: String,
         args: Vec<Value>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let label = format!("{extension}: {command} failed");
         self.run(
@@ -227,7 +278,7 @@ impl Extensions {
         );
     }
 
-    pub fn set_enabled(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_enabled(&mut self, id: String, enabled: bool, cx: &mut Context<'_, Self>) {
         let label = format!(
             "{id}: could not {}",
             if enabled { "enable" } else { "disable" }
@@ -241,7 +292,7 @@ impl Extensions {
         );
     }
 
-    pub fn install_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn install_folder(&mut self, path: PathBuf, cx: &mut Context<'_, Self>) {
         let busy = format!("Installing {}…", path.display());
         self.run(
             "Install failed".into(),
@@ -256,7 +307,7 @@ impl Extensions {
     }
 
     /// Pulls an OCI image and installs the extension it carries.
-    pub fn install_image(&mut self, reference: String, cx: &mut Context<Self>) {
+    pub fn install_image(&mut self, reference: String, cx: &mut Context<'_, Self>) {
         let busy = format!("Pulling {reference}…");
         self.run(
             "Install failed".into(),
@@ -270,7 +321,7 @@ impl Extensions {
         );
     }
 
-    pub fn uninstall(&mut self, id: String, cx: &mut Context<Self>) {
+    pub fn uninstall(&mut self, id: String, cx: &mut Context<'_, Self>) {
         let busy = format!("Uninstalling {id}…");
         let label = format!("{id}: uninstall failed");
         self.run(
@@ -289,7 +340,7 @@ impl Extensions {
     }
 
     /// Saves a configuration value (`Value::Null` resets it to the default).
-    pub fn set_config(&mut self, key: String, value: Value, cx: &mut Context<Self>) {
+    pub fn set_config(&mut self, key: String, value: Value, cx: &mut Context<'_, Self>) {
         let label = format!("Could not save {key}");
         self.run(
             label,
@@ -305,7 +356,7 @@ impl Extensions {
         extension: String,
         provider: String,
         action: &'static str,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let label = format!("{provider}: {action} failed");
         self.run(
@@ -318,14 +369,18 @@ impl Extensions {
     }
 
     /// Menu entries contributed to `menu` by running extensions: `(extension id, entry)`.
-    pub fn menu_items(&self, menu: &str) -> Vec<(String, MenuInfo)> {
+    ///
+    /// `context` describes the row the entries would act on (see
+    /// `skie_extensions::when::menu_context`); entries whose `when` clause does not hold for it
+    /// are left out.
+    pub fn menu_items(&self, menu: &str, context: &WhenContext) -> Vec<(String, MenuInfo)> {
         self.list
             .iter()
             .filter(|x| x.is_active())
             .flat_map(|x| {
                 x.menus
                     .iter()
-                    .filter(|m| m.menu == menu && m.registered)
+                    .filter(|m| m.menu == menu && m.is_visible(context))
                     .map(|m| (x.id.clone(), m.clone()))
             })
             .collect()

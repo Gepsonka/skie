@@ -152,10 +152,13 @@ pub fn kubeconfig_path() -> Option<PathBuf> {
 
 impl KubeView {
     /// The cluster handle for the engine's machine, plus that machine's name.
-    fn cluster_handle(&self, cx: &Context<Self>) -> Option<(Handle, Option<String>)> {
+    fn cluster_handle(&self, cx: &Context<'_, Self>) -> Option<(Handle, Option<String>)> {
         #[cfg(test)]
         if let Some(o) = cx.try_global::<ClusterOverride>() {
-            return Some((Cluster::new(o.0.clone(), DynShell(o.1.clone())), None));
+            return Some((
+                Cluster::new(Arc::clone(&o.0), DynShell(Arc::clone(&o.1))),
+                None,
+            ));
         }
         let (backend, machine) = backend_of(self.engine.read(cx))?;
         let podman: Arc<dyn Podman> = Arc::new(SystemPodman);
@@ -164,7 +167,7 @@ impl KubeView {
     }
 
     /// Reads the container's state (cheap; runs when the page opens and after each action).
-    pub(super) fn refresh_local(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_local(&mut self, cx: &mut Context<'_, Self>) {
         let Some((handle, _)) = self.cluster_handle(cx) else {
             return;
         };
@@ -185,7 +188,7 @@ impl KubeView {
         cx.notify();
     }
 
-    pub(super) fn ensure_local_loaded(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_local_loaded(&mut self, cx: &mut Context<'_, Self>) {
         if self.local.state.is_none() && !self.local.loading && self.local.step.is_none() {
             self.refresh_local(cx);
         }
@@ -195,11 +198,11 @@ impl KubeView {
     fn run_local<T: Send + 'static>(
         &mut self,
         title: &'static str,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Handle, Option<String>, Arc<Mutex<String>>) -> Result<T, String>
         + Send
         + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<'_, Self>) + 'static,
     ) {
         if self.local.step.is_some() {
             return;
@@ -207,8 +210,10 @@ impl KubeView {
         let Some((handle, machine)) = self.cluster_handle(cx) else {
             return;
         };
-        let progress = self.local.progress.clone();
-        *progress.lock().unwrap() = format!("{title}…");
+        let progress = Arc::clone(&self.local.progress);
+        *progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{title}…");
         self.local.step = Some(format!("{title}…"));
         self.local.error = None;
         self.local.confirm = None;
@@ -219,9 +224,9 @@ impl KubeView {
         });
         let engine = self.engine.clone();
         // Mirrors the worker's progress text into the UI while it runs.
-        let ticker = progress.clone();
+        let ticker = Arc::clone(&progress);
         cx.spawn(async move |this, cx| {
-            let work_progress = progress.clone();
+            let work_progress = Arc::clone(&progress);
             let worker = cx
                 .background_executor()
                 .spawn(async move { work(handle, machine, work_progress) });
@@ -232,7 +237,10 @@ impl KubeView {
                         cx.background_executor()
                             .timer(Duration::from_millis(400))
                             .await;
-                        let text = ticker.lock().unwrap().clone();
+                        let text = ticker
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
                         if this
                             .update(cx, |t, cx| {
                                 if t.local.step.is_some() {
@@ -272,7 +280,7 @@ impl KubeView {
     }
 
     /// Enable (or start) the cluster. `restart_approved` lets it restart the machine if needed.
-    pub(super) fn enable_cluster(&mut self, restart_approved: bool, cx: &mut Context<Self>) {
+    pub(super) fn enable_cluster(&mut self, restart_approved: bool, cx: &mut Context<'_, Self>) {
         let path = kubeconfig_path();
         self.run_local(
             "Enable Kubernetes",
@@ -281,7 +289,13 @@ impl KubeView {
                 let Some(path) = path else {
                     return Err("could not locate a kubeconfig file".to_owned());
                 };
-                let report = |s: &str| *progress.lock().unwrap() = s.to_owned();
+                let report = |s: &str| {
+                    s.clone_into(
+                        &mut progress
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                };
                 let restart = || -> skie_kube::Result<()> {
                     let name = machine.as_deref().ok_or_else(|| {
                         skie_kube::Error::Invalid("no Podman machine to restart".into())
@@ -307,7 +321,7 @@ impl KubeView {
         );
     }
 
-    pub(super) fn stop_cluster(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_cluster(&mut self, cx: &mut Context<'_, Self>) {
         let selected_skie = self.context.as_deref() == Some(cluster::CONTEXT);
         self.run_local(
             "Stop Kubernetes",
@@ -322,7 +336,7 @@ impl KubeView {
     }
 
     /// Delete is two clicks: the first asks, the second removes the cluster, its data and context.
-    pub(super) fn delete_cluster(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn delete_cluster(&mut self, cx: &mut Context<'_, Self>) {
         if self.local.confirm != Some(Confirm::Delete) {
             self.local.confirm = Some(Confirm::Delete);
             cx.notify();
@@ -350,12 +364,12 @@ impl KubeView {
     }
 
     /// Whether the local cluster is up (so images can be loaded into it).
-    pub fn cluster_running(&self) -> bool {
+    pub const fn cluster_running(&self) -> bool {
         matches!(self.local.state, Some(Ok(State::Running)))
     }
 
     /// True while a cluster operation (enable, load image…) is in flight.
-    pub fn cluster_busy(&self) -> bool {
+    pub const fn cluster_busy(&self) -> bool {
         self.local.step.is_some()
     }
 
@@ -370,7 +384,7 @@ impl KubeView {
 
     /// Imports a local image into the cluster's containerd, so pods can use it with
     /// `imagePullPolicy: IfNotPresent` (or `Never`) and no registry.
-    pub fn load_image(&mut self, reference: String, cx: &mut Context<Self>) {
+    pub fn load_image(&mut self, reference: String, cx: &mut Context<'_, Self>) {
         let shown = reference.clone();
         self.notice = None;
         self.run_local(
@@ -383,14 +397,14 @@ impl KubeView {
         );
     }
 
-    pub(super) fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_confirm(&mut self, cx: &mut Context<'_, Self>) {
         self.local.confirm = None;
         cx.notify();
     }
 
     // ---- rendering ----------------------------------------------------------------------
 
-    pub(super) fn local_card(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn local_card(&self, cx: &Context<'_, Self>) -> Div {
         if self.cluster_handle(cx).is_none() {
             return card().child(
                 div()
@@ -459,7 +473,7 @@ impl KubeView {
             (false, Some(State::Running), None) => vec![
                 button("k8s-open", "Open", Kind::Primary, false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.select_context(cluster::CONTEXT.to_owned(), cx)
+                        this.select_context(cluster::CONTEXT.to_owned(), cx);
                     }))
                     .into_any_element(),
                 button("k8s-stop", "Stop", Kind::Subtle, false)
@@ -509,7 +523,7 @@ impl KubeView {
                                     .child(badge(status, dot))
                                     .children(
                                         (in_config && matches!(state, Some(State::Running)))
-                                            .then(|| badge("context skie", theme::accent())),
+                                            .then(|| badge("context skie", theme::accent_text())),
                                     ),
                             )
                             .child(

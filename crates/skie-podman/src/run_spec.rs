@@ -1,4 +1,4 @@
-//! The "Run image" form's container description and its mapping to Podman's SpecGenerator JSON.
+//! The "Run image" form's container description and its mapping to Podman's `SpecGenerator` JSON.
 
 use serde_json::{Map, Value, json};
 
@@ -42,7 +42,7 @@ pub enum RestartPolicy {
     UnlessStopped,
 }
 
-/// What to run: the subset of Podman's SpecGenerator that the "Run image" form edits.
+/// What to run: the subset of Podman's `SpecGenerator` that the "Run image" form edits.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunSpec {
     pub image: String,
@@ -282,7 +282,7 @@ mod tests {
             ..base()
         }
         .to_json();
-        assert_eq!(v["resource_limits"]["memory"]["limit"], 536_870_912u64);
+        assert_eq!(v["resource_limits"]["memory"]["limit"], 0x2000_0000_u64);
         assert_eq!(v["resource_limits"]["cpu"]["quota"], 150_000);
         assert_eq!(v["resource_limits"]["cpu"]["period"], 100_000);
         assert!(base().to_json().get("resource_limits").is_none());

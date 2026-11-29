@@ -1,9 +1,14 @@
 //! Building images through `POST /libpod/build`: context tarball, `.dockerignore` handling,
 //! query parameters and the streamed build log.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "the `.dockerignore` glob matcher recurses on slices after explicit emptiness checks"
+)]
+
 use std::{
     fs::File,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Seek as _, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -61,7 +66,7 @@ impl BuildSpec {
                     .canonicalize()
                     .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", abs.display())))?;
                 abs.strip_prefix(&context)
-                    .map_err(|_| {
+                    .map_err(|_err| {
                         io::Error::new(
                             io::ErrorKind::InvalidInput,
                             "the Containerfile must be inside the build context",
@@ -255,7 +260,7 @@ fn walk<W: Write>(
         root.join(rel)
     };
     let mut entries: Vec<_> = std::fs::read_dir(&dir)?.collect::<io::Result<_>>()?;
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let child = if rel.is_empty() {
@@ -274,9 +279,7 @@ fn walk<W: Write>(
             // still emitted so those files have a parent.
             builder.append_dir(&child, entry.path())?;
             walk(builder, root, &child, ignore, always)?;
-        } else if ignored {
-            continue;
-        } else if file_type.is_file() || file_type.is_symlink() {
+        } else if !ignored && (file_type.is_file() || file_type.is_symlink()) {
             builder.append_path_with_name(entry.path(), &child)?;
         }
         // Sockets, FIFOs and devices cannot be part of a build context.
@@ -395,7 +398,7 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{collections::BTreeMap, io::Read};
+    use std::{collections::BTreeMap, io::Read as _};
 
     fn temp_context() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
@@ -473,6 +476,7 @@ mod tests {
         assert!(!entries.keys().any(|k| k.starts_with("node_modules")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn preserves_symlinks_and_exec_bits() {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -510,6 +514,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::verbose_file_reads,
+        reason = "reads from the open handle returned by the function under test"
+    )]
     fn context_file_is_rewound_with_correct_length() {
         let dir = temp_context();
         write(dir.path(), "Containerfile", "FROM scratch\n");

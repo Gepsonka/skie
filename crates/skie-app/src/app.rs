@@ -1,14 +1,15 @@
 //! Root view: window chrome, routing, sidebar, toasts, and the state shared by pages.
 
+use crate::ui::Clickable as _;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
-use futures::{StreamExt, channel::mpsc::unbounded};
+use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, ScrollHandle,
-    ScrollStrategy, Subscription, Task, Window, WindowControlArea, div, prelude::*, px, rems,
+    ScrollStrategy, Subscription, Task, Window, div, prelude::*, px, rems,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
@@ -36,8 +37,7 @@ use crate::{
     settings::{self, SettingsView},
     sort::ListState,
     stats::StatsStore,
-    tasks::TaskRecord,
-    theme,
+    theme, titlebar,
     transfers::Transfers,
     ui::{self, Kind, eid},
 };
@@ -62,67 +62,67 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 15] = [
-        Page::Dashboard,
-        Page::Containers,
-        Page::Images,
-        Page::Pods,
-        Page::Volumes,
-        Page::Networks,
-        Page::Compose,
-        Page::Registries,
-        Page::Machines,
-        Page::Kubernetes,
-        Page::Quadlets,
-        Page::Docker,
-        Page::Tasks,
-        Page::Extensions,
-        Page::Settings,
+    pub const ALL: [Self; 15] = [
+        Self::Dashboard,
+        Self::Containers,
+        Self::Images,
+        Self::Pods,
+        Self::Volumes,
+        Self::Networks,
+        Self::Compose,
+        Self::Registries,
+        Self::Machines,
+        Self::Kubernetes,
+        Self::Quadlets,
+        Self::Docker,
+        Self::Tasks,
+        Self::Extensions,
+        Self::Settings,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Page::Dashboard => "Dashboard",
-            Page::Containers => "Containers",
-            Page::Images => "Images",
-            Page::Pods => "Pods",
-            Page::Volumes => "Volumes",
-            Page::Networks => "Networks",
-            Page::Machines => "Podman Machines",
-            Page::Kubernetes => "Kubernetes",
-            Page::Docker => "Docker Compatibility",
-            Page::Tasks => "Tasks",
-            Page::Compose => "Compose",
-            Page::Registries => "Registries",
-            Page::Quadlets => "Quadlets",
-            Page::Extensions => "Extensions",
-            Page::Settings => "Settings",
+            Self::Dashboard => "Dashboard",
+            Self::Containers => "Containers",
+            Self::Images => "Images",
+            Self::Pods => "Pods",
+            Self::Volumes => "Volumes",
+            Self::Networks => "Networks",
+            Self::Machines => "Podman Machines",
+            Self::Kubernetes => "Kubernetes",
+            Self::Docker => "Docker Compatibility",
+            Self::Tasks => "Tasks",
+            Self::Compose => "Compose",
+            Self::Registries => "Registries",
+            Self::Quadlets => "Quadlets",
+            Self::Extensions => "Extensions",
+            Self::Settings => "Settings",
         }
     }
 
     /// Stable identifier used in the persisted settings.
-    pub fn slug(self) -> &'static str {
+    pub const fn slug(self) -> &'static str {
         match self {
-            Page::Dashboard => "dashboard",
-            Page::Containers => "containers",
-            Page::Images => "images",
-            Page::Pods => "pods",
-            Page::Volumes => "volumes",
-            Page::Networks => "networks",
-            Page::Machines => "machines",
-            Page::Kubernetes => "kubernetes",
-            Page::Docker => "docker",
-            Page::Tasks => "tasks",
-            Page::Compose => "compose",
-            Page::Registries => "registries",
-            Page::Quadlets => "quadlets",
-            Page::Extensions => "extensions",
-            Page::Settings => "settings",
+            Self::Dashboard => "dashboard",
+            Self::Containers => "containers",
+            Self::Images => "images",
+            Self::Pods => "pods",
+            Self::Volumes => "volumes",
+            Self::Networks => "networks",
+            Self::Machines => "machines",
+            Self::Kubernetes => "kubernetes",
+            Self::Docker => "docker",
+            Self::Tasks => "tasks",
+            Self::Compose => "compose",
+            Self::Registries => "registries",
+            Self::Quadlets => "quadlets",
+            Self::Extensions => "extensions",
+            Self::Settings => "settings",
         }
     }
 
-    pub fn from_slug(slug: &str) -> Option<Page> {
-        Page::ALL.into_iter().find(|p| p.slug() == slug)
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.slug() == slug)
     }
 }
 
@@ -220,7 +220,7 @@ impl Skie {
         engine: Entity<Engine>,
         extensions: Entity<Extensions>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let pull = cx
@@ -315,7 +315,7 @@ impl Skie {
 
     /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists.
     /// It only shows a notice; Skie never downloads or installs updates itself.
-    fn check_for_update(&mut self, cx: &mut Context<Self>) {
+    fn check_for_update(&mut self, cx: &mut Context<'_, Self>) {
         if !Prefs::load().check_updates {
             return;
         }
@@ -338,12 +338,11 @@ impl Skie {
     /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `run:nginx`, `build`, `image:<ref>`,
     /// `container:<name>[:logs|inspect|terminal]`, `volume:<name>`, `network:<name>`, `pod-create`,
     /// `play-kube`, `volume-create`, `network-create`.
-    fn dev_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dev_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
         };
-        let mut parts = spec.splitn(3, ':');
-        match (parts.next(), parts.next()) {
+        match parse_dev_open(&spec) {
             (Some("run"), Some(image)) => self.go(Route::Run(image.to_owned()), window, cx),
             (Some("palette"), query) => {
                 self.open_palette(window, cx);
@@ -360,8 +359,9 @@ impl Skie {
             (Some("network-create"), _) => self.go(Route::NetworkCreate, window, cx),
             (Some("volume"), Some(name)) => self.go(Route::Volume(name.to_owned()), window, cx),
             (Some("network"), Some(name)) => self.go(Route::Network(name.to_owned()), window, cx),
-            (Some("container"), Some(name)) => {
-                let tab = match parts.next() {
+            (Some("container"), Some(target)) => {
+                let (name, tab) = split_container_target(target);
+                let tab = match tab {
                     Some("logs") => DetailTab::Logs,
                     Some("inspect") => DetailTab::Inspect,
                     Some("terminal") => DetailTab::Terminal,
@@ -402,7 +402,7 @@ impl Skie {
         }
     }
 
-    pub fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn go(&mut self, route: Route, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.filter.update(cx, |s, cx| s.set_value("", window, cx));
         self.detail.task = None;
         self.detail.tab = DetailTab::Summary;
@@ -433,7 +433,7 @@ impl Skie {
         cx.notify();
     }
 
-    pub fn set_tab(&mut self, tab: DetailTab, cx: &mut Context<Self>) {
+    pub fn set_tab(&mut self, tab: DetailTab, cx: &mut Context<'_, Self>) {
         self.detail.tab = tab;
         if tab == DetailTab::Terminal {
             self.open_terminal(cx);
@@ -442,7 +442,7 @@ impl Skie {
     }
 
     /// Creates the terminal view for the open container if it is running and none exists yet.
-    fn open_terminal(&mut self, cx: &mut Context<Self>) {
+    fn open_terminal(&mut self, cx: &mut Context<'_, Self>) {
         let Route::Container(id) = &self.route else {
             return;
         };
@@ -459,7 +459,7 @@ impl Skie {
             return;
         };
         let id = id.clone();
-        let palette = TermPalette::themed(0xe8e8ec, 0x0e0e11);
+        let palette = TermPalette::themed(0x00e8_e8ec, 0x000e_0e11);
         self.detail.terminal = Some(cx.new(|cx| TerminalView::new(client, id, palette, cx)));
     }
 
@@ -468,7 +468,7 @@ impl Skie {
     /// The log stream is a blocking read, so it lives on its own thread and hands chunks to this
     /// task through a channel. When the container stops the stream ends; we wait for it to run
     /// again and reattach (showing only new output).
-    fn watch_container(&mut self, id: String, cx: &mut Context<Self>) {
+    fn watch_container(&mut self, id: String, cx: &mut Context<'_, Self>) {
         self.detail.task = Some(cx.spawn(async move |this, cx| {
             let mut first = true;
             let mut inspected = false;
@@ -513,7 +513,8 @@ impl Skie {
                 };
                 {
                     let (c, cid) = (client.clone(), id.clone());
-                    let (cancel, stopped) = (follower.cancel.clone(), follower.stopped.clone());
+                    let (cancel, stopped) =
+                        (Arc::clone(&follower.cancel), Arc::clone(&follower.stopped));
                     std::thread::spawn(move || {
                         let mut stream = match c.stream_logs(&cid, &opts) {
                             Ok(s) => s,
@@ -620,7 +621,7 @@ impl Skie {
         }
     }
 
-    pub fn pull_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn pull_image(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let reference = self.pull.read(cx).value().trim().to_owned();
         if reference.is_empty() {
             return;
@@ -631,7 +632,7 @@ impl Skie {
             .update(cx, |t, cx| t.start_pull(&engine, reference, cx));
     }
 
-    fn active_page(&self) -> Page {
+    const fn active_page(&self) -> Page {
         match &self.route {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
@@ -642,7 +643,7 @@ impl Skie {
         }
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, cx: &Context<'_, Self>) -> Div {
         let engine = self.engine.read(cx);
         let ext = self.extensions.read(cx);
         let snap = &engine.snapshot;
@@ -674,7 +675,7 @@ impl Skie {
                 .py_2()
                 .rounded_md()
                 .text_sm()
-                .cursor_pointer()
+                .clickable()
                 .text_color(if active {
                     theme::text()
                 } else {
@@ -707,23 +708,8 @@ impl Skie {
             .bg(theme::sidebar())
             .border_r_1()
             .border_color(theme::border())
-            // Room for the macOS traffic lights; also a window drag handle.
             .child(
-                div()
-                    .window_control_area(WindowControlArea::Drag)
-                    .flex_none()
-                    .h(px(52.))
-                    .flex()
-                    .items_end()
-                    .px_4()
-                    .pb_2()
-                    .pl(px(80.))
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .child("Skie"),
-            )
-            .child(
-                div().px_2().pb_2().child(
+                div().px_2().py_2().child(
                     div()
                         .id("open-palette")
                         .flex()
@@ -733,7 +719,7 @@ impl Skie {
                         .py_1p5()
                         .rounded_md()
                         .text_xs()
-                        .cursor_pointer()
+                        .clickable()
                         .border_1()
                         .border_color(theme::border())
                         .text_color(theme::text_faint())
@@ -780,7 +766,7 @@ impl Skie {
     }
 
     /// Bottom-right stack: engine errors plus messages shown by extensions.
-    fn toasts(&self, cx: &Context<Self>) -> Div {
+    fn toasts(&self, cx: &Context<'_, Self>) -> Div {
         let toast = |border, text: String| {
             div()
                 .flex()
@@ -799,19 +785,13 @@ impl Skie {
             toast(theme::red(), err).child(
                 ui::button("dismiss-error", "Dismiss", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
-                        this.engine.update(cx, |e, cx| e.dismiss_error(cx));
+                        this.engine.update(cx, Engine::dismiss_error);
                     },
                 )),
             )
         });
-        let failed: Vec<TaskRecord> = self
-            .engine
-            .read(cx)
-            .tasks
-            .undismissed_failures()
-            .cloned()
-            .collect();
-        let task_errors = failed.into_iter().map(|t| {
+
+        let task_errors = self.engine.read(cx).tasks.undismissed_failures().map(|t| {
             let msg = match &t.state {
                 crate::tasks::TaskState::Failed(m) => m.clone(),
                 _ => String::new(),
@@ -896,8 +876,29 @@ fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
     }
 }
 
+/// Splits a `SKIE_OPEN` value into its verb and the rest. Only the first colon separates them, so
+/// image references keep their tag (`run:docker.io/library/alpine:3.20`).
+fn parse_dev_open(spec: &str) -> (Option<&str>, Option<&str>) {
+    match spec.split_once(':') {
+        Some((verb, rest)) => (Some(verb), Some(rest)),
+        None if spec.is_empty() => (None, None),
+        None => (Some(spec), None),
+    }
+}
+
+/// `name` or `name:tab` for `SKIE_OPEN=container:...`; the tab is recognised by name so a name that
+/// happens to contain a colon is not misread.
+fn split_container_target(target: &str) -> (&str, Option<&str>) {
+    match target.rsplit_once(':') {
+        Some((name, tab)) if matches!(tab, "summary" | "logs" | "inspect" | "terminal") => {
+            (name, Some(tab))
+        }
+        _ => (target, None),
+    }
+}
+
 impl Render for Skie {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let overlay = self.palette_overlay(cx);
         self.prune_selection(cx);
         if matches!(self.route, Route::Page(Page::Extensions)) {
@@ -968,28 +969,62 @@ impl Render for Skie {
             .on_action(cx.listener(|this, _: &GoToPage15, w, cx| this.go_to_nth(14, w, cx)))
             .relative()
             .flex()
+            .flex_col()
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
             .text_size(rems(13. / 16.))
-            .child(self.sidebar(cx))
+            // The window has no native frame (see `open_main_window`), so this bar is what lets it
+            // be dragged, minimised, maximised/restored and closed.
+            .child(titlebar::title_bar(window))
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    // Keeps page content clear of the draggable titlebar strip.
+                    .min_h_0()
+                    .child(self.sidebar(cx))
                     .child(
                         div()
-                            .window_control_area(WindowControlArea::Drag)
-                            .flex_none()
-                            .h(px(28.)),
-                    )
-                    .child(div().flex_1().min_h_0().child(content)),
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex_1().min_h_0().child(content)),
+                    ),
             )
             .child(self.toasts(cx))
             .children(overlay)
+    }
+}
+
+#[cfg(test)]
+mod dev_open_tests {
+    use super::{parse_dev_open, split_container_target};
+
+    #[test]
+    fn image_references_keep_their_tag() {
+        assert_eq!(
+            parse_dev_open("run:docker.io/library/alpine:3.20"),
+            (Some("run"), Some("docker.io/library/alpine:3.20"))
+        );
+        assert_eq!(parse_dev_open("build"), (Some("build"), None));
+        assert_eq!(
+            parse_dev_open("palette:vol"),
+            (Some("palette"), Some("vol"))
+        );
+        assert_eq!(parse_dev_open(""), (None, None));
+    }
+
+    #[test]
+    fn container_targets_split_off_a_known_tab_only() {
+        assert_eq!(split_container_target("web"), ("web", None));
+        assert_eq!(split_container_target("web:logs"), ("web", Some("logs")));
+        assert_eq!(
+            split_container_target("web:terminal"),
+            ("web", Some("terminal"))
+        );
+        // Not a tab name: the colon belongs to the container name.
+        assert_eq!(split_container_target("web:prod"), ("web:prod", None));
     }
 }

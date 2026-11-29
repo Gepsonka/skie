@@ -1,10 +1,34 @@
 //! Small, stateless UI building blocks shared by every page.
 
 use gpui::{
-    Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, prelude::*, px,
+    BoxShadow, Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, point,
+    prelude::*, px,
 };
 
 use crate::theme;
+
+/// The keyboard focus ring: a 2px accent halo around the element.
+fn focus_ring() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: theme::accent_text().into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+    }]
+}
+
+/// Makes a clickable element usable from the keyboard: Tab reaches it, a ring shows it has focus,
+/// and Enter or Space fire its `on_click` handler (GPUI does that for focused elements). Use it
+/// everywhere instead of a bare `cursor_pointer()`.
+pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
+    fn clickable(self) -> Self {
+        self.cursor_pointer()
+            .tab_index(0)
+            .focus(|style| style.shadow(focus_ring()))
+    }
+}
+
+impl<T: StatefulInteractiveElement + Styled> Clickable for T {}
 
 pub fn page(
     title: &str,
@@ -76,7 +100,7 @@ pub fn badge(text: impl Into<String>, color: Rgba) -> Div {
         .child(div().text_xs().text_color(color).child(text.into()))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
     Subtle,
@@ -91,10 +115,25 @@ pub fn button(
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
     let selector = id.to_string();
-    let (bg, hover, fg) = match kind {
-        Kind::Primary => (theme::accent(), theme::accent_hover(), theme::on_accent()),
-        Kind::Subtle => (theme::surface_hover(), theme::border(), theme::text()),
-        Kind::Danger => (theme::surface_hover(), theme::red(), theme::text()),
+    let (bg, hover, fg, hover_fg) = match kind {
+        Kind::Primary => (
+            theme::accent(),
+            theme::accent_hover(),
+            theme::on_accent(),
+            theme::on_accent(),
+        ),
+        Kind::Subtle => (
+            theme::surface_hover(),
+            theme::border(),
+            theme::text(),
+            theme::text(),
+        ),
+        Kind::Danger => (
+            theme::surface_hover(),
+            theme::red_fill(),
+            theme::text(),
+            theme::on_accent(),
+        ),
     };
     div()
         .id(ElementId::Name(id))
@@ -109,7 +148,8 @@ pub fn button(
         .child(label.to_owned())
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| {
-            d.cursor_pointer().hover(move |s| s.bg(hover))
+            d.clickable()
+                .hover(move |s| s.bg(hover).text_color(hover_fg))
         })
 }
 
@@ -150,7 +190,10 @@ pub fn text_cell(w: W, text: impl Into<String>) -> Div {
     cell(w, div().min_w_0().truncate().child(text.into()))
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "shared table helper; not every page builds a header row"
+)]
 pub fn table_header(cols: &[(&str, W)]) -> Div {
     div()
         .flex()
@@ -205,7 +248,7 @@ pub fn eid(id: impl Into<SharedString>) -> ElementId {
     ElementId::Name(id.into())
 }
 
-pub const MONO: &str = "Menlo";
+pub const MONO: &str = skie_terminal::MONO_FONT;
 
 /// Monospace, scrollable text block (logs, JSON). Pass a `ScrollHandle` to control scrolling.
 pub fn code_block(id: &'static str, text: &str, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
@@ -255,6 +298,7 @@ pub fn open_url(url: &str) {
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", "start", ""]);
+        skie_podman::process::no_console(&mut c);
         c
     };
     let _ = cmd.arg(url).spawn();

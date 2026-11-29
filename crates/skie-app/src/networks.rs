@@ -1,5 +1,6 @@
 //! Networks: list, create, details (usage + inspect), prune.
 
+use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*};
 use skie_podman::{NetworkSpec, models::Network};
 
@@ -20,7 +21,7 @@ fn is_default(name: &str) -> bool {
 }
 
 impl Skie {
-    pub fn networks(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn networks(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
         let prune = button(
@@ -83,7 +84,7 @@ impl Skie {
             .child(
                 button("create-network", "Create network", Kind::Primary, false).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.go(Route::NetworkCreate, window, cx)
+                        this.go(Route::NetworkCreate, window, cx);
                     }),
                 ),
             );
@@ -131,11 +132,11 @@ impl Skie {
                                 div()
                                     .id(eid(format!("open-net-{}", n.name)))
                                     .truncate()
-                                    .cursor_pointer()
-                                    .text_color(theme::accent_hover())
+                                    .clickable()
+                                    .text_color(theme::accent_text())
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
-                                            this.go(Route::Network(open.clone()), window, cx)
+                                            this.go(Route::Network(open.clone()), window, cx);
                                         },
                                     ))
                                     .child(n.name.clone()),
@@ -203,7 +204,7 @@ impl Skie {
         )
     }
 
-    pub fn network_detail(&self, name: &str, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn network_detail(&self, name: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back =
             button("back-networks", "← Networks", Kind::Subtle, false).on_click(cx.listener(
                 |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Networks), window, cx),
@@ -221,17 +222,17 @@ impl Skie {
             );
         };
         let key = format!("network:{}", n.name);
-        let nname = n.name.clone();
+        let net_name = n.name.clone();
         let delete = (!is_default(&n.name)).then(|| {
             button("nd-delete", "Delete", Kind::Danger, engine.is_busy(&key)).on_click(cx.listener(
                 move |this, _: &ClickEvent, window, cx| {
-                    let name = nname.clone();
+                    let name = net_name.clone();
                     this.res_op(
                         key.clone(),
                         window,
                         cx,
                         move |c| c.remove_network(&name, false),
-                        |this, _, window, cx| this.go(Route::Page(Page::Networks), window, cx),
+                        |this, (), window, cx| this.go(Route::Page(Page::Networks), window, cx),
                     );
                 },
             ))
@@ -242,8 +243,8 @@ impl Skie {
             &[(ResTab::Summary, "Summary"), (ResTab::Inspect, "Inspect")],
         );
         let yes_no = |b: bool| if b { "Yes" } else { "No" }.to_owned();
-        let body = match self.res.tab {
-            ResTab::Inspect => self.text_panel(
+        let body = if self.res.tab == ResTab::Inspect {
+            self.text_panel(
                 cx,
                 "net-inspect",
                 &self.res.inspect,
@@ -251,46 +252,45 @@ impl Skie {
                 "details",
                 format!("{}-inspect.json", n.name),
                 None,
-            ),
-            _ => {
-                let subnets = n
-                    .subnets
-                    .iter()
-                    .map(|s| {
-                        if s.gateway.is_empty() {
-                            s.subnet.clone()
-                        } else {
-                            format!("{} (gateway {})", s.subnet, s.gateway)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        card()
-                            .flex_none()
-                            .child(kv("Name", n.name.clone()))
-                            .child(kv("ID", n.id.clone()))
-                            .child(kv("Driver", n.driver.clone()))
-                            .child(kv("Interface", n.network_interface.clone()))
-                            .child(kv(
-                                "Subnets",
-                                if subnets.is_empty() {
-                                    "—".into()
-                                } else {
-                                    subnets
-                                },
-                            ))
-                            .child(kv("DNS", yes_no(n.dns_enabled)))
-                            .child(kv("IPv6", yes_no(n.ipv6_enabled)))
-                            .child(kv("Internal", yes_no(n.internal)))
-                            .child(kv("Created", fmt::date(&n.created))),
-                    )
-                    .child(self.used_by(cx, engine, "network"))
-            }
+            )
+        } else {
+            let subnets = n
+                .subnets
+                .iter()
+                .map(|s| {
+                    if s.gateway.is_empty() {
+                        s.subnet.clone()
+                    } else {
+                        format!("{} (gateway {})", s.subnet, s.gateway)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    card()
+                        .flex_none()
+                        .child(kv("Name", n.name.clone()))
+                        .child(kv("ID", n.id.clone()))
+                        .child(kv("Driver", n.driver.clone()))
+                        .child(kv("Interface", n.network_interface.clone()))
+                        .child(kv(
+                            "Subnets",
+                            if subnets.is_empty() {
+                                "—".into()
+                            } else {
+                                subnets
+                            },
+                        ))
+                        .child(kv("DNS", yes_no(n.dns_enabled)))
+                        .child(kv("IPv6", yes_no(n.ipv6_enabled)))
+                        .child(kv("Internal", yes_no(n.internal)))
+                        .child(kv("Created", fmt::date(&n.created))),
+                )
+                .child(self.used_by(cx, engine, "network"))
         };
         page(
             &n.name,
@@ -307,7 +307,7 @@ impl Skie {
         )
     }
 
-    pub fn network_create(&self, cx: &Context<Self>) -> Div {
+    pub fn network_create(&self, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.res.network_form else {
             return page(
                 "Create network",
@@ -322,7 +322,7 @@ impl Skie {
             .child(
                 button("net-cancel", "Cancel", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
-                        this.go(Route::Page(Page::Networks), window, cx)
+                        this.go(Route::Page(Page::Networks), window, cx);
                     },
                 )),
             )
@@ -334,7 +334,7 @@ impl Skie {
                     self.engine.read(cx).is_busy("network:create"),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.submit_network_create(window, cx)
+                    this.submit_network_create(window, cx);
                 })),
             );
         let toggle =
@@ -390,13 +390,13 @@ impl Skie {
                             |f| f.internal = !f.internal,
                         ))
                         .child(toggle("net-ipv6", "Enable IPv6", form.ipv6, |f| {
-                            f.ipv6 = !f.ipv6
+                            f.ipv6 = !f.ipv6;
                         })),
                 ),
         )
     }
 
-    pub fn submit_network_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_network_create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.network_form else {
             return;
         };
@@ -422,7 +422,7 @@ impl Skie {
                 }
             }
             forms::parse_env(&read(&form.labels))
-                .map_err(|_| "Invalid label (expected key=value, comma-separated)".to_owned())
+                .map_err(|_err| "Invalid label (expected key=value, comma-separated)".to_owned())
         })();
         let labels = match checked {
             Ok(l) => l,

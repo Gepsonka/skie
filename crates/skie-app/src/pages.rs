@@ -1,5 +1,6 @@
 //! One method per page, all on `Skie`. Each reads cached engine state and returns an element tree.
 
+use crate::ui::Clickable as _;
 use gpui::{
     App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px,
     uniform_list,
@@ -28,7 +29,7 @@ const LOG_LINE_HEIGHT: f32 = 16.;
 
 /// A click handler that runs a blocking engine operation in the background as a tracked task.
 pub(crate) fn run(
-    cx: &Context<Skie>,
+    cx: &Context<'_, Skie>,
     title: String,
     key: String,
     op: impl Fn(Client) -> skie_podman::Result<()> + Clone + Send + 'static,
@@ -55,7 +56,7 @@ pub(crate) fn matches_filter(query: &str, fields: &[&str]) -> bool {
 }
 
 impl Skie {
-    pub(crate) fn query(&self, cx: &Context<Self>) -> String {
+    pub(crate) fn query(&self, cx: &Context<'_, Self>) -> String {
         self.filter.read(cx).value().trim().to_lowercase()
     }
 
@@ -68,7 +69,7 @@ impl Skie {
     }
 
     /// Shown on every page while the engine isn't connected.
-    pub(crate) fn offline(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub(crate) fn offline(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         match &engine.connection {
             Connection::NoPodman => install_guidance(&self.engine, cx),
             Connection::NoMachine => welcome_card(
@@ -120,7 +121,7 @@ impl Skie {
     pub(crate) fn gated(
         &self,
         engine: &Engine,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
         title: &str,
         subtitle: String,
         actions: Div,
@@ -133,7 +134,7 @@ impl Skie {
         }
     }
 
-    pub fn dashboard(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn dashboard(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         if !engine.is_running() {
             return page("Dashboard", None, div(), self.offline(engine, cx));
         }
@@ -209,7 +210,7 @@ impl Skie {
         )
     }
 
-    pub fn containers(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn containers(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
         self.gated(
@@ -229,13 +230,20 @@ impl Skie {
                         "Run an image from the Images page to see it here.",
                     );
                 }
+                let rows: Vec<serde_json::Value> = s
+                    .containers
+                    .iter()
+                    .map(|c| serde_json::to_value(c).unwrap_or_default())
+                    .collect();
+                let actions_width =
+                    220. + self.ext_menu_extra_width("dashboard/container", &rows, cx);
                 let cols = [
                     ("State", W::Fixed(110.)),
                     ("Name", W::Flex),
                     ("Image", W::Flex),
                     ("Ports", W::Fixed(150.)),
                     ("Created", W::Fixed(90.)),
-                    ("", W::Fixed(220.)),
+                    ("", W::Fixed(actions_width)),
                 ];
                 let mut visible: Vec<&Container> = s
                     .containers
@@ -290,14 +298,10 @@ impl Skie {
                                 ))
                         };
                         let delete = {
-                            let id = id.clone();
                             button(format!("rm-{}", c.id), "Delete", Kind::Danger, busy).on_click(
-                                run(
-                                    cx,
-                                    format!("Remove container {name}"),
-                                    key.clone(),
-                                    move |cl| cl.remove_container(&id, true),
-                                ),
+                                run(cx, format!("Remove container {name}"), key, move |cl| {
+                                    cl.remove_container(&id, true)
+                                }),
                             )
                         };
                         let open_id = c.id.clone();
@@ -311,7 +315,7 @@ impl Skie {
                                     .flex()
                                     .flex_col()
                                     .overflow_hidden()
-                                    .cursor_pointer()
+                                    .clickable()
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             this.go(Route::Container(open_id.clone()), window, cx);
@@ -320,7 +324,7 @@ impl Skie {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_color(theme::accent_hover())
+                                            .text_color(theme::accent_text())
                                             .child(c.name().to_owned()),
                                     )
                                     .child(
@@ -378,7 +382,7 @@ impl Skie {
         )
     }
 
-    pub fn container_detail(&self, id: &str, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn container_detail(&self, id: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back = button("back", "← Containers", Kind::Subtle, false).on_click(cx.listener(
             |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Containers), window, cx),
         ));
@@ -427,14 +431,16 @@ impl Skie {
         ));
         let cid = c.id.clone();
         let delete = button("d-delete", "Delete", Kind::Danger, busy).on_click({
-            let remove = run(
-                cx,
-                format!("Remove container {name}"),
-                key.clone(),
-                move |cl| cl.remove_container(&cid, true),
-            );
-            cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                remove(ev, window, cx);
+            let title = format!("Remove container {name}");
+            // One handler does both steps. Calling `run(..)`'s listener from inside this one
+            // would update `Skie` while it is already being updated, which gpui turns into a panic.
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let (title, key, cid) = (title.clone(), key.clone(), cid.clone());
+                this.engine.update(cx, |e, cx| {
+                    e.run_task(title, vec![key], cx, move |cl| {
+                        cl.remove_container(&cid, true)
+                    });
+                });
                 this.go(Route::Page(Page::Containers), window, cx);
             })
         });
@@ -460,7 +466,7 @@ impl Skie {
                     .py_1()
                     .rounded_md()
                     .text_sm()
-                    .cursor_pointer()
+                    .clickable()
                     .text_color(if active {
                         theme::text()
                     } else {
@@ -500,7 +506,7 @@ impl Skie {
                     .child(kv("Name", c.name()))
                     .child(kv("ID", c.id.clone()))
                     .child(kv("Image", c.image.clone()))
-                    .child(kv("Command", c.command.join(" ")))
+                    .child(kv("Command", fmt::command_line(&c.command)))
                     .child(kv(
                         "Ports",
                         if ports.is_empty() {
@@ -578,7 +584,7 @@ impl Skie {
     }
 
     /// The Logs tab: a follow toolbar above a virtualised, auto-scrolling list of lines.
-    fn container_logs(&self, cx: &Context<Self>) -> Div {
+    fn container_logs(&self, cx: &Context<'_, Self>) -> Div {
         let logs = &self.detail.logs;
         let (status, color) = match &logs.status {
             LogStatus::Loading => ("Connecting…".to_owned(), theme::text_dim()),
@@ -699,7 +705,7 @@ impl Skie {
             .child(body)
     }
 
-    pub fn images(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn images(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
         let pulling = self.transfers.read(cx).pulling();
@@ -735,6 +741,12 @@ impl Skie {
                 )
                 .child(self.search_box()),
             || {
+                let rows: Vec<serde_json::Value> = s
+                    .images
+                    .iter()
+                    .map(|i| serde_json::to_value(i).unwrap_or_default())
+                    .collect();
+                let actions_width = 230. + self.ext_menu_extra_width("dashboard/image", &rows, cx);
                 let cols = [
                     ("Repository", W::Flex),
                     ("Tag", W::Fixed(100.)),
@@ -742,7 +754,7 @@ impl Skie {
                     ("Size", W::Fixed(80.)),
                     ("Created", W::Fixed(80.)),
                     ("In use", W::Fixed(60.)),
-                    ("", W::Fixed(230.)),
+                    ("", W::Fixed(actions_width)),
                 ];
                 let mut visible: Vec<&Image> = s
                     .images
@@ -869,7 +881,7 @@ impl Skie {
         )
     }
 
-    pub fn machines(&self, _engine: &Engine, _cx: &Context<Self>) -> Div {
+    pub fn machines(&self, _engine: &Engine, _cx: &Context<'_, Self>) -> Div {
         div().size_full().child(self.machines_view.clone())
     }
 }

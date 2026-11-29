@@ -10,6 +10,10 @@ async function activate(context) {
       extensionApi.window.showInformationMessage('You have ' + containers.length + ' containers');
     }),
   );
+  // A system tray entry that runs the same command.
+  context.subscriptions.push(
+    extensionApi.tray.registerMenuItem({ id: 'say', label: 'Say hello', command: 'hello.say' }),
+  );
   console.log('hello activated');
 }
 

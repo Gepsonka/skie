@@ -4,6 +4,7 @@
 //! Support/skie` on macOS, `~/.config/skie` on Linux; `SKIE_CONFIG_DIR` overrides the folder).
 //! They are loaded once at startup into a GPUI global and written back on every change.
 
+use crate::ui::Clickable as _;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -40,22 +41,22 @@ pub enum Appearance {
 }
 
 impl Appearance {
-    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Appearance::System => "System",
-            Appearance::Light => "Light",
-            Appearance::Dark => "Dark",
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
         }
     }
 
     /// Whether the dark palette applies, given what the OS currently reports.
-    pub fn is_dark(self, system: WindowAppearance) -> bool {
+    pub const fn is_dark(self, system: WindowAppearance) -> bool {
         match self {
-            Appearance::Dark => true,
-            Appearance::Light => false,
-            Appearance::System => matches!(
+            Self::Dark => true,
+            Self::Light => false,
+            Self::System => matches!(
                 system,
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
@@ -120,13 +121,13 @@ impl Settings {
 
     /// Reads settings from `path`. A missing or unparsable file yields the defaults (a corrupt
     /// file is reported on stderr and left in place until the next save).
-    pub fn load_from(path: &Path) -> Settings {
+    pub fn load_from(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 eprintln!("skie: ignoring invalid {}: {e}", path.display());
-                Settings::default()
+                Self::default()
             }),
-            Err(_) => Settings::default(),
+            Err(_) => Self::default(),
         }
     }
 
@@ -151,7 +152,7 @@ impl Settings {
     }
 
     pub fn socket_override(&self) -> Option<PathBuf> {
-        non_empty(&self.socket_path).map(|s| PathBuf::from(s.strip_prefix("unix://").unwrap_or(s)))
+        non_empty(&self.socket_path).and_then(skie_podman::transport::parse_endpoint)
     }
 
     /// Proxy environment variables for `podman` invocations (both cases, as tools disagree).
@@ -233,7 +234,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) -> bool {
     true
 }
 
-fn mode(dark: bool) -> ThemeMode {
+const fn mode(dark: bool) -> ThemeMode {
     if dark {
         ThemeMode::Dark
     } else {
@@ -269,9 +270,9 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let s = get(cx).clone();
-        let input = |window: &mut Window, cx: &mut Context<Self>, value: &str, hint: &str| {
+        let input = |window: &mut Window, cx: &mut Context<'_, Self>, value: &str, hint: &str| {
             let (value, hint) = (value.to_owned(), hint.to_owned());
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -327,7 +328,7 @@ impl SettingsView {
     }
 
     /// Copies the input boxes into the persisted settings.
-    fn sync_inputs(&mut self, cx: &mut Context<Self>) {
+    fn sync_inputs(&mut self, cx: &mut Context<'_, Self>) {
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let (podman, socket) = (read(&self.podman), read(&self.socket));
         let (http, https, no_proxy) = (read(&self.http), read(&self.https), read(&self.no_proxy));
@@ -344,14 +345,14 @@ impl SettingsView {
     }
 
     /// Re-applies binary/proxy/socket overrides and reconnects to the engine.
-    fn apply_engine(&mut self, cx: &mut Context<Self>) {
+    fn apply_engine(&mut self, cx: &mut Context<'_, Self>) {
         let settings = get(cx).clone();
         apply_overrides(&settings);
-        self.engine.update(cx, |e, cx| e.reconnect(cx));
+        self.engine.update(cx, Engine::reconnect);
         cx.notify();
     }
 
-    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         update(cx, |s| *s = Settings::default());
         for state in [
             &self.podman,
@@ -368,7 +369,7 @@ impl SettingsView {
     }
 
     /// Applies tray / login-item changes and remembers a failure to show under the toggles.
-    fn apply_background(&mut self, cx: &mut Context<Self>) {
+    fn apply_background(&mut self, cx: &mut Context<'_, Self>) {
         self.background_note = background::settings_changed(cx).err();
         cx.notify();
     }
@@ -420,7 +421,7 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
         .py_1()
         .rounded_md()
         .text_xs()
-        .cursor_pointer()
+        .clickable()
         .border_1()
         .when(selected, |d| {
             d.bg(theme::accent())
@@ -472,7 +473,7 @@ fn field(label: &str, input: &Entity<InputState>, note: Option<(String, gpui::Rg
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let s = get(cx).clone();
 
         let appearance = div().flex().gap_2().children(Appearance::ALL.map(|a| {
@@ -510,7 +511,7 @@ impl Render for SettingsView {
             .children(Page::ALL.map(|p| {
                 chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
                     cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        update(cx, |s| s.startup_page = p.slug().to_owned());
+                        update(cx, |s| p.slug().clone_into(&mut s.startup_page));
                         cx.notify();
                     }),
                 )
@@ -591,10 +592,10 @@ impl Render for SettingsView {
                 format!(
                     "{} is not a file — {}",
                     want.display(),
-                    found.map_or("podman was not found".to_owned(), |f| format!(
-                        "falling back to {}",
-                        f.display()
-                    ))
+                    found.map_or_else(
+                        || "podman was not found".to_owned(),
+                        |f| format!("falling back to {}", f.display())
+                    )
                 ),
                 theme::amber(),
             )),
@@ -605,16 +606,17 @@ impl Render for SettingsView {
             (None, None) => Some(("Podman was not found on this machine".into(), theme::red())),
         };
         let socket_note = s.socket_override().map(|p| {
-            if p.exists() {
+            if skie_podman::transport::endpoint_exists(&p) {
                 (format!("Using {}", p.display()), theme::green())
             } else {
                 (format!("{} does not exist", p.display()), theme::amber())
             }
         });
 
-        let config_note = config_path()
-            .map(|p| format!("Saved automatically to {}", p.display()))
-            .unwrap_or_else(|| "No config directory available; settings are not persisted".into());
+        let config_note = config_path().map_or_else(
+            || "No config directory available; settings are not persisted".into(),
+            |p| format!("Saved automatically to {}", p.display()),
+        );
 
         let reset = ui::button("settings-reset", "Reset to defaults", Kind::Subtle, false)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reset(window, cx)));

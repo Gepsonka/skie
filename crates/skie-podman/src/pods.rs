@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// What the "Create pod" form edits.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PodSpec {
     pub name: String,
     /// `(host_port, container_port)` pairs, published on the pod's infra container over TCP.
@@ -116,6 +116,10 @@ impl Client {
     /// renamed out of the way, a replacement with the same name is created in the pod, and only
     /// then is the original removed (its volumes are kept). If creating the replacement fails the
     /// original is renamed back. Returns `(new_container_id, was_running)`.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "`serde_json::Value` indexing yields `Null` instead of panicking"
+    )]
     pub fn adopt_container(&self, container: &str, pod: &str) -> Result<(String, bool)> {
         let enc = url_encode(container);
         let inspect: Value = self.get_json(&format!("/libpod/containers/{enc}/json"))?;
@@ -164,6 +168,10 @@ impl Client {
     }
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`serde_json::Value` indexing yields `Null` instead of panicking"
+)]
 fn parse_play_report(body: &[u8]) -> Result<KubePlayReport> {
     let v: Value = serde_json::from_slice(body)?;
     let mut report = KubePlayReport::default();
@@ -248,7 +256,7 @@ pub(crate) fn adopt_spec(inspect: &Value, pod: &str) -> Result<Value> {
         };
         match mount["Type"].as_str() {
             Some("volume") => {
-                volumes.push(json!({"Name": mount["Name"], "Dest": dest, "Options": options}))
+                volumes.push(json!({"Name": mount["Name"], "Dest": dest, "Options": options}));
             }
             Some("bind") => mounts.push(
                 json!({"type": "bind", "source": mount["Source"], "destination": dest, "options": options}),
@@ -318,7 +326,7 @@ mod tests {
                 status: 500,
                 message,
             }) => {
-                assert_eq!(message, "pod p only has an infra container")
+                assert_eq!(message, "pod p only has an infra container");
             }
             other => panic!("unexpected: {other:?}"),
         }

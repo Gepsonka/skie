@@ -16,82 +16,82 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [
-        Kind::Container,
-        Kind::Pod,
-        Kind::Volume,
-        Kind::Network,
-        Kind::Kube,
-        Kind::Image,
-        Kind::Build,
+    pub const ALL: [Self; 7] = [
+        Self::Container,
+        Self::Pod,
+        Self::Volume,
+        Self::Network,
+        Self::Kube,
+        Self::Image,
+        Self::Build,
     ];
 
     /// File extension, without the dot.
-    pub fn ext(self) -> &'static str {
+    pub const fn ext(self) -> &'static str {
         match self {
-            Kind::Container => "container",
-            Kind::Pod => "pod",
-            Kind::Volume => "volume",
-            Kind::Network => "network",
-            Kind::Kube => "kube",
-            Kind::Image => "image",
-            Kind::Build => "build",
+            Self::Container => "container",
+            Self::Pod => "pod",
+            Self::Volume => "volume",
+            Self::Network => "network",
+            Self::Kube => "kube",
+            Self::Image => "image",
+            Self::Build => "build",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Kind::Container => "Container",
-            Kind::Pod => "Pod",
-            Kind::Volume => "Volume",
-            Kind::Network => "Network",
-            Kind::Kube => "Kube",
-            Kind::Image => "Image",
-            Kind::Build => "Build",
+            Self::Container => "Container",
+            Self::Pod => "Pod",
+            Self::Volume => "Volume",
+            Self::Network => "Network",
+            Self::Kube => "Kube",
+            Self::Image => "Image",
+            Self::Build => "Build",
         }
     }
 
     /// The `[Section]` that holds the kind's own keys.
-    pub fn section(self) -> &'static str {
+    pub const fn section(self) -> &'static str {
         self.label()
     }
 
-    pub fn from_file_name(name: &str) -> Option<Kind> {
+    pub fn from_file_name(name: &str) -> Option<Self> {
         let ext = name.rsplit_once('.')?.1;
-        Kind::ALL.into_iter().find(|k| k.ext() == ext)
+        Self::ALL.into_iter().find(|k| k.ext() == ext)
     }
 
     /// A key the kind cannot work without, if any.
-    fn required_key(self) -> Option<&'static str> {
+    const fn required_key(self) -> Option<&'static str> {
         match self {
-            Kind::Container | Kind::Image => Some("Image"),
-            Kind::Kube => Some("Yaml"),
-            Kind::Build => Some("ImageTag"),
-            Kind::Pod | Kind::Volume | Kind::Network => None,
+            Self::Container | Self::Image => Some("Image"),
+            Self::Kube => Some("Yaml"),
+            Self::Build => Some("ImageTag"),
+            Self::Pod | Self::Volume | Self::Network => None,
         }
     }
 
     /// Starter content for a new quadlet called `base` (no extension).
     pub fn template(self, base: &str) -> String {
         match self {
-            Kind::Container => format!(
+            Self::Container => format!(
                 "[Unit]\nDescription={base}\nAfter=network-online.target\n\n\
 [Container]\nImage=docker.io/library/nginx:alpine\nContainerName={base}\nPublishPort=8080:80\n\
 # Volume=%h/data:/data:Z\n# Environment=KEY=value\nAutoUpdate=registry\n\n\
 [Service]\nRestart=always\n\n[Install]\nWantedBy=default.target\n"
             ),
-            Kind::Pod => format!(
+            Self::Pod => format!(
                 "[Pod]\nPodName={base}\nPublishPort=8080:80\n\n[Install]\nWantedBy=default.target\n"
             ),
-            Kind::Volume => format!("[Volume]\nVolumeName={base}\n"),
-            Kind::Network => {
+            Self::Volume => format!("[Volume]\nVolumeName={base}\n"),
+            Self::Network => {
                 format!("[Network]\nNetworkName={base}\nSubnet=10.89.0.0/24\nGateway=10.89.0.1\n")
             }
-            Kind::Kube => format!(
+            Self::Kube => format!(
                 "[Unit]\nDescription={base}\n\n[Kube]\nYaml=%h/{base}.yaml\n\n[Install]\nWantedBy=default.target\n"
             ),
-            Kind::Image => "[Image]\nImage=docker.io/library/alpine:latest\n".to_owned(),
-            Kind::Build => format!(
+            Self::Image => "[Image]\nImage=docker.io/library/alpine:latest\n".to_owned(),
+            Self::Build => format!(
                 "[Build]\nImageTag=localhost/{base}:latest\nFile=%h/{base}/Containerfile\nSetWorkingDirectory=%h/{base}\n"
             ),
         }

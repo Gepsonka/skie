@@ -1,12 +1,17 @@
 //! The GPUI side: an entity owning the emulator and session, and an element that paints the grid.
 
-use futures::StreamExt;
+#![allow(
+    clippy::indexing_slicing,
+    reason = "paints the terminal grid: every index is a row/column inside the snapshot being drawn"
+)]
+
+use futures::StreamExt as _;
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, Element, ElementId, Entity, FocusHandle,
     Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, StrikethroughStyle, Style, Styled, Task, TextRun,
+    InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollWheelEvent, SharedString, StrikethroughStyle, Style, Styled as _, Task, TextRun,
     UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
 };
 use skie_podman::Client;
@@ -17,7 +22,7 @@ use crate::{
     session::{Session, SessionEvent},
 };
 
-const FONT_FAMILY: &str = "Menlo";
+const FONT_FAMILY: &str = crate::MONO_FONT;
 const FONT_SIZE: f32 = 12.5;
 const PADDING: f32 = 8.0;
 
@@ -44,7 +49,8 @@ pub struct TerminalView {
     origin: Point<Pixels>,
     scroll_remainder: f32,
     selecting: bool,
-    _task: Option<Task<()>>,
+    #[allow(dead_code, reason = "held only to keep the session task alive")]
+    session_task: Option<Task<()>>,
 }
 
 impl TerminalView {
@@ -52,7 +58,7 @@ impl TerminalView {
         client: Client,
         container: impl Into<String>,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
             client,
@@ -66,12 +72,27 @@ impl TerminalView {
             origin: point(px(0.), px(0.)),
             scroll_remainder: 0.0,
             selecting: false,
-            _task: None,
+            session_task: None,
         }
     }
 
+    /// The visible screen as text, one line per row with trailing blanks trimmed. For tests and
+    /// accessibility tooling; the view paints from the same grid.
+    pub fn screen_text(&self) -> String {
+        let snapshot = self.emu.snapshot();
+        (0..self.emu.rows())
+            .map(|row| snapshot.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Whether the shell session has ended (or never could start).
+    pub fn is_closed(&self) -> bool {
+        self.state == State::Closed
+    }
+
     /// Called from paint whenever the available pixels imply a grid size.
-    fn on_grid_size(&mut self, cols: usize, rows: usize, cx: &mut Context<Self>) {
+    fn on_grid_size(&mut self, cols: usize, rows: usize, cx: &mut Context<'_, Self>) {
         let resized = cols != self.emu.cols() || rows != self.emu.rows();
         if resized {
             self.emu.resize(cols, rows);
@@ -87,11 +108,11 @@ impl TerminalView {
         }
     }
 
-    fn connect(&mut self, cx: &mut Context<Self>) {
+    fn connect(&mut self, cx: &mut Context<'_, Self>) {
         self.state = State::Connecting;
         let (cols, rows) = (self.emu.cols() as u16, self.emu.rows() as u16);
         let (client, container) = (self.client.clone(), self.container.clone());
-        self._task = Some(cx.spawn(async move |this, cx| {
+        self.session_task = Some(cx.spawn(async move |this, cx| {
             let started = cx
                 .background_executor()
                 .spawn(async move { Session::start(&client, &container, cols, rows) })
@@ -171,7 +192,7 @@ impl TerminalView {
         self.emu.scroll_to_bottom();
     }
 
-    fn reconnect(&mut self, cx: &mut Context<Self>) {
+    fn reconnect(&mut self, cx: &mut Context<'_, Self>) {
         self.session = None;
         self.connect(cx);
     }
@@ -182,7 +203,7 @@ impl TerminalView {
         }
     }
 
-    fn paste(&mut self, cx: &mut Context<Self>) {
+    fn paste(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             let bytes = keys::paste_bytes(&text, self.emu.modes());
             self.emu.scroll_to_bottom();
@@ -191,7 +212,7 @@ impl TerminalView {
         }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<'_, Self>) {
         let ks = &ev.keystroke;
         if ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
             match ks.key.as_str() {
@@ -241,7 +262,7 @@ impl TerminalView {
         )
     }
 
-    fn on_scroll(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<'_, Self>) {
         let line_height = self.cell.1;
         let dy = f32::from(ev.delta.pixel_delta(line_height).y) / f32::from(line_height);
         self.scroll_remainder += dy;
@@ -274,7 +295,7 @@ impl Focusable for TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus);
         }
@@ -337,7 +358,7 @@ impl Render for TerminalView {
 }
 
 fn to_hsla(c: Rgb) -> Hsla {
-    gpui::rgb(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32).into()
+    gpui::rgb((u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)).into()
 }
 
 fn font(bold: bool, italic: bool) -> Font {
@@ -409,17 +430,16 @@ impl Element for TerminalElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        (): &mut (),
         window: &mut Window,
         cx: &mut App,
     ) -> Prepaint {
         let font_size = px(FONT_SIZE);
-        let text_system = window.text_system().clone();
+        let text_system = std::sync::Arc::clone(window.text_system());
         let font_id = text_system.resolve_font(&font(false, false));
         let cell_w = text_system
             .advance(font_id, font_size, 'm')
-            .map(|s| s.width)
-            .unwrap_or(px(7.5));
+            .map_or(px(7.5), |s| s.width);
         let cell_h = (font_size * 1.32).round();
         let cols = ((f32::from(bounds.size.width) / f32::from(cell_w)) as usize).max(2);
         let rows = ((f32::from(bounds.size.height) / f32::from(cell_h)) as usize).max(1);
@@ -443,20 +463,20 @@ impl Element for TerminalElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut (),
-        pre: &mut Prepaint,
+        (): &mut (),
+        prepaint: &mut Prepaint,
         window: &mut Window,
         cx: &mut App,
     ) {
         let palette = self.view.read(cx).emu.palette().clone();
         let default_bg = palette.background;
         let font_size = px(FONT_SIZE);
-        let (cw, ch) = (pre.cell_w, pre.cell_h);
-        let snap = &mut pre.snapshot;
+        let (cw, ch) = (prepaint.cell_w, prepaint.cell_h);
+        let snap = &mut prepaint.snapshot;
 
         // A focused block cursor is drawn as an inverted cell; otherwise as an outline below.
         if let Some(cur) = snap.cursor
-            && pre.focused
+            && prepaint.focused
             && cur.shape == Cursor::Block
         {
             let cell = &mut snap.cells[cur.row * snap.cols + cur.col];
@@ -465,7 +485,7 @@ impl Element for TerminalElement {
         }
 
         for row in 0..snap.rows {
-            let y = pre.origin.y + ch * row as f32;
+            let y = prepaint.origin.y + ch * row as f32;
             let cells = &snap.cells[row * snap.cols..(row + 1) * snap.cols];
 
             // Backgrounds: merge runs of equal colour into one quad.
@@ -478,7 +498,7 @@ impl Element for TerminalElement {
                 }
                 if bg != default_bg {
                     let b = Bounds {
-                        origin: point(pre.origin.x + cw * start as f32, y),
+                        origin: point(prepaint.origin.x + cw * start as f32, y),
                         size: size(cw * (col - start) as f32, ch),
                     };
                     window.paint_quad(fill(b, to_hsla(bg)));
@@ -498,14 +518,14 @@ impl Element for TerminalElement {
                 let mut text = String::new();
                 let mut runs: Vec<TextRun> = Vec::new();
                 if wide {
-                    push_cell(&mut text, &mut runs, &cells[col]);
+                    push_cell(&mut text, &mut runs, cells[col]);
                     col += 2;
                 } else {
                     while col < cells.len()
                         && !cells[col].spacer
                         && !cells.get(col + 1).is_some_and(|c| c.spacer)
                     {
-                        push_cell(&mut text, &mut runs, &cells[col]);
+                        push_cell(&mut text, &mut runs, cells[col]);
                         col += 1;
                     }
                 }
@@ -518,20 +538,25 @@ impl Element for TerminalElement {
                     &runs,
                     Some(if wide { cw * 2.0 } else { cw }),
                 );
-                let _ = shaped.paint(point(pre.origin.x + cw * start as f32, y), ch, window, cx);
+                let _ = shaped.paint(
+                    point(prepaint.origin.x + cw * start as f32, y),
+                    ch,
+                    window,
+                    cx,
+                );
             }
         }
 
         if let Some(cur) = snap.cursor {
             let b = Bounds {
                 origin: point(
-                    pre.origin.x + cw * cur.col as f32,
-                    pre.origin.y + ch * cur.row as f32,
+                    prepaint.origin.x + cw * cur.col as f32,
+                    prepaint.origin.y + ch * cur.row as f32,
                 ),
                 size: size(cw, ch),
             };
             let color = to_hsla(palette.cursor);
-            match (cur.shape, pre.focused) {
+            match (cur.shape, prepaint.focused) {
                 (Cursor::Block, false) => {
                     window.paint_quad(outline(b, color, BorderStyle::Solid));
                 }
@@ -555,7 +580,7 @@ impl Element for TerminalElement {
     }
 }
 
-fn push_cell(text: &mut String, runs: &mut Vec<TextRun>, cell: &Cell) {
+fn push_cell(text: &mut String, runs: &mut Vec<TextRun>, cell: Cell) {
     let ch = if cell.ch == '\0' { ' ' } else { cell.ch };
     let color = to_hsla(cell.fg);
     let len = ch.len_utf8();

@@ -1,6 +1,7 @@
 //! The Registries page: image search on Docker Hub / Quay with pull-from-results, plus the
 //! credentials stored in the system keychain that authenticate pulls and pushes.
 
+use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Entity, FontWeight, Window, div, prelude::*};
 use gpui_component::{
     Icon, IconName,
@@ -60,7 +61,7 @@ pub struct Registries {
 }
 
 impl Registries {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search for an image…"));
         let host =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. quay.io or docker.io"));
@@ -85,7 +86,7 @@ impl Registries {
         }
     }
 
-    pub fn run_search(&mut self, client: Option<Client>, cx: &mut Context<Self>) {
+    pub fn run_search(&mut self, client: Option<Client>, cx: &mut Context<'_, Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             return;
@@ -121,7 +122,7 @@ impl Registries {
         .detach();
     }
 
-    pub fn save_credential(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_credential(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.saving {
             return;
         }
@@ -157,7 +158,7 @@ impl Registries {
         .detach();
     }
 
-    pub fn remove_credential(&mut self, registry: String, cx: &mut Context<Self>) {
+    pub fn remove_credential(&mut self, registry: String, cx: &mut Context<'_, Self>) {
         cx.spawn(async move |this, cx| {
             let name = registry.clone();
             let result = cx
@@ -179,7 +180,7 @@ impl Registries {
 }
 
 impl Skie {
-    pub fn registries_page(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn registries_page(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let tab_button = |tab: Tab, label: &str| {
             let active = r.tab == tab;
@@ -191,7 +192,7 @@ impl Skie {
                 .py_1()
                 .rounded_md()
                 .text_sm()
-                .cursor_pointer()
+                .clickable()
                 .text_color(if active {
                     theme::text()
                 } else {
@@ -239,7 +240,7 @@ impl Skie {
         )
     }
 
-    fn search_tab(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    fn search_tab(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let choice = |which: SearchRegistry, label: &str| {
             let active = r.registry == which;
@@ -310,7 +311,7 @@ impl Skie {
                                 t == s.name
                             })
                         });
-                        let name = reference.clone();
+                        let name = reference;
                         table_row()
                             .child(text_cell(cols[0].1, s.name.clone()))
                             .child(text_cell(cols[1].1, s.description.clone()))
@@ -339,7 +340,7 @@ impl Skie {
                                         this.engine.update(cx, |e, cx| {
                                             e.run_op(key, cx, move |c| {
                                                 pull_with_credentials(&c, &name)
-                                            })
+                                            });
                                         });
                                     },
                                 )),
@@ -359,7 +360,7 @@ impl Skie {
             .child(results)
     }
 
-    fn credentials_tab(&self, cx: &Context<Self>) -> Div {
+    fn credentials_tab(&self, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let cols = [
             ("Registry", W::Flex),
@@ -475,7 +476,7 @@ impl Skie {
     }
 
     /// Starts a search with the current engine connection.
-    pub fn search_registry(&self, cx: &mut Context<Self>) {
+    pub fn search_registry(&self, cx: &mut Context<'_, Self>) {
         let client = self.engine.read(cx).client();
         self.registries.update(cx, |r, cx| r.run_search(client, cx));
     }

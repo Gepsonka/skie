@@ -74,11 +74,52 @@ container details page; entries for `dashboard/image` appear on every image row.
 with the container or image (the engine's JSON object) as its first argument. `title` overrides the
 command's own title. Entries whose command the extension never registered are hidden.
 
+An entry can carry a `when` clause, evaluated for each row, to show it only where it applies:
+
+```json
+"dashboard/container": [
+  { "command": "acme.shell", "title": "Open shell", "when": "containerState == 'running'" },
+  { "command": "acme.logs", "when": "containerLabel.acme.managed == 'true' && !isWindows" }
+]
+```
+
+A clause is a boolean expression: `'text'` / `"text"`, number, `true` and `false` literals; context
+keys; `==`, `!=`, `<`, `<=`, `>`, `>=`; `!`, `&&`, `||` (loosest) and parentheses. A key that is not
+in the context is undefined: falsy, equal to nothing, so `missing != 'x'` holds. A bare value is
+truthy when it is `true`, a non-empty string or a non-zero number. A clause that does not parse
+hides its entry (the reason is on `ExtensionInfo::menus`).
+
+Context keys for every menu: `os` (`windows`, `macos`, `linux`), `isWindows`, `isMac`, `isLinux`.
+
+| Menu | Keys |
+| --- | --- |
+| `dashboard/container` | `containerName`, `containerImage`, `containerState` (`running`, `paused`, `created`, `exited` or `other`), `containerRunning`, `containerPod`, `containerLabel.<label name>` |
+| `dashboard/image` | `imageName`, `imageId`, `imageSize` (bytes), `imageInUse`, `imageDangling` |
+
 ### Status area
 
 `window.createStatusBarItem()` items are shown in the sidebar footer. Set `item.command` to make an
-item clickable, and `item.tooltip` for hover text. GPUI 0.2 has no system tray API, so there is no
-tray icon; the footer is the status/tray area for now.
+item clickable, and `item.tooltip` for hover text. The footer is always available; for the system
+tray (macOS and Windows; Linux has none), see below.
+
+### Tray menu items
+
+`tray.registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` adds an entry to the
+system tray menu, between the Podman machine toggles and **Quit Skie**, ordered by extension and then
+`id`. Clicking it runs `command` (default: the item's `id`) from the same extension. Setting
+`checked` to `true` or `false` makes it a check item. Registering an `id` again replaces the entry.
+The call returns a disposable with `update({ label, enabled, checked, visible, command })` to change
+the entry later and `dispose()` to remove it. A disabled item cannot be clicked, and an extension's
+items disappear when it is disabled, uninstalled or reloaded.
+
+```js
+const toggle = api.tray.registerMenuItem({ id: 'proxy', label: 'Use proxy', checked: false });
+api.commands.registerCommand('proxy', () => {
+  toggle.update({ checked: !state.on });
+});
+```
+
+Tray items are not available to WASM guests yet.
 
 ### Providers on the Dashboard
 
@@ -94,6 +135,7 @@ their container connections and, when the extension registered a lifecycle, Star
 | `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage` |
 | `provider` | `createProvider({ id, name, status })` returning `{ status, updateStatus, onDidUpdateStatus, registerLifecycle({ start, stop, status? }), registerContainerProviderConnection({ name, status(), endpoint: { socketPath } }), setContainerProviderConnectionFactory, dispose }` |
 | `configuration` | `getConfiguration(section?)` with `get(key, default)`, `has`, `update`; `onDidChangeConfiguration` (events have `affectsConfiguration(section)`) |
+| `tray` | `registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` returning a disposable with `update(patch)` |
 | `env` | `isMac`, `isLinux`, `isWindows`, `openExternal` |
 | top level | `Disposable`, `EventEmitter`, `version` |
 
@@ -148,5 +190,4 @@ arguments beyond the JSON array passed to `execute-command`.
 ## Not yet supported
 
 Registry/auth providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
-Node built-ins, the Podman Desktop catalog, a system tray icon, `when` clauses in menus, zstd image
-layers.
+Node built-ins, the Podman Desktop catalog, tray items for WASM guests, zstd image layers.

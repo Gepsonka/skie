@@ -15,7 +15,6 @@ pub use update::{UpdateInfo, check_for_update};
 pub fn data_dir() -> std::path::PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
     home.join(".skie")
 }

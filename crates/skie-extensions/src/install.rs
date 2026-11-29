@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashMap,
-    io::Read,
+    io::Read as _,
     path::{Component, Path, PathBuf},
 };
 
@@ -161,6 +161,10 @@ fn read_tar(bytes: &[u8], mut keep: impl FnMut(&str) -> bool) -> Result<Files, S
 }
 
 /// Layer blob names in order, from `manifest.json` (docker) or `index.json` (OCI layout).
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`serde_json::Value` indexing yields `Null` instead of panicking"
+)]
 fn layer_names(files: &Files) -> Result<Vec<String>, String> {
     if let Some(manifest) = files.get("manifest.json") {
         let v: serde_json::Value =
@@ -199,7 +203,7 @@ fn layer_names(files: &Files) -> Result<Vec<String>, String> {
             l["digest"]
                 .as_str()
                 .map(blob)
-                .ok_or_else(|| "layer without a digest".to_string())
+                .ok_or_else(|| "layer without a digest".to_owned())
         })
         .collect()
 }
@@ -382,7 +386,7 @@ mod tests {
     }
 
     fn gzip(data: &[u8]) -> Vec<u8> {
-        use std::io::Write;
+        use std::io::Write as _;
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         e.write_all(data).unwrap();
         e.finish().unwrap()

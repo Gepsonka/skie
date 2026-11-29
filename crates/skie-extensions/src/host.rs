@@ -18,6 +18,7 @@ use crate::{
     install,
     manifest::{Kind, Manifest},
     state::Store,
+    when::{Context as WhenContext, When},
 };
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -36,16 +37,16 @@ pub enum Level {
 impl Level {
     pub(crate) fn parse(s: &str) -> Self {
         match s {
-            "info" => Level::Info,
-            "warning" | "warn" => Level::Warning,
-            "error" => Level::Error,
-            _ => Level::Log,
+            "info" => Self::Info,
+            "warning" | "warn" => Self::Warning,
+            "error" => Self::Error,
+            _ => Self::Log,
         }
     }
 }
 
 /// Things extensions do that the UI should react to.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
     /// `window.showInformationMessage` and friends.
     Message {
@@ -68,10 +69,23 @@ pub enum HostEvent {
         command: String,
         visible: bool,
     },
+    /// `tray.registerMenuItem`: an entry for the system tray menu. A later event with the same
+    /// `id` replaces it; `visible: false` removes it.
+    TrayItem {
+        extension: String,
+        id: String,
+        label: String,
+        enabled: bool,
+        /// `Some` makes it a check item.
+        checked: Option<bool>,
+        /// Command to run when the item is clicked.
+        command: String,
+        visible: bool,
+    },
     OpenExternal {
         uri: String,
     },
-    /// The extension was deactivated (disabled, uninstalled, reloaded); drop its status items.
+    /// The extension was deactivated (disabled, uninstalled, reloaded); drop its status and tray items.
     Stopped {
         extension: String,
     },
@@ -103,6 +117,19 @@ pub struct MenuInfo {
     pub command: String,
     pub title: String,
     pub registered: bool,
+    /// The parsed `when` clause, if the entry has a valid one.
+    pub when: Option<When>,
+    /// Why the entry's `when` clause was rejected; such an entry is never shown.
+    pub when_error: Option<String>,
+}
+
+impl MenuInfo {
+    /// Whether the entry should be offered for a row described by `context`.
+    pub fn is_visible(&self, context: &WhenContext) -> bool {
+        self.registered
+            && self.when_error.is_none()
+            && self.when.as_ref().is_none_or(|w| w.eval(context))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,20 +230,25 @@ pub fn default_extensions_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SKIE_EXTENSIONS_DIR") {
         return PathBuf::from(dir);
     }
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".skie/extensions"))
-        .unwrap_or_else(|| PathBuf::from(".skie/extensions"))
+    skie_podman::home_dir().map_or_else(
+        || PathBuf::from(".skie/extensions"),
+        |h| h.join(".skie").join("extensions"),
+    )
 }
 
 const STOPPED: &str = "extension host stopped";
 
 impl ExtensionHost {
     /// Spawns the host thread and loads every extension found directly under `dir`.
+    #[allow(
+        clippy::expect_used,
+        reason = "the host cannot work without its thread"
+    )]
     pub fn start(dir: PathBuf, engine: EngineProvider) -> (Self, Receiver<HostEvent>) {
         let (requests, inbox) = mpsc::channel::<Request>();
         let (events_tx, events_rx) = mpsc::channel::<HostEvent>();
         let thread_dir = dir.clone();
-        let thread_engine = engine.clone();
+        let thread_engine = Arc::clone(&engine);
         thread::Builder::new()
             .name("skie-extensions".into())
             .spawn(move || {
@@ -283,7 +315,7 @@ impl ExtensionHost {
         &self,
         make: impl FnOnce(Sender<Result<T, String>>) -> Request,
     ) -> Result<T, String> {
-        self.ask(make).unwrap_or_else(|| Err(STOPPED.to_string()))
+        self.ask(make).unwrap_or_else(|| Err(STOPPED.to_owned()))
     }
 
     /// The extensions directory this host manages.
@@ -420,6 +452,10 @@ struct HostState {
 }
 
 impl HostState {
+    #[allow(
+        clippy::expect_used,
+        reason = "the QuickJS runtime is required for the host to work at all"
+    )]
     fn new(dir: PathBuf, engine: EngineProvider, events: Sender<HostEvent>) -> Self {
         let store = Arc::new(Mutex::new(Store::load(&dir)));
         Self {
@@ -445,7 +481,7 @@ impl HostState {
         self.store = Arc::new(Mutex::new(Store::load(&self.dir)));
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(&self.dir)
             .map(|rd| {
-                rd.filter_map(|e| e.ok())
+                rd.filter_map(Result::ok)
                     .map(|e| e.path())
                     .filter(|p| {
                         let hidden = p
@@ -542,10 +578,10 @@ impl HostState {
         let bridge = Bridge {
             extension: ext_id,
             events: self.events.clone(),
-            engine: self.engine.clone(),
-            shared: shared.clone(),
-            store: self.store.clone(),
-            pending_config: self.pending_config.clone(),
+            engine: Arc::clone(&self.engine),
+            shared: Arc::clone(&shared),
+            store: Arc::clone(&self.store),
+            pending_config: Arc::clone(&self.pending_config),
         };
         let activated = match manifest.kind() {
             Kind::JavaScript => self.activate_js(&manifest, dir, bridge),
@@ -590,7 +626,7 @@ impl HostState {
             let host = Function::new(ctx.clone(), move |name: String, args: String| {
                 bridge.call(&name, &args)
             })
-            .map_err(|e| describe(&ctx, e))?;
+            .map_err(|e| describe(&ctx, &e))?;
             let platform = if cfg!(target_os = "macos") {
                 "macos"
             } else if cfg!(windows) {
@@ -598,28 +634,32 @@ impl HostState {
             } else {
                 "linux"
             };
-            let prelude: Function = ctx.eval(PRELUDE).map_err(|e| describe(&ctx, e))?;
-            let sdk: rquickjs::Object = prelude
+            let prelude: Function<'_> = ctx.eval(PRELUDE).map_err(|e| describe(&ctx, &e))?;
+            let sdk: rquickjs::Object<'_> = prelude
                 .call((host, platform, dir.display().to_string()))
-                .map_err(|e| describe(&ctx, e))?;
+                .map_err(|e| describe(&ctx, &e))?;
             ctx.globals()
                 .set("__sdk", sdk)
-                .map_err(|e| describe(&ctx, e))?;
+                .map_err(|e| describe(&ctx, &e))?;
             Ok(())
         })?;
         // Load + activate. The source is passed as a JS string value rather than spliced into code.
         context.with(|ctx| -> Result<(), String> {
-            let sdk: rquickjs::Object =
-                ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
-            let load: Function = sdk.get("load").map_err(|e| describe(&ctx, e))?;
+            let sdk: rquickjs::Object<'_> =
+                ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+            let load: Function<'_> = sdk.get("load").map_err(|e| describe(&ctx, &e))?;
             load.call::<_, ()>((source,))
-                .map_err(|e| describe(&ctx, e))?;
-            let activate: Function = sdk.get("activate").map_err(|e| describe(&ctx, e))?;
-            activate.call::<_, ()>(()).map_err(|e| describe(&ctx, e))
+                .map_err(|e| describe(&ctx, &e))?;
+            let activate: Function<'_> = sdk.get("activate").map_err(|e| describe(&ctx, &e))?;
+            activate.call::<_, ()>(()).map_err(|e| describe(&ctx, &e))
         })?;
         Ok(Code::Js(context))
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "`self.wasm` is assigned a few lines above"
+    )]
     fn activate_wasm(
         &mut self,
         manifest: &Manifest,
@@ -653,10 +693,11 @@ impl HostState {
         for l in &self.loaded {
             if let Code::Js(ctx) = &l.code {
                 let _ = ctx.with(|ctx| -> Result<(), String> {
-                    let sdk: rquickjs::Object =
-                        ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
-                    let f: Function = sdk.get("configChanged").map_err(|e| describe(&ctx, e))?;
-                    f.call::<_, ()>((key,)).map_err(|e| describe(&ctx, e))
+                    let sdk: rquickjs::Object<'_> =
+                        ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+                    let f: Function<'_> =
+                        sdk.get("configChanged").map_err(|e| describe(&ctx, &e))?;
+                    f.call::<_, ()>((key,)).map_err(|e| describe(&ctx, &e))
                 });
             }
         }
@@ -704,20 +745,29 @@ impl HostState {
                     .iter()
                     .flat_map(|(menu, items)| {
                         items.iter().map(|m| {
-                            let title = if !m.title.is_empty() {
-                                m.title.clone()
-                            } else {
+                            let title = if m.title.is_empty() {
                                 commands
                                     .iter()
                                     .find(|c| c.id == m.command)
-                                    .map(|c| c.title.clone())
-                                    .unwrap_or_else(|| m.command.clone())
+                                    .map_or_else(|| m.command.clone(), |c| c.title.clone())
+                            } else {
+                                m.title.clone()
+                            };
+                            let (when, when_error) = if m.when.trim().is_empty() {
+                                (None, None)
+                            } else {
+                                match When::parse(&m.when) {
+                                    Ok(w) => (Some(w), None),
+                                    Err(e) => (None, Some(e.to_string())),
+                                }
                             };
                             MenuInfo {
                                 menu: menu.clone(),
                                 command: m.command.clone(),
                                 title,
                                 registered: registered.contains(&m.command),
+                                when,
+                                when_error,
                             }
                         })
                     })
@@ -789,12 +839,12 @@ impl HostState {
         }
         let result = match &ext.code {
             Code::Js(context) => context.with(|ctx| {
-                let sdk: rquickjs::Object =
-                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
-                let execute: Function = sdk.get("execute").map_err(|e| describe(&ctx, e))?;
+                let sdk: rquickjs::Object<'_> =
+                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+                let execute: Function<'_> = sdk.get("execute").map_err(|e| describe(&ctx, &e))?;
                 execute
                     .call::<_, ()>((command, args.to_string()))
-                    .map_err(|e| describe(&ctx, e))
+                    .map_err(|e| describe(&ctx, &e))
             }),
             Code::Wasm(w) => w
                 .borrow_mut()
@@ -822,11 +872,11 @@ impl HostState {
         }
         let result = match &ext.code {
             Code::Js(context) => context.with(|ctx| {
-                let sdk: rquickjs::Object =
-                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, e))?;
-                let f: Function = sdk.get("lifecycle").map_err(|e| describe(&ctx, e))?;
+                let sdk: rquickjs::Object<'_> =
+                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+                let f: Function<'_> = sdk.get("lifecycle").map_err(|e| describe(&ctx, &e))?;
                 f.call::<_, ()>((provider, action))
-                    .map_err(|e| describe(&ctx, e))
+                    .map_err(|e| describe(&ctx, &e))
             }),
             Code::Wasm(w) => w
                 .borrow_mut()
@@ -898,7 +948,7 @@ impl HostState {
     }
 }
 
-pub(crate) fn describe(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
+pub(crate) fn describe(ctx: &Ctx<'_>, err: &rquickjs::Error) -> String {
     if matches!(err, rquickjs::Error::Exception) {
         let caught = ctx.catch();
         if let Some(ex) = caught.as_exception() {

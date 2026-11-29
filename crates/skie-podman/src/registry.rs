@@ -96,7 +96,7 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
-    pub fn is_official(&self) -> bool {
+    pub const fn is_official(&self) -> bool {
         !self.official.is_empty()
     }
 
@@ -133,10 +133,10 @@ pub enum SearchRegistry {
 }
 
 impl SearchRegistry {
-    pub fn host(self) -> &'static str {
+    pub const fn host(self) -> &'static str {
         match self {
-            SearchRegistry::DockerHub => "docker.io",
-            SearchRegistry::Quay => "quay.io",
+            Self::DockerHub => "docker.io",
+            Self::Quay => "quay.io",
         }
     }
 
@@ -148,8 +148,8 @@ impl SearchRegistry {
             return q.to_owned();
         }
         match self {
-            SearchRegistry::DockerHub => q.to_owned(),
-            SearchRegistry::Quay => format!("quay.io/{q}"),
+            Self::DockerHub => q.to_owned(),
+            Self::Quay => format!("quay.io/{q}"),
         }
     }
 }
@@ -293,17 +293,25 @@ impl SecretStore for MemoryStore {
     fn set(&self, account: &str, secret: &str) -> Result<()> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(account.to_owned(), secret.to_owned());
         Ok(())
     }
 
     fn get(&self, account: &str) -> Result<Option<String>> {
-        Ok(self.0.lock().unwrap().get(account).cloned())
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(account)
+            .cloned())
     }
 
     fn delete(&self, account: &str) -> Result<()> {
-        self.0.lock().unwrap().remove(account);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(account);
         Ok(())
     }
 }
@@ -331,7 +339,7 @@ impl Credentials<KeyringStore> {
 pub fn default_index_path() -> PathBuf {
     std::env::var_os("SKIE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".skie")))
+        .or_else(|| crate::home_dir().map(|h| h.join(".skie")))
         .unwrap_or_else(|| PathBuf::from(".skie"))
         .join("registries.json")
 }
@@ -516,14 +524,14 @@ mod tests {
 
     /// Serves one canned response on a unix socket and returns the raw request it received.
     fn serve_once(name: &str, response: &'static str) -> (Client, std::thread::JoinHandle<String>) {
-        use std::io::{Read, Write};
-        let path = std::env::temp_dir().join(format!("skie-r-{name}-{}.sock", std::process::id()));
+        use std::io::{Read as _, Write as _};
+        let path = crate::transport::test_endpoint(&format!("r-{name}"));
         let _ = fs::remove_file(&path);
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = crate::transport::Listener::bind(&path).unwrap();
         let client = Client::new(&path);
         let handle = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 8192];
+            let (mut conn, ()) = listener.accept().unwrap();
+            let mut buf = [0_u8; 8192];
             let n = conn.read(&mut buf).unwrap();
             conn.write_all(response.as_bytes()).unwrap();
             let _ = fs::remove_file(&path);

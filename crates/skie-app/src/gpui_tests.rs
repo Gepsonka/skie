@@ -2,6 +2,19 @@
 //! scripted fake Podman API (see `test_support`). They cover state flow (connect, actions,
 //! failures), routing, keyboard shortcuts, the command palette, and clicks on real elements.
 
+#![allow(
+    unsafe_code,
+    reason = "one test sets an environment variable before starting any forward; see its SAFETY comment"
+)]
+#![allow(
+    clippy::unused_async,
+    reason = "`#[gpui::test]` functions must be async"
+)]
+#![allow(
+    clippy::needless_pass_by_ref_mut,
+    reason = "gpui test contexts are passed as `&mut` by the test macro"
+)]
+
 use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
 
 use crate::{
@@ -423,12 +436,11 @@ async fn an_empty_image_is_rejected_by_the_run_form(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
     go(&h, &mut vcx, Route::Run(String::new()));
-    h.skie
-        .update_in(&mut vcx, |s, window, cx| s.submit_run(window, cx));
+    h.skie.update_in(&mut vcx, super::app::Skie::submit_run);
     vcx.run_until_parked();
     assert!(!fake.saw("POST /libpod/containers/create"));
     h.engine.read_with(&vcx, |e, _| {
-        assert!(e.last_error.is_some(), "a validation error is shown")
+        assert!(e.last_error.is_some(), "a validation error is shown");
     });
     assert!(matches!(route(&h, &mut vcx), Route::Run(_)));
 }
@@ -482,7 +494,7 @@ async fn selecting_rows_shows_the_bulk_bar_and_removes_them(cx: &mut TestAppCont
     );
     // The selection is cleared once the action starts.
     h.skie.read_with(&vcx, |s, _| {
-        assert!(s.lists.selected(crate::sort::List::Containers).is_empty())
+        assert!(s.lists.selected(crate::sort::List::Containers).is_empty());
     });
 }
 
@@ -548,7 +560,7 @@ async fn failed_tasks_show_on_the_tasks_page_and_can_be_cleared(cx: &mut TestApp
     click(&mut vcx, "tasks-clear");
     vcx.run_until_parked();
     h.engine.read_with(&vcx, |e, _| {
-        assert!(e.tasks.is_empty(), "finished tasks are cleared")
+        assert!(e.tasks.is_empty(), "finished tasks are cleared");
     });
 }
 
@@ -588,7 +600,7 @@ async fn an_unnamed_pod_is_rejected(cx: &mut TestAppContext) {
     let (h, mut vcx) = open_skie(cx, &fake);
     go(&h, &mut vcx, Route::PodCreate);
     h.skie
-        .update_in(&mut vcx, |s, window, cx| s.submit_pod_create(window, cx));
+        .update_in(&mut vcx, super::app::Skie::submit_pod_create);
     vcx.run_until_parked();
     assert!(!fake.saw("POST /libpod/pods/create"));
 }
@@ -713,6 +725,43 @@ async fn extensions_page_lists_an_extension_and_runs_its_command(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn clicking_an_extension_tray_item_runs_its_command(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let extensions = h.skie.read_with(&vcx, |s, _| s.extensions.clone());
+
+    // The hello extension registers a tray item when it activates.
+    wait_until(cx, "the tray item to be registered", |cx| {
+        cx.read_entity(&extensions, |e, _| {
+            e.tray_items
+                .contains_key(&("skie.hello".to_owned(), "say".to_owned()))
+        })
+    });
+    let item = extensions.read_with(&vcx, |e, _| {
+        e.tray_items[&("skie.hello".to_owned(), "say".to_owned())].clone()
+    });
+    assert_eq!(item.label, "Say hello");
+    assert_eq!(item.command, "hello.say");
+    assert!(item.enabled);
+
+    // Clicking it (what the tray menu does) runs the command.
+    extensions.update(&mut vcx, |e, cx| e.run_tray_item("skie.hello", "say", cx));
+    wait_until(cx, "the command's message", |cx| {
+        cx.read_entity(&extensions, |e, _| {
+            e.notices
+                .iter()
+                .any(|n| n.text.contains("Hello from the extension!"))
+        })
+    });
+
+    // An unknown item does nothing.
+    let before = extensions.read_with(&vcx, |e, _| e.notices.len());
+    extensions.update(&mut vcx, |e, cx| e.run_tray_item("skie.hello", "nope", cx));
+    vcx.run_until_parked();
+    assert_eq!(extensions.read_with(&vcx, |e, _| e.notices.len()), before);
+}
+
+#[gpui::test]
 async fn the_palette_lists_and_runs_extension_commands(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
@@ -807,7 +856,7 @@ async fn quadlets_page_lists_installed_quadlets_and_starts_one(cx: &mut TestAppC
         ("web.container", DEMO, false),
         ("data.volume", "[Volume]\n", false),
     ]));
-    let (_h, mut vcx) = quadlet_app(cx, shell.clone());
+    let (_h, mut vcx) = quadlet_app(cx, std::sync::Arc::clone(&shell));
     wait_for_element(cx, &mut vcx, "qd-open-web.container");
     assert!(vcx.debug_bounds("qd-open-data.volume").is_some());
 
@@ -824,7 +873,7 @@ async fn quadlets_page_lists_installed_quadlets_and_starts_one(cx: &mut TestAppC
 async fn creating_a_quadlet_writes_the_file_and_opens_it(cx: &mut TestAppContext) {
     use crate::test_support::fake_quadlets::FakeShell;
     let shell = std::sync::Arc::new(FakeShell::default());
-    let (h, mut vcx) = quadlet_app(cx, shell.clone());
+    let (h, mut vcx) = quadlet_app(cx, std::sync::Arc::clone(&shell));
     wait_for_element(cx, &mut vcx, "quadlet-create");
 
     click(&mut vcx, "quadlet-create");
@@ -859,7 +908,7 @@ async fn creating_a_quadlet_writes_the_file_and_opens_it(cx: &mut TestAppContext
 async fn editing_and_saving_a_quadlet_rewrites_it(cx: &mut TestAppContext) {
     use crate::test_support::fake_quadlets::FakeShell;
     let shell = std::sync::Arc::new(FakeShell::with(&[("web.container", DEMO, false)]));
-    let (h, mut vcx) = quadlet_app(cx, shell.clone());
+    let (h, mut vcx) = quadlet_app(cx, std::sync::Arc::clone(&shell));
     wait_for_element(cx, &mut vcx, "qd-open-web.container");
     click(&mut vcx, "qd-open-web.container");
     let view = h.skie.read_with(&vcx, |s, _| s.quadlets.clone());
@@ -871,7 +920,7 @@ async fn editing_and_saving_a_quadlet_rewrites_it(cx: &mut TestAppContext) {
     vcx.update(|window, cx| {
         let ed = view.read(cx).editor.clone();
         ed.update(cx, |s, cx| {
-            s.set_value("[Container]\nImage=docker.io/library/nginx\n", window, cx)
+            s.set_value("[Container]\nImage=docker.io/library/nginx\n", window, cx);
         });
     });
     vcx.run_until_parked();
@@ -906,7 +955,7 @@ async fn editing_and_saving_a_quadlet_rewrites_it(cx: &mut TestAppContext) {
 async fn deleting_a_quadlet_needs_a_second_click(cx: &mut TestAppContext) {
     use crate::test_support::fake_quadlets::FakeShell;
     let shell = std::sync::Arc::new(FakeShell::with(&[("web.container", DEMO, true)]));
-    let (_h, mut vcx) = quadlet_app(cx, shell.clone());
+    let (_h, mut vcx) = quadlet_app(cx, std::sync::Arc::clone(&shell));
     wait_for_element(cx, &mut vcx, "qd-delete-web.container");
 
     click(&mut vcx, "qd-delete-web.container");
@@ -951,7 +1000,7 @@ fn kube_tab(
 async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
-    let (_h, mut vcx) = kube_app(cx, kubectl.clone());
+    let (_h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
     wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
 
     click(&mut vcx, "kube-open-pod-api-0");
@@ -987,7 +1036,7 @@ async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppConte
 async fn kubernetes_delete_needs_a_second_click_and_pins_the_namespace(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
-    let (_h, mut vcx) = kube_app(cx, kubectl.clone());
+    let (_h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
     wait_for_element(cx, &mut vcx, "kube-delete-pod-api-0");
 
     click(&mut vcx, "kube-delete-pod-api-0");
@@ -1010,7 +1059,7 @@ async fn kubernetes_delete_needs_a_second_click_and_pins_the_namespace(cx: &mut 
 async fn kubernetes_deployments_scale_and_restart(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
-    let (_h, mut vcx) = kube_app(cx, kubectl.clone());
+    let (_h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
     kube_tab(cx, &mut vcx, "Deployments", "kube-scale-up-api");
 
     click(&mut vcx, "kube-scale-up-api");
@@ -1036,7 +1085,7 @@ async fn kubernetes_deployments_scale_and_restart(cx: &mut TestAppContext) {
 async fn kubernetes_namespaces_can_be_created_and_deleted(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
-    let (h, mut vcx) = kube_app(cx, kubectl.clone());
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
     kube_tab(cx, &mut vcx, "Namespaces", "kube-ns-create");
 
     let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
@@ -1067,7 +1116,7 @@ async fn kubernetes_namespaces_can_be_created_and_deleted(cx: &mut TestAppContex
 async fn kubernetes_apply_yaml_validates_then_confirms(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
-    let (h, mut vcx) = kube_app(cx, kubectl.clone());
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
     kube_tab(cx, &mut vcx, "Apply YAML", "kube-apply-ns-web");
 
     let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
@@ -1119,10 +1168,14 @@ fn cluster_app(
     let podman = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &podman);
     vcx.update(|_, cx| {
+        // The page only lists contexts once it finds a kubectl; don't depend on the host having one.
+        cx.set_global(crate::kube::KubectlOverride(std::sync::Arc::new(
+            crate::test_support::fake_kube::FakeKubectl::default(),
+        )));
         cx.set_global(crate::kube::ClusterOverride(
-            std::sync::Arc::new(Shared(fake.clone())),
+            std::sync::Arc::new(Shared(std::sync::Arc::clone(&fake))),
             std::sync::Arc::new(FakeVm(fake)),
-        ))
+        ));
     });
     go(&h, &mut vcx, Route::Page(Page::Kubernetes));
     (h, vcx)
@@ -1132,7 +1185,7 @@ fn cluster_app(
 async fn enabling_kubernetes_creates_the_cluster_and_selects_its_context(cx: &mut TestAppContext) {
     use crate::test_support::fake_cluster::FakeCluster;
     let fake = std::sync::Arc::new(FakeCluster::default());
-    let (_h, mut vcx) = cluster_app(cx, fake.clone());
+    let (_h, mut vcx) = cluster_app(cx, std::sync::Arc::clone(&fake));
     wait_for_element(cx, &mut vcx, "k8s-enable");
 
     click(&mut vcx, "k8s-enable");
@@ -1194,7 +1247,7 @@ async fn kubernetes_asks_before_restarting_the_machine(cx: &mut TestAppContext) 
     use crate::test_support::fake_cluster::FakeCluster;
     let fake = std::sync::Arc::new(FakeCluster::default());
     *fake.prereq.lock().unwrap() = "missing";
-    let (_h, mut vcx) = cluster_app(cx, fake.clone());
+    let (_h, mut vcx) = cluster_app(cx, std::sync::Arc::clone(&fake));
     wait_for_element(cx, &mut vcx, "k8s-enable");
 
     click(&mut vcx, "k8s-enable");
@@ -1209,6 +1262,8 @@ async fn kubernetes_asks_before_restarting_the_machine(cx: &mut TestAppContext) 
     assert!(!fake.saw("pull"));
 }
 
+// The stand-in kubectl is a shell script.
+#[cfg(unix)]
 #[gpui::test]
 async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
@@ -1263,9 +1318,9 @@ async fn images_can_be_loaded_into_the_local_cluster(cx: &mut TestAppContext) {
     let (h, mut vcx) = open_skie(cx, &podman);
     vcx.update(|_, cx| {
         cx.set_global(crate::kube::ClusterOverride(
-            std::sync::Arc::new(Shared(fake.clone())),
-            std::sync::Arc::new(FakeVm(fake.clone())),
-        ))
+            std::sync::Arc::new(Shared(std::sync::Arc::clone(&fake))),
+            std::sync::Arc::new(FakeVm(std::sync::Arc::clone(&fake))),
+        ));
     });
     // The Kubernetes view reads the cluster state when its page first renders.
     go(&h, &mut vcx, Route::Page(Page::Kubernetes));
@@ -1282,4 +1337,404 @@ async fn images_can_be_loaded_into_the_local_cluster(cx: &mut TestAppContext) {
         vcx.run_until_parked();
         fake.saw("import docker.io/library/nginx:alpine")
     });
+}
+
+#[gpui::test]
+async fn deleting_from_the_container_page_removes_it_and_returns_to_the_list(
+    cx: &mut TestAppContext,
+) {
+    // Regression: the handler used to call one `cx.listener` from inside another, which made
+    // gpui panic with "cannot update Skie while it is already being updated".
+    let fake = FakePodman::healthy();
+    fake.route("DELETE", &format!("/libpod/containers/{WEB}"), 200, "[]");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-delete");
+    click(&mut vcx, "d-delete");
+    wait_until(cx, "the delete request", |_| {
+        fake.saw(&format!("DELETE /libpod/containers/{WEB}"))
+    });
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Containers));
+}
+
+#[gpui::test]
+async fn deleting_from_the_pod_page_removes_it_and_returns_to_the_list(cx: &mut TestAppContext) {
+    // Same regression as for containers: nested listeners panic with a double update of `Skie`.
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/pods/json",
+        200,
+        r#"[{"Id":"cccccccccccc2222","Name":"stack","Status":"Running","Containers":[]}]"#,
+    );
+    fake.route("DELETE", "/libpod/pods/cccccccccccc2222", 200, "{}");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Pod("cccccccccccc2222".into()));
+    wait_for_element(cx, &mut vcx, "pd-delete");
+    click(&mut vcx, "pd-delete");
+    wait_until(cx, "the delete request", |_| {
+        fake.saw("DELETE /libpod/pods/cccccccccccc2222")
+    });
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Pods));
+}
+
+// ---- Window chrome ---------------------------------------------------------------------------
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+async fn title_bar_offers_minimise_maximise_and_close(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (_h, mut vcx) = open_skie(cx, &fake);
+    for id in ["window-minimize", "window-maximize", "window-close"] {
+        wait_for_element(cx, &mut vcx, id);
+    }
+    // (`zoom`/`minimize` are not implemented by gpui's test platform; they are checked on the real app.)
+    // Closing removes the window.
+    assert!(!cx.windows().is_empty());
+    click(&mut vcx, "window-close");
+    cx.run_until_parked();
+    assert!(
+        cx.windows().is_empty(),
+        "the close button should close the window"
+    );
+}
+
+// ---- Play Kube -------------------------------------------------------------------------------
+
+const KUBE_YAML: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: demo\nspec:\n  containers:\n    - name: web\n      image: nginx\n";
+
+#[gpui::test]
+async fn play_kube_posts_the_yaml_and_reports_what_was_created(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/play/kube",
+        200,
+        r#"{"Pods":[{"ID":"pod1","Containers":["c1","c2"]}],"Volumes":[{"Name":"v1"}]}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::PlayKube);
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.res.kube_form.as_ref().expect("the play-kube form opens");
+        assert!(form.start, "pods start by default");
+        form.yaml
+            .update(cx, |i, cx| i.set_value(KUBE_YAML, window, cx));
+        s.submit_play_kube(window, cx);
+    });
+    wait_until(cx, "the play request", |_| {
+        fake.saw("POST /libpod/play/kube?start=true")
+    });
+    // The YAML goes out unchanged, and the report is shown on the Pods page.
+    assert_eq!(
+        fake.body_of("POST /libpod/play/kube").as_deref(),
+        Some(KUBE_YAML)
+    );
+    wait_until(cx, "the Pods page with the report", |cx| {
+        cx.read_entity(&h.skie, |s, _| {
+            s.res.notice.as_deref() == Some("Created 1 pod, 2 containers and 1 volume")
+        })
+    });
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Pods));
+}
+
+#[gpui::test]
+async fn play_kube_can_create_without_starting_and_shows_per_container_errors(
+    cx: &mut TestAppContext,
+) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/play/kube",
+        200,
+        r#"{"Pods":[{"ID":"pod1","Containers":["c1"],"ContainerErrors":["web: image not found"]}]}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::PlayKube);
+    wait_for_element(cx, &mut vcx, "kube-start");
+
+    // Untick "Start pods after creating them".
+    click(&mut vcx, "kube-start");
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.res.kube_form.as_ref().unwrap();
+        assert!(!form.start);
+        form.yaml
+            .update(cx, |i, cx| i.set_value(KUBE_YAML, window, cx));
+    });
+    click(&mut vcx, "kube-go");
+    wait_until(cx, "the play request without start", |_| {
+        fake.saw("POST /libpod/play/kube?start=false")
+    });
+    wait_until(cx, "the error to be reported", |cx| {
+        cx.read_entity(&h.skie, |s, _| {
+            s.res
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Errors: web: image not found"))
+        })
+    });
+}
+
+#[gpui::test]
+async fn play_kube_rejects_empty_yaml_without_calling_podman(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::PlayKube);
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.res.kube_form.as_ref().unwrap();
+        form.yaml
+            .update(cx, |i, cx| i.set_value("  \n", window, cx));
+        s.submit_play_kube(window, cx);
+    });
+    vcx.run_until_parked();
+    assert!(!fake.saw("POST /libpod/play/kube"));
+    let error = h
+        .engine
+        .read_with(&vcx, |e, _| e.last_error.clone().unwrap_or_default());
+    assert!(error.contains("Paste some Kubernetes YAML"), "{error:?}");
+    assert_eq!(
+        route(&h, &mut vcx),
+        Route::PlayKube,
+        "the form stays open so nothing typed is lost"
+    );
+}
+
+// ---- Podman machines --------------------------------------------------------------------------
+
+const MACHINES: &str = r#"[
+  {"Name":"skie-t-a","Default":true,"Running":true,"VMType":"wsl","CPUs":4,"Memory":"4294967296","DiskSize":"107374182400"},
+  {"Name":"skie-t-b","Default":false,"Running":false,"VMType":"wsl","CPUs":2,"Memory":"2147483648","DiskSize":"53687091200"},
+  {"Name":"skie-t-c","Default":false,"Running":false,"VMType":"wsl","CPUs":2,"Memory":"2147483648","DiskSize":"53687091200"},
+  {"Name":"skie-t-d","Default":false,"Running":false,"VMType":"wsl","CPUs":2,"Memory":"2147483648","DiskSize":"53687091200"}
+]"#;
+
+/// Every machine action runs the `podman` CLI; the tests point Skie at a fake one that records the
+/// calls (see `test_support::fake_cli`), so nothing touches real machines. Platforms without
+/// machines (Linux runs Podman natively) have nothing to test here.
+#[gpui::test]
+async fn the_machines_page_drives_the_podman_cli(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cli;
+    if !skie_podman::machine::machines_supported() {
+        return;
+    }
+    let _machines = fake_cli::exclusive();
+    fake_cli::set_machines(MACHINES);
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    crate::test_support::assert_fake_podman();
+    go(&h, &mut vcx, Route::Page(Page::Machines));
+    for m in ["a", "b", "c", "d"] {
+        wait_for_element(cx, &mut vcx, leak(format!("machine-toggle-skie-t-{m}")));
+    }
+
+    // Each action gets its own machine so one running operation never disables another's button.
+    // Stop the running machine.
+    click(&mut vcx, "machine-toggle-skie-t-a");
+    wait_until(cx, "machine stop", |_| {
+        fake_cli::saw("machine stop", "skie-t-a")
+    });
+    // Start a stopped one.
+    click(&mut vcx, "machine-toggle-skie-t-b");
+    wait_until(cx, "machine start", |_| {
+        fake_cli::saw("machine start", "skie-t-b")
+    });
+    // Make another the default connection ("Set default" is offered only on non-defaults).
+    assert!(
+        vcx.debug_bounds("machine-default-skie-t-a").is_none(),
+        "the default machine has no Set default button"
+    );
+    click(&mut vcx, "machine-default-skie-t-c");
+    wait_until(cx, "the default connection to change", |_| {
+        fake_cli::saw("system connection default", "skie-t-c")
+    });
+    // Removing needs a second, explicit click.
+    click(&mut vcx, "machine-remove-skie-t-d");
+    wait_for_element(cx, &mut vcx, "machine-confirm-skie-t-d");
+    assert!(
+        !fake_cli::saw("machine rm", "skie-t-d"),
+        "the first click only asks"
+    );
+    click(&mut vcx, "machine-confirm-skie-t-d");
+    wait_until(cx, "machine rm", |_| {
+        fake_cli::saw("machine rm", "skie-t-d")
+    });
+    assert!(fake_cli::saw("machine rm --force", "skie-t-d"));
+
+    fake_cli::set_machines("[]");
+}
+
+#[gpui::test]
+async fn creating_a_machine_validates_the_form_then_runs_machine_init(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cli;
+    if !skie_podman::machine::machines_supported() {
+        return;
+    }
+    let _machines = fake_cli::exclusive();
+    fake_cli::set_machines("[]");
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    crate::test_support::assert_fake_podman();
+    go(&h, &mut vcx, Route::Page(Page::Machines));
+    wait_for_element(cx, &mut vcx, "machine-new");
+    click(&mut vcx, "machine-new");
+    let view = h.skie.read_with(&vcx, |s, _| s.machines_view.clone());
+    assert!(view.read_with(&vcx, |v, _| v.form_is_open()));
+
+    // A name Podman would reject is refused before anything runs.
+    view.update_in(&mut vcx, |v, window, cx| {
+        v.fill_and_submit("not a valid name!", 2, 2048, 20, window, cx);
+    });
+    let error = view.read_with(&vcx, |v, _| v.form_error().map(str::to_owned));
+    assert!(error.is_some(), "an invalid name is reported in the form");
+    assert!(!fake_cli::saw("machine init", "not a valid name"));
+
+    view.update_in(&mut vcx, |v, window, cx| {
+        v.fill_and_submit("skie-t-new", 2, 2048, 20, window, cx);
+    });
+    wait_until(cx, "machine init", |_| {
+        fake_cli::saw("machine init", "skie-t-new")
+    });
+    let init = fake_cli::calls()
+        .into_iter()
+        .find(|c| c.starts_with("machine init") && c.contains("skie-t-new"))
+        .unwrap();
+    assert!(
+        init.contains("--cpus=2")
+            && init.contains("--memory=2048")
+            && init.contains("--disk-size=20"),
+        "{init}"
+    );
+    // The form closes once the operation is under way.
+    assert!(!view.read_with(&vcx, |v, _| v.form_is_open()));
+}
+
+// ---- Container terminal -----------------------------------------------------------------------
+
+#[gpui::test]
+async fn the_terminal_tab_opens_a_shell_and_forwards_keystrokes(cx: &mut TestAppContext) {
+    use crate::app::DetailTab;
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        &format!("/libpod/containers/{WEB}/exec"),
+        201,
+        r#"{"Id":"exec1"}"#,
+    );
+    fake.hijack("POST", "/libpod/exec/exec1/start", "/ # ");
+    fake.route("POST", "/libpod/exec/exec1/resize", 200, "");
+    fake.route(
+        "GET",
+        "/libpod/exec/exec1/json",
+        200,
+        r#"{"Running":false,"ExitCode":0}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    h.skie
+        .update(&mut vcx, |s, cx| s.set_tab(DetailTab::Terminal, cx));
+    vcx.run_until_parked();
+    let term = h
+        .skie
+        .read_with(&vcx, |s, _| s.detail.terminal.clone())
+        .expect("a running container gets a terminal");
+
+    // The shell is created, started with an upgrade, and its prompt reaches the screen.
+    wait_until(cx, "the exec session to start", |_| {
+        fake.saw(&format!("POST /libpod/containers/{WEB}/exec"))
+            && fake.saw("POST /libpod/exec/exec1/start")
+    });
+    wait_until(cx, "the prompt", |cx| {
+        cx.read_entity(&term, |t, _| t.screen_text().contains("/ #"))
+    });
+
+    // Keystrokes go to the shell (the fake echoes them back, like a tty would).
+    vcx.simulate_keystrokes("l s enter");
+    wait_until(cx, "the shell to receive the keystrokes", |_| {
+        fake.typed().contains("ls")
+    });
+    wait_until(cx, "the echo on screen", |cx| {
+        cx.read_entity(&term, |t, _| t.screen_text().contains("ls"))
+    });
+    assert!(
+        fake.typed().ends_with('\r'),
+        "enter is a carriage return: {:?}",
+        fake.typed()
+    );
+}
+
+#[gpui::test]
+async fn a_stopped_container_has_no_terminal(cx: &mut TestAppContext) {
+    use crate::app::DetailTab;
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(DB.into()));
+    h.skie
+        .update(&mut vcx, |s, cx| s.set_tab(DetailTab::Terminal, cx));
+    vcx.run_until_parked();
+    assert!(
+        h.skie.read_with(&vcx, |s, _| s.detail.terminal.is_none()),
+        "only running containers get a shell"
+    );
+    assert!(!fake.saw(&format!("POST /libpod/containers/{DB}/exec")));
+}
+
+// ---- Keyboard access ---------------------------------------------------------------------------
+
+/// Presses Enter or Space the way the platform does. GPUI activates a focused element on the key
+/// *release*, which `simulate_keystrokes` (key-down only) never sends.
+fn activate(vcx: &mut VisualTestContext, key: &str) {
+    vcx.simulate_keystrokes(key);
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).expect("a valid key"),
+    });
+}
+
+#[gpui::test]
+async fn tab_reaches_sidebar_entries_and_enter_activates_them(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.run_until_parked();
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Dashboard));
+
+    // Tab order follows the page: the palette box first, then the sidebar entries top to bottom
+    // (Dashboard, Containers, ...). Three tabs land on Containers; Enter opens it.
+    vcx.simulate_keystrokes("tab tab tab");
+    activate(&mut vcx, "enter");
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Containers));
+
+    // Space activates too, and Shift+Tab walks backwards: one step back is Dashboard.
+    vcx.simulate_keystrokes("shift-tab");
+    activate(&mut vcx, "space");
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Dashboard));
+}
+
+#[gpui::test]
+async fn buttons_are_tab_stops_that_enter_can_press(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("POST", &format!("/libpod/containers/{DB}/start"), 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(DB.into()));
+    wait_for_element(cx, &mut vcx, "d-start");
+
+    // Count the Tab presses from a clean slate until Enter lands on Start. Earlier stops (the
+    // sidebar) navigate away when pressed, so each attempt starts from the page again.
+    let mut pressed = false;
+    for tabs in 1..60 {
+        go(&h, &mut vcx, Route::Container(DB.into()));
+        h.skie
+            .update_in(&mut vcx, |s, window, _| s.focus.focus(window));
+        vcx.run_until_parked();
+        for _ in 0..tabs {
+            vcx.simulate_keystrokes("tab");
+        }
+        activate(&mut vcx, "enter");
+        // The request goes out from a background task.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        vcx.run_until_parked();
+        if fake.saw(&format!("POST /libpod/containers/{DB}/start")) {
+            pressed = true;
+            break;
+        }
+    }
+    assert!(pressed, "the Start button is reachable by Tab and Enter");
 }
