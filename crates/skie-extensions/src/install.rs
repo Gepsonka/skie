@@ -217,7 +217,15 @@ fn decompress(blob: &[u8]) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("bad gzip layer: {e}"))?;
         Ok(out)
     } else if blob.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        Err("zstd-compressed layers are not supported; push the image with gzip layers".into())
+        let decoder = ruzstd::decoding::StreamingDecoder::new(blob)
+            .map_err(|e| format!("bad zstd layer: {e}"))?;
+        let mut out = Vec::new();
+        // Same cap as gzip: a small, hostile layer must not inflate without bound.
+        decoder
+            .take(4 * MAX_FILE)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("bad zstd layer: {e}"))?;
+        Ok(out)
     } else {
         Ok(blob.to_vec())
     }
@@ -443,6 +451,64 @@ mod tests {
         extract_image_archive(&archive, &dest).unwrap();
         assert!(dest.join("package.json").is_file());
         let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+    }
+
+    fn zstd(data: &[u8]) -> Vec<u8> {
+        ruzstd::encoding::compress_to_vec(data, ruzstd::encoding::CompressionLevel::Fastest)
+    }
+
+    #[test]
+    fn extracts_oci_and_docker_archives_with_zstd_layers() {
+        let layer = zstd(&tar_of(&[
+            ("extension/package.json", PKG),
+            ("extension/main.js", b"exports.activate = () => {};"),
+        ]));
+        assert!(layer.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]), "zstd magic");
+        let oci = tar_of(&[
+            ("index.json", br#"{"manifests":[{"digest":"sha256:aa"}]}"#),
+            ("blobs/sha256/aa", br#"{"layers":[{"digest":"sha256:bb"}]}"#),
+            ("blobs/sha256/bb", &layer),
+        ]);
+        let dest = tmp("zstd-oci").join("out");
+        extract_image_archive(&oci, &dest).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("main.js")).unwrap(),
+            "exports.activate = () => {};"
+        );
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+
+        // A zstd layer after a gzip one: mixed compression is legal.
+        let base = gzip(&tar_of(&[
+            ("extension/package.json", PKG),
+            ("extension/main.js", b"old"),
+        ]));
+        let top = zstd(&tar_of(&[("extension/main.js", b"new")]));
+        let docker = tar_of(&[
+            (
+                "manifest.json",
+                br#"[{"Layers":["l1.tar.gz","l2.tar.zst"]}]"#,
+            ),
+            ("l1.tar.gz", &base),
+            ("l2.tar.zst", &top),
+        ]);
+        let dest = tmp("zstd-docker").join("out");
+        extract_image_archive(&docker, &dest).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("main.js")).unwrap(),
+            "new"
+        );
+        let _ = std::fs::remove_dir_all(dest.parent().unwrap());
+    }
+
+    #[test]
+    fn corrupt_zstd_layers_are_errors_not_panics() {
+        let mut bad = vec![0x28, 0xb5, 0x2f, 0xfd];
+        bad.extend_from_slice(b"definitely not a frame");
+        let err = decompress(&bad).unwrap_err();
+        assert!(err.contains("zstd"), "{err}");
+        // Truncated real data fails cleanly too.
+        let good = zstd(&vec![7_u8; 10_000]);
+        assert!(decompress(&good[..good.len() / 2]).is_err());
     }
 
     #[test]

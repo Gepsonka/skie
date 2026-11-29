@@ -22,8 +22,8 @@ Open the **Extensions** page:
 - **Install from image** pulls an OCI image through the Podman engine, exports it (`podman save`
   semantics, `docker-archive`; `oci-archive` with gzip layers also works) and unpacks the `/extension`
   tree of every layer, in order, honouring whiteouts, into the extensions directory. This is the same
-  layout Podman Desktop extension images use (`/extension/package.json` + files). zstd layers are
-  not supported yet. The engine must be running to install from an image.
+  layout Podman Desktop extension images use (`/extension/package.json` + files). Layers may be gzip,
+  zstd (decoded in pure Rust, capped like gzip) or uncompressed. The engine must be running to install from an image.
 - **Disable / Enable** deactivates or reactivates an extension and remembers the choice.
 - **Uninstall** (asks to confirm) deactivates the extension and deletes its folder.
 - Dropping a folder into the extensions directory and pressing **Reload** still works.
@@ -194,4 +194,4 @@ arguments beyond the JSON array passed to `execute-command`.
 ## Not yet supported
 
 Registry/auth providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
-Node built-ins, the Podman Desktop catalog, tray items for WASM guests, zstd image layers.
+Node built-ins, the Podman Desktop catalog.
