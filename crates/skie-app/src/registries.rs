@@ -407,6 +407,52 @@ impl Skie {
                 )
                 .child(Input::new(input))
         };
+        let suggestions = self.extensions.read(cx).suggested_registries();
+        let suggested = (!suggestions.is_empty()).then(|| {
+            crate::ui::card()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Suggested by extensions"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(suggestions.into_iter().map(|s| {
+                            let url = s.url.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    button(
+                                        format!("reg-suggest-{}", s.url),
+                                        &format!("{} ({})", s.name, s.url),
+                                        Kind::Subtle,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            let url = url.clone();
+                                            this.registries.update(cx, |r, cx| {
+                                                r.host.update(cx, |input, cx| {
+                                                    input.set_value(url, window, cx);
+                                                });
+                                            });
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::text_faint())
+                                        .child(format!("from {}", s.extension)),
+                                )
+                        })),
+                )
+        });
         let notice = r.notice.as_ref().map(|n| {
             let (color, text) = match n {
                 Notice::Ok(t) => (theme::green(), t.clone()),
@@ -464,6 +510,7 @@ impl Skie {
                             ),
                     ),
             )
+            .children(suggested)
             .children(notice)
             .child(if rows.is_empty() {
                 empty(

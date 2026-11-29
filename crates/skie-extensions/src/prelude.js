@@ -115,6 +115,16 @@
       },
       onDidChangeConfiguration: configEvents.event,
     },
+    registry: {
+      // Offers a registry on the Registries page (`{ name, url }`, `url` is the host). Disposing
+      // withdraws it. Credentials are still entered by the user and kept in the keychain.
+      suggestRegistry(suggestion) {
+        const s = suggestion || {};
+        const url = String(s.url || '');
+        call('suggestRegistry', { name: String(s.name || url), url });
+        return new Disposable(() => call('removeRegistrySuggestion', { url }));
+      },
+    },
     provider: {
       createProvider(options) {
         options = options || {};

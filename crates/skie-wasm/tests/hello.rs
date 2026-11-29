@@ -73,6 +73,7 @@ fn activate_registers_commands_status_and_provider() {
         "registerProvider",
         "registerLifecycle",
         "trayItem",
+        "suggestRegistry",
     ] {
         assert!(
             names.iter().any(|n| n == expected),

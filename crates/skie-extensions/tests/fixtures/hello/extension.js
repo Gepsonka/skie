@@ -14,6 +14,10 @@ async function activate(context) {
   context.subscriptions.push(
     extensionApi.tray.registerMenuItem({ id: 'say', label: 'Say hello', command: 'hello.say' }),
   );
+  // A registry for the Registries page.
+  context.subscriptions.push(
+    extensionApi.registry.suggestRegistry({ name: 'Hello Registry', url: 'registry.hello.example:5000' }),
+  );
   console.log('hello activated');
 }
 

@@ -14,7 +14,7 @@ mod manifest;
 mod state;
 pub mod when;
 
-pub use bridge::{ConnectionInfo, ProviderInfo};
+pub use bridge::{ConnectionInfo, ProviderInfo, RegistrySuggestion};
 pub use host::{
     CommandInfo, ConfigField, ConfigKind, EngineProvider, ExtState, ExtensionHost, ExtensionInfo,
     HostEvent, Level, MenuInfo, default_extensions_dir,

@@ -336,6 +336,61 @@ fn menu_entries_honour_their_when_clauses() {
 }
 
 #[test]
+fn registry_suggestions_are_listed_validated_and_withdrawn() {
+    let root = tmp("registries");
+    let exts = root.join("exts");
+    let dir = exts.join("demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("package.json"), DEMO_MANIFEST).unwrap();
+    fs::write(
+        dir.join("main.js"),
+        "
+const api = require('@podman-desktop/api');
+exports.activate = (ctx) => {
+  ctx.subscriptions.push(api.commands.registerCommand('demo.greet', () => {}));
+  api.registry.suggestRegistry({ name: 'Acme', url: 'registry.acme.test' });
+  // Same host again: replaces the entry instead of duplicating it.
+  api.registry.suggestRegistry({ name: 'Acme Corp', url: 'registry.acme.test' });
+  api.registry.suggestRegistry({ url: 'ghcr.test:5000' });
+  const gone = api.registry.suggestRegistry({ name: 'Temp', url: 'temp.test' });
+  gone.dispose();
+  try { api.registry.suggestRegistry({ name: 'Bad', url: 'https://bad.test/path' }); }
+  catch (e) { api.commands.registerCommand('demo.rejected', () => {}); }
+};
+",
+    )
+    .unwrap();
+    let (host, _events) = start(&exts);
+    let info = find(&host, "acme.demo");
+    assert_eq!(info.state, ExtState::Active, "{:?}", info.state);
+    let seen: Vec<_> = info
+        .registries
+        .iter()
+        .map(|r| (r.name.as_str(), r.url.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("Acme Corp", "registry.acme.test"),
+            // No name: the host stands in for it.
+            ("ghcr.test:5000", "ghcr.test:5000"),
+        ]
+    );
+    // The URL with a scheme was rejected, which the extension saw as an exception.
+    assert!(
+        find(&host, "acme.demo")
+            .commands
+            .iter()
+            .any(|c| c.id == "demo.rejected")
+    );
+
+    // Disabling the extension withdraws everything it suggested.
+    host.set_enabled("acme.demo", false).unwrap();
+    assert!(find(&host, "acme.demo").registries.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn tray_menu_items_are_announced_updated_and_removed() {
     let root = tmp("tray");
     let exts = root.join("exts");
@@ -586,6 +641,12 @@ fn wasm_extensions_can_add_tray_items_and_follow_configuration() {
         })
         .collect();
     assert_eq!(status, vec!["Salut".to_owned()]);
+
+    // The guest suggested a registry on activation.
+    let info = find(&host, &id);
+    assert_eq!(info.registries.len(), 1);
+    assert_eq!(info.registries[0].name, "Hello Registry");
+    assert_eq!(info.registries[0].url, "registry.hello.example:5000");
 
     // Other keys are ignored by this guest.
     host.set_config("something.else", json!(1)).ok();

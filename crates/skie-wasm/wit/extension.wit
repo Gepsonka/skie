@@ -57,6 +57,10 @@ interface host {
   /// Marks a provider as supporting start/stop; the host then calls `provider-lifecycle`.
   register-lifecycle: func(provider-id: string);
   dispose-provider: func(id: string);
+  /// Offers a registry on the Registries page. `url` is the registry host (`ghcr.io`,
+  /// `registry.example.com:5000`), not a URL with a scheme.
+  suggest-registry: func(name: string, url: string);
+  remove-registry-suggestion: func(url: string);
 }
 
 /// Container engine calls. List functions return the engine JSON (same shape as the JS API).

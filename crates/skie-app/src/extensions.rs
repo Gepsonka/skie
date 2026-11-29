@@ -36,6 +36,13 @@ pub struct TrayItem {
     pub command: String,
 }
 
+/// A registry suggested by an active extension, and which extension that was.
+pub struct SuggestedRegistry {
+    pub extension: String,
+    pub name: String,
+    pub url: String,
+}
+
 pub struct Extensions {
     host: ExtensionHost,
     pub dir: PathBuf,
@@ -69,6 +76,24 @@ impl Extensions {
             next_notice: 0,
             _events: task,
         }
+    }
+
+    /// Registries the active extensions suggest, sorted by name, without duplicate hosts.
+    pub fn suggested_registries(&self) -> Vec<SuggestedRegistry> {
+        let mut out: Vec<SuggestedRegistry> = Vec::new();
+        for ext in self.list.iter().filter(|e| e.is_active()) {
+            for r in &ext.registries {
+                if !out.iter().any(|o| o.url == r.url) {
+                    out.push(SuggestedRegistry {
+                        extension: ext.name.clone(),
+                        name: r.name.clone(),
+                        url: r.url.clone(),
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
     }
 
     /// Polls the host's event channel; cheap (a non-blocking `try_recv` every 150 ms).

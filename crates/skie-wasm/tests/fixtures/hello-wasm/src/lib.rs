@@ -41,6 +41,7 @@ impl Guest for Hello {
             visible: true,
         });
         host::register_command("hello-wasm.loud");
+        host::suggest_registry("Hello Registry", "registry.hello.example:5000");
         host::set_tray_item(&TrayItem {
             id: "hello-wasm.say".into(),
             label: "Say hello (WASM)".into(),

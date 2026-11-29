@@ -126,6 +126,16 @@ Tray items are not available to WASM guests yet.
 Providers created by extensions appear in a **Providers** card on the Dashboard with their status,
 their container connections and, when the extension registered a lifecycle, Start/Stop buttons.
 
+### Suggested registries
+
+`registry.suggestRegistry({ name, url })` offers a registry on the **Registries** page (Credentials
+tab, "Suggested by extensions"); clicking it fills the *Registry* field so the user only adds a
+username and password. `url` is the registry host (`ghcr.io`, `registry.example.com:5000`), not a
+URL with a scheme; a bad value throws. Calling it again with the same host replaces the entry, the
+returned disposable withdraws it, and deactivating the extension removes everything it suggested.
+Extensions never see or set credentials: those stay in the system keychain. WASM guests call
+`suggest-registry(name, url)` / `remove-registry-suggestion(url)`.
+
 ## JavaScript API (subset of `@podman-desktop/api`)
 
 | Namespace | Available |
@@ -135,6 +145,7 @@ their container connections and, when the extension registered a lifecycle, Star
 | `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage` |
 | `provider` | `createProvider({ id, name, status })` returning `{ status, updateStatus, onDidUpdateStatus, registerLifecycle({ start, stop, status? }), registerContainerProviderConnection({ name, status(), endpoint: { socketPath } }), setContainerProviderConnectionFactory, dispose }` |
 | `configuration` | `getConfiguration(section?)` with `get(key, default)`, `has`, `update`; `onDidChangeConfiguration` (events have `affectsConfiguration(section)`) |
+| `registry` | `suggestRegistry({ name, url })` returning a disposable |
 | `tray` | `registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` returning a disposable with `update(patch)` |
 | `env` | `isMac`, `isLinux`, `isWindows`, `openExternal` |
 | top level | `Disposable`, `EventEmitter`, `version` |
@@ -193,5 +204,5 @@ arguments beyond the JSON array passed to `execute-command`.
 
 ## Not yet supported
 
-Registry/auth providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
+Authentication providers (`authentication.*`), registry credential providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
 Node built-ins, the Podman Desktop catalog.

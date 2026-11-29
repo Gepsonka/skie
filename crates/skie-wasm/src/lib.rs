@@ -286,6 +286,14 @@ impl wit_host::Host for Ctx {
         let _ = self.call("registerLifecycle", json!({ "provider": provider_id }));
     }
 
+    fn suggest_registry(&mut self, name: String, url: String) {
+        let _ = self.call("suggestRegistry", json!({ "name": name, "url": url }));
+    }
+
+    fn remove_registry_suggestion(&mut self, url: String) {
+        let _ = self.call("removeRegistrySuggestion", json!({ "url": url }));
+    }
+
     fn dispose_provider(&mut self, id: String) {
         let _ = self.call("disposeProvider", json!({ "id": id }));
     }

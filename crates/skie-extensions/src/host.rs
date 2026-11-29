@@ -14,7 +14,7 @@ use skie_podman::Client;
 use skie_wasm::{WasmExtension, WasmRuntime};
 
 use crate::{
-    bridge::{Bridge, ProviderInfo, Shared, WasmBridge, lock},
+    bridge::{Bridge, ProviderInfo, RegistrySuggestion, Shared, WasmBridge, lock},
     install,
     manifest::{Kind, Manifest},
     state::Store,
@@ -173,6 +173,8 @@ pub struct ExtensionInfo {
     pub commands: Vec<CommandInfo>,
     pub menus: Vec<MenuInfo>,
     pub providers: Vec<ProviderInfo>,
+    /// Registries the extension suggests for the Registries page.
+    pub registries: Vec<RegistrySuggestion>,
     pub configuration: Vec<ConfigField>,
 }
 
@@ -512,6 +514,7 @@ impl HostState {
         }
         ext.code = Code::None;
         lock(&ext.shared.providers).clear();
+        lock(&ext.shared.registries).clear();
         lock(&ext.shared.registered).clear();
         lock(&ext.shared.status_items).clear();
         let _ = self.events.send(HostEvent::Stopped {
@@ -821,6 +824,7 @@ impl HostState {
                     commands,
                     menus,
                     providers: lock(&l.shared.providers).clone(),
+                    registries: lock(&l.shared.registries).clone(),
                     configuration,
                 }
             })

@@ -249,6 +249,30 @@ async fn registries_tabs_switch_between_search_and_credentials(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn extension_suggested_registries_fill_the_credentials_form(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let extensions = h.skie.read_with(&vcx, |s, _| s.extensions.clone());
+    wait_until(cx, "the registry suggestion", |cx| {
+        cx.read_entity(&extensions, |e, _| !e.suggested_registries().is_empty())
+    });
+    let suggested = extensions.read_with(&vcx, |e, _| e.suggested_registries());
+    assert_eq!(suggested.len(), 1);
+    assert_eq!(suggested[0].url, "registry.hello.example:5000");
+    assert_eq!(suggested[0].extension, "Hello Extension");
+
+    go(&h, &mut vcx, Route::Page(Page::Registries));
+    click(&mut vcx, "reg-tab-Credentials");
+    vcx.run_until_parked();
+    click(&mut vcx, "reg-suggest-registry.hello.example:5000");
+    vcx.run_until_parked();
+    let host = h.skie.read_with(&vcx, |s, cx| {
+        s.registries.read(cx).host.read(cx).value().to_string()
+    });
+    assert_eq!(host, "registry.hello.example:5000");
+}
+
+#[gpui::test]
 async fn command_palette_opens_filters_and_navigates(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
