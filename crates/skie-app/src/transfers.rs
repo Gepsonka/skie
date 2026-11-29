@@ -159,7 +159,7 @@ impl Transfers {
             cx,
             move |slot| {
                 // Stored keychain credentials for this registry, if any.
-                let auth = skie_podman::registry::Credentials::system()
+                let auth = crate::keychain::credentials()
                     .auth_for_reference(&reference)
                     .ok()
                     .flatten();

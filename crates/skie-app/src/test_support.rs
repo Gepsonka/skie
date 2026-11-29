@@ -164,6 +164,23 @@ impl FakePodman {
             .map(|(_, b)| b.clone())
     }
 
+    /// The `X-Registry-Auth` header (URL-safe base64 of the auth JSON) sent with the first request
+    /// whose `"METHOD /path"` starts with `prefix`.
+    pub fn registry_auth_of(&self, prefix: &str) -> Option<String> {
+        self.body_of(&format!("X-Registry-Auth {prefix}"))
+    }
+
+    /// Every recorded body (or header value) whose key starts with `prefix`.
+    pub fn bodies_matching(&self, prefix: &str) -> Vec<String> {
+        self.bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(r, _)| r.starts_with(prefix))
+            .map(|(_, b)| b.clone())
+            .collect()
+    }
+
     /// Whether a request starting with `"METHOD /path"` has been seen.
     pub fn saw(&self, prefix: &str) -> bool {
         self.requests().iter().any(|r| r.starts_with(prefix))
@@ -220,6 +237,17 @@ fn handle(
         .split_once("\r\n\r\n")
         .map_or("", |(_, b)| b)
         .to_owned();
+    // The credentials header is kept next to the bodies, under `"X-Registry-Auth METHOD /path"`.
+    if let Some(auth) = text.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.eq_ignore_ascii_case("x-registry-auth"))
+            .map(|(_, v)| v.trim().to_owned())
+    }) {
+        bodies
+            .lock()
+            .unwrap()
+            .push((format!("X-Registry-Auth {line}"), auth));
+    }
     bodies.lock().unwrap().push((line.clone(), body));
     requests.lock().unwrap().push(line);
 
@@ -325,6 +353,7 @@ pub fn init_app(cx: &mut TestAppContext, fake: &FakePodman) {
         initial
             .save_to(&file)
             .expect("write the test settings file");
+        crate::keychain::use_memory_store();
         settings::init_at(cx, Some(file));
         crate::palette::bind_keys(cx);
         settings::update(cx, |s| s.socket_path = socket);

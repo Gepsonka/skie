@@ -9,7 +9,7 @@ use gpui_component::{
 };
 use skie_podman::{
     Client,
-    registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult},
+    registry::{RegistryEntry, SearchRegistry, SearchResult},
 };
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
 /// Pulls `reference`, authenticating with the stored credential for its registry if there is
 /// one. A keychain failure falls back to an anonymous pull, which still works for public images.
 pub fn pull_with_credentials(client: &Client, reference: &str) -> skie_podman::Result<()> {
-    let auth = Credentials::system()
+    let auth = crate::keychain::credentials()
         .auth_for_reference(reference)
         .ok()
         .flatten();
@@ -77,7 +77,7 @@ impl Registries {
             search,
             results: SearchState::Idle,
             // Reading the index is a plain file read; the keychain is only touched on use.
-            entries: Credentials::system().list().unwrap_or_default(),
+            entries: crate::keychain::credentials().list().unwrap_or_default(),
             host,
             user,
             pass,
@@ -103,7 +103,7 @@ impl Registries {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let auth = Credentials::system()
+                    let auth = crate::keychain::credentials()
                         .auth_for(registry.host())
                         .ok()
                         .flatten();
@@ -134,7 +134,7 @@ impl Registries {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Credentials::system().add(&host, &user, &pass) })
+                .spawn(async move { crate::keychain::credentials().add(&host, &user, &pass) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
@@ -147,7 +147,7 @@ impl Registries {
                         for input in [&this.host, &this.user, &this.pass] {
                             input.update(cx, |s, cx| s.set_value("", window, cx));
                         }
-                        this.entries = Credentials::system().list().unwrap_or_default();
+                        this.entries = crate::keychain::credentials().list().unwrap_or_default();
                     }
                     Err(e) => this.notice = Some(Notice::Err(e.to_string())),
                 }
@@ -163,14 +163,14 @@ impl Registries {
             let name = registry.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { Credentials::system().remove(&name) })
+                .spawn(async move { crate::keychain::credentials().remove(&name) })
                 .await;
             this.update(cx, |this, cx| {
                 this.notice = Some(match result {
                     Ok(()) => Notice::Ok(format!("Removed credentials for {registry}.")),
                     Err(e) => Notice::Err(e.to_string()),
                 });
-                this.entries = Credentials::system().list().unwrap_or_default();
+                this.entries = crate::keychain::credentials().list().unwrap_or_default();
                 cx.notify();
             })
             .ok();

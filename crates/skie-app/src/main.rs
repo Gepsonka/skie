@@ -17,6 +17,7 @@ mod forms;
 #[cfg(test)]
 mod gpui_tests;
 mod images;
+mod keychain;
 mod kube;
 mod lists;
 mod logview;

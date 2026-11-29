@@ -248,6 +248,135 @@ async fn registries_tabs_switch_between_search_and_credentials(cx: &mut TestAppC
     assert_eq!(tab(&h, &mut vcx), Tab::Search);
 }
 
+/// Types into the Registries page's credential form.
+fn fill_credentials(h: &Harness, vcx: &mut VisualTestContext, host: &str, user: &str, pass: &str) {
+    h.skie.update_in(vcx, |s, window, cx| {
+        s.registries.update(cx, |r, cx| {
+            for (input, text) in [(&r.host, host), (&r.user, user), (&r.pass, pass)] {
+                input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+            }
+        });
+    });
+}
+
+fn stored_hosts(h: &Harness, vcx: &mut VisualTestContext) -> Vec<(String, String)> {
+    h.skie.read_with(vcx, |s, cx| {
+        s.registries
+            .read(cx)
+            .entries
+            .iter()
+            .map(|e| (e.registry.clone(), e.username.clone()))
+            .collect()
+    })
+}
+
+fn notice_text(h: &Harness, vcx: &mut VisualTestContext) -> Option<String> {
+    use crate::registries::Notice;
+    h.skie.read_with(vcx, |s, cx| {
+        s.registries.read(cx).notice.as_ref().map(|n| match n {
+            Notice::Ok(t) | Notice::Err(t) => t.clone(),
+        })
+    })
+}
+
+#[gpui::test]
+async fn saving_and_removing_registry_credentials_uses_the_keychain_not_the_real_one(
+    cx: &mut TestAppContext,
+) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Registries));
+    click(&mut vcx, "reg-tab-Credentials");
+    vcx.run_until_parked();
+
+    fill_credentials(&h, &mut vcx, "Registry.Save.Test/", " ann ", "s3cret");
+    click(&mut vcx, "reg-save");
+    wait_until(cx, "the credential to be saved", |cx| {
+        cx.read_entity(&h.skie, |s, cx| !s.registries.read(cx).saving)
+            && cx.read_entity(&h.skie, |s, cx| !s.registries.read(cx).entries.is_empty())
+    });
+    vcx.run_until_parked();
+
+    // The host was normalised, the user trimmed, and the form cleared.
+    let entries = stored_hosts(&h, &mut vcx);
+    assert!(
+        entries.contains(&("registry.save.test".to_owned(), "ann".to_owned())),
+        "{entries:?}"
+    );
+    assert!(
+        notice_text(&h, &mut vcx)
+            .unwrap()
+            .contains("Saved credentials for registry.save.test")
+    );
+    let host_field = h.skie.read_with(&vcx, |s, cx| {
+        s.registries.read(cx).host.read(cx).value().to_string()
+    });
+    assert_eq!(host_field, "");
+    // The password went to the (in-memory) secret store, and a pull from that registry finds it.
+    let auth = crate::keychain::credentials()
+        .auth_for_reference("registry.save.test/team/app:1")
+        .unwrap()
+        .expect("a stored credential");
+    assert_eq!(
+        (auth.username.as_str(), auth.password.as_str()),
+        ("ann", "s3cret")
+    );
+    // The saved row is listed, with a Remove button.
+    assert!(vcx.debug_bounds("reg-rm-registry.save.test").is_some());
+
+    click(&mut vcx, "reg-rm-registry.save.test");
+    wait_until(cx, "the credential to be removed", |cx| {
+        cx.read_entity(&h.skie, |s, cx| {
+            !s.registries
+                .read(cx)
+                .entries
+                .iter()
+                .any(|e| e.registry == "registry.save.test")
+        })
+    });
+    assert!(
+        notice_text(&h, &mut vcx)
+            .unwrap()
+            .contains("Removed credentials for registry.save.test")
+    );
+    assert!(
+        crate::keychain::credentials()
+            .auth_for("registry.save.test")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[gpui::test]
+async fn incomplete_credentials_are_rejected_with_a_message(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Registries));
+    click(&mut vcx, "reg-tab-Credentials");
+    vcx.run_until_parked();
+
+    fill_credentials(&h, &mut vcx, "registry.incomplete.test", "ann", "");
+    click(&mut vcx, "reg-save");
+    wait_until(cx, "the rejection", |cx| {
+        cx.read_entity(&h.skie, |s, cx| s.registries.read(cx).notice.is_some())
+    });
+    assert!(
+        notice_text(&h, &mut vcx)
+            .unwrap()
+            .contains("enter both a username and a password")
+    );
+    // Nothing was stored, and what the user typed is still there to fix.
+    assert!(
+        !stored_hosts(&h, &mut vcx)
+            .iter()
+            .any(|(r, _)| r == "registry.incomplete.test")
+    );
+    let host_field = h.skie.read_with(&vcx, |s, cx| {
+        s.registries.read(cx).host.read(cx).value().to_string()
+    });
+    assert_eq!(host_field, "registry.incomplete.test");
+}
+
 #[gpui::test]
 async fn extension_suggested_registries_fill_the_credentials_form(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
@@ -348,6 +477,72 @@ async fn deleting_a_container_goes_through_the_task_manager(cx: &mut TestAppCont
     h.engine.read_with(&vcx, |e, _| {
         assert!(e.tasks.newest_first().next().unwrap().title.contains("db"));
     });
+}
+
+#[gpui::test]
+async fn pulls_send_the_stored_credential_for_that_registry_only(cx: &mut TestAppContext) {
+    // `open_skie` installs the in-memory credential store, so it comes before any credential use.
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/images/create",
+        200,
+        "{\"status\":\"Done\"}
+",
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let creds = crate::keychain::credentials();
+    creds
+        .add("registry.pull.test", "bob", "hunter2")
+        .expect("store a credential");
+    let expected = creds
+        .auth_for("registry.pull.test")
+        .unwrap()
+        .expect("stored")
+        .header_value();
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    let pull = |h: &Harness, vcx: &mut VisualTestContext, reference: &'static str| {
+        h.skie.update_in(vcx, |s, window, cx| {
+            s.pull
+                .update(cx, |input, cx| input.set_value(reference, window, cx));
+            s.pull_image(window, cx);
+        });
+    };
+
+    pull(&h, &mut vcx, "registry.pull.test/team/app:1");
+    wait_until(cx, "the authenticated pull", |_| {
+        fake.registry_auth_of("POST /images/create").is_some()
+    });
+    assert_eq!(
+        fake.registry_auth_of("POST /images/create").as_deref(),
+        Some(expected.as_str())
+    );
+
+    // An image on another registry goes out anonymously: the credential is not leaked to it.
+    wait_until(cx, "the first pull to finish", |cx| {
+        cx.read_entity(&h.skie, |s, cx| !s.transfers.read(cx).pulling())
+    });
+    pull(&h, &mut vcx, "docker.io/library/alpine:3.20");
+    wait_until(cx, "the anonymous pull", |_| {
+        fake.requests()
+            .iter()
+            .any(|r| r.starts_with("POST /images/create") && r.contains("alpine"))
+    });
+    assert_eq!(
+        fake.requests()
+            .iter()
+            .filter(|r| r.starts_with("POST /images/create"))
+            .count(),
+        2
+    );
+    let auth_headers = fake
+        .bodies_matching("X-Registry-Auth POST /images/create")
+        .len();
+    assert_eq!(
+        auth_headers, 1,
+        "only the matching registry got credentials"
+    );
+    creds.remove("registry.pull.test").unwrap();
 }
 
 #[gpui::test]

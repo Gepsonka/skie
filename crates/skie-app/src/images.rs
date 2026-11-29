@@ -596,7 +596,7 @@ impl Skie {
         // Typed credentials win; otherwise use the ones saved for that registry on the
         // Registries page (password from the system keychain), else the engine's `podman login`.
         let credentials = if username.is_empty() {
-            skie_podman::registry::Credentials::system()
+            crate::keychain::credentials()
                 .auth_for_reference(&destination)
                 .ok()
                 .flatten()
