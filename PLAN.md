@@ -90,7 +90,8 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`; macOS + Windows tray, Linux has none)
 - [x] `when` clauses in `contributes.menus` (`skie-extensions/src/when.rs`; documented in docs/extensions.md)
 - [x] Extension tray items: `tray.registerMenuItem` (JS), shown in the tray menu, check items, click runs a command (docs/extensions.md)
-- [ ] Extensions follow-ups: tray items and config-change events for WASM guests, zstd image layers, registry/auth providers
+- [x] WASM guests: tray items (`set-tray-item`) and config-change events (`configuration-changed`), WIT 0.2.0
+- [ ] Extensions follow-ups: zstd image layers, registry/auth providers
 
 ### M3 — Polish & distribution
 - [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)

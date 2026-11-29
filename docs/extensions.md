@@ -151,12 +151,16 @@ and promises work; the host pumps the job queue. See `crates/skie-extensions/tes
 A WASM extension is a WebAssembly *component* implementing the `extension` world in
 [`crates/skie-wasm/wit/extension.wit`](../crates/skie-wasm/wit/extension.wit):
 
-- **imports** `host` (log, show-message, register-command, set-status-item, open-external,
+- **imports** `host` (log, show-message, register-command, set-status-item, set-tray-item, open-external,
   get-configuration, register-provider, update-provider-status, register-connection,
   register-lifecycle, dispose-provider) and `engine` (list-containers/images/pods/volumes/networks,
   start/stop/restart/delete-container, pull-image; list calls return the engine's JSON);
 - **exports** `activate`, `deactivate`, `execute-command(id, args-json)` and
-  `provider-lifecycle(provider-id, action)`.
+  `provider-lifecycle(provider-id, action)` and `configuration-changed(key)` (called after the user,
+  or any extension, changes a configuration key; read the new value with `get-configuration`).
+  `set-tray-item` is `tray.registerMenuItem` for guests: a record with `id`, `label`, `enabled`,
+  `checked` (none = plain item), `command` (empty = the id) and `visible` (false removes it).
+  The WIT package is `skie:extension@0.2.0`; guests built against 0.1.0 must add the new export.
 
 Manifest: `"wasm": "./extension.wasm"` instead of `"main"`; `contributes` works exactly as for JS.
 Commands declared in `contributes.commands` are registered by calling `register-command` from

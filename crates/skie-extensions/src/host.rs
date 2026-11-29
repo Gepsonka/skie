@@ -691,14 +691,20 @@ impl HostState {
     /// Tells running JavaScript extensions that a configuration key changed.
     fn notify_config(&self, key: &str) {
         for l in &self.loaded {
-            if let Code::Js(ctx) = &l.code {
-                let _ = ctx.with(|ctx| -> Result<(), String> {
-                    let sdk: rquickjs::Object<'_> =
-                        ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
-                    let f: Function<'_> =
-                        sdk.get("configChanged").map_err(|e| describe(&ctx, &e))?;
-                    f.call::<_, ()>((key,)).map_err(|e| describe(&ctx, &e))
-                });
+            match &l.code {
+                Code::Js(ctx) => {
+                    let _ = ctx.with(|ctx| -> Result<(), String> {
+                        let sdk: rquickjs::Object<'_> =
+                            ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+                        let f: Function<'_> =
+                            sdk.get("configChanged").map_err(|e| describe(&ctx, &e))?;
+                        f.call::<_, ()>((key,)).map_err(|e| describe(&ctx, &e))
+                    });
+                }
+                Code::Wasm(w) => {
+                    let _ = w.borrow_mut().configuration_changed(key);
+                }
+                Code::None => {}
             }
         }
         self.changed();

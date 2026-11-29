@@ -512,6 +512,92 @@ fn wasm_extensions_run_next_to_js_ones() {
 }
 
 #[test]
+fn wasm_extensions_can_add_tray_items_and_follow_configuration() {
+    let root = tmp("wasmtray");
+    let (src, exts) = (root.join("src"), root.join("exts"));
+    stage_wasm(&src);
+    let (host, events) = start(&exts);
+    let id = host.install_folder(&src).unwrap();
+    assert_eq!(find(&host, &id).state, ExtState::Active);
+
+    // (id, label, checked, command, visible)
+    let tray = |events: &Receiver<HostEvent>| -> Vec<(String, String, Option<bool>, String, bool)> {
+        events
+            .try_iter()
+            .filter_map(|e| match e {
+                HostEvent::TrayItem {
+                    extension,
+                    id,
+                    label,
+                    checked,
+                    command,
+                    visible,
+                    ..
+                } if extension == "skie.hello-wasm" => Some((id, label, checked, command, visible)),
+                _ => None,
+            })
+            .collect()
+    };
+    let item = |id: &str, label: &str, checked, command: &str| {
+        (
+            id.to_owned(),
+            label.to_owned(),
+            checked,
+            command.to_owned(),
+            true,
+        )
+    };
+    assert_eq!(
+        tray(&events),
+        vec![
+            // An empty command in the guest means "the id".
+            item("hello-wasm.say", "Say hello (WASM)", None, "hello-wasm.say"),
+            item(
+                "hello-wasm.loud",
+                "Loud greetings",
+                Some(false),
+                "hello-wasm.loud"
+            ),
+        ]
+    );
+
+    // Running a tray item's command lets the guest update the item.
+    host.execute(&id, "hello-wasm.loud").unwrap();
+    assert_eq!(
+        tray(&events),
+        vec![item(
+            "hello-wasm.loud",
+            "Loud greetings",
+            Some(true),
+            "hello-wasm.loud"
+        )]
+    );
+
+    // A configuration change reaches the guest, which reads the new value and rewrites its status item.
+    host.set_config("hello-wasm.greeting", json!("Salut"))
+        .unwrap();
+    let status: Vec<_> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            HostEvent::StatusBar {
+                extension, text, ..
+            } if extension == id => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(status, vec!["Salut".to_owned()]);
+
+    // Other keys are ignored by this guest.
+    host.set_config("something.else", json!(1)).ok();
+    assert!(
+        !events
+            .try_iter()
+            .any(|e| matches!(e, HostEvent::StatusBar { .. }))
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_corrupt_wasm_file_fails_only_that_extension() {
     let root = tmp("badwasm");
     let exts = root.join("exts");
