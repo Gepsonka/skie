@@ -2,6 +2,7 @@
 
 use gpui::{
     Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, prelude::*, px,
+    rems,
 };
 
 use crate::theme;
@@ -47,7 +48,7 @@ pub fn page(
                 .items_center()
                 .justify_between()
                 .px_6()
-                .h(px(64.))
+                .h(rems(4.))
                 .child(
                     div()
                         .flex()
@@ -170,6 +171,9 @@ pub fn empty(title: &str, hint: &str) -> Div {
 }
 
 /// Column width: fixed pixels, or flexible (shares the remaining space).
+/// The narrowest a flexible column gets, in rems.
+const FLEX_MIN_REMS: f32 = 4.5;
+
 #[derive(Clone, Copy)]
 pub enum W {
     Fixed(f32),
@@ -186,8 +190,11 @@ pub fn cell(w: W, child: impl IntoElement) -> Div {
         .pl(px(2.))
         .pr(px(10.));
     match w {
-        W::Fixed(px_) => d.w(px(px_)).flex_none().overflow_hidden(),
-        W::Flex => d.flex_1().min_w_0().overflow_hidden(),
+        // Widths are in rems (the value is the width in pixels at 100%), so columns grow with
+        // the text instead of cutting it off.
+        W::Fixed(px_) => d.w(rems(px_ / 16.)).flex_none().overflow_hidden(),
+        // Never so narrow that a name or an image reference shrinks to a couple of letters.
+        W::Flex => d.flex_1().min_w(rems(FLEX_MIN_REMS)).overflow_hidden(),
     }
     .child(child)
 }
@@ -200,12 +207,28 @@ pub fn text_cell(w: W, text: impl Into<String>) -> Div {
     dead_code,
     reason = "shared table helper; not every page builds a header row"
 )]
+/// The narrowest, in rems, a table with these columns may get before it scrolls sideways instead
+/// of squeezing them: fixed columns as declared, flexible ones at their minimum, plus the row
+/// padding. `extra` is any column not in `cols` (a leading checkbox, say), in pixels at 100%.
+pub fn table_min_width(cols: &[(&str, W)], extra: f32) -> f32 {
+    1.5 + extra / 16.
+        + cols
+            .iter()
+            .map(|(_, w)| match w {
+                W::Fixed(px_) => px_ / 16.,
+                W::Flex => FLEX_MIN_REMS,
+            })
+            .sum::<f32>()
+}
+
 pub fn table_header(cols: &[(&str, W)]) -> Div {
+    let min_width = table_min_width(cols, 0.);
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(px(32.))
+        .h(rems(2.))
+        .min_w(rems(min_width))
         .px_3()
         .border_b_1()
         .border_color(theme::border())
@@ -219,15 +242,24 @@ pub fn table_row() -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .h(px(44.))
+        .h(rems(2.75))
         .px_3()
         .text_sm()
         .border_b_1()
         .border_color(theme::border())
 }
 
-/// A scrollable table body. `id` must be unique per page.
-pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
+/// A scrollable table body. `id` must be unique per page. Scrolls sideways when the window (or
+/// the text size) leaves less room than the columns need, and vertically through the rows.
+pub fn table(id: &'static str, mut header: Div, rows: Vec<Div>) -> Div {
+    let min_width = header.style().min_size.width;
+    let mut grid = div()
+        .flex()
+        .flex_col()
+        .h_full()
+        .w_full()
+        .debug_selector(move || format!("{id}-grid"));
+    grid.style().min_size.width = min_width;
     div()
         .flex()
         .flex_col()
@@ -237,16 +269,26 @@ pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
-        .child(header)
+        .overflow_hidden()
         .child(
             div()
-                .id(id)
-                .flex()
-                .flex_col()
+                .id(eid(format!("{id}-x")))
+                .debug_selector(move || format!("{id}-x"))
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .children(rows),
+                .overflow_x_scroll()
+                .child(
+                    grid.child(header).child(
+                        div()
+                            .id(id)
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
+                ),
         )
 }
 

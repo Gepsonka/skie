@@ -480,6 +480,93 @@ async fn deleting_a_container_goes_through_the_task_manager(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn text_scale_shortcuts_resize_all_text_and_survive_theme_changes(cx: &mut TestAppContext) {
+    use gpui::px;
+    use gpui_component::ActiveTheme as _;
+    let fake = FakePodman::healthy();
+    let (_h, mut vcx) = open_skie(cx, &fake);
+    vcx.run_until_parked();
+    // What text actually uses: the window's rem size, which gpui-component's `Root` takes from
+    // its theme on every frame (so scaling only the window would be undone at once).
+    let sizes = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| (window.rem_size(), cx.theme().font_size))
+    };
+    assert_eq!(sizes(&mut vcx), (px(16.), px(16.)));
+
+    vcx.simulate_keystrokes(&format!("{CMD}-="));
+    vcx.run_until_parked();
+    let (rem, theme) = sizes(&mut vcx);
+    assert!((f32::from(rem) - 17.6).abs() < 0.01, "{rem:?}");
+    assert_eq!(rem, theme);
+
+    // Switching light/dark resets the theme's font size; the scale must be put back.
+    vcx.update(crate::settings::apply_appearance);
+    vcx.run_until_parked();
+    let (rem, theme) = sizes(&mut vcx);
+    assert!(
+        (f32::from(rem) - 17.6).abs() < 0.01 && rem == theme,
+        "{rem:?}"
+    );
+
+    vcx.simulate_keystrokes(&format!("{CMD}--"));
+    vcx.simulate_keystrokes(&format!("{CMD}--"));
+    vcx.run_until_parked();
+    assert!((f32::from(sizes(&mut vcx).0) - 14.4).abs() < 0.01);
+
+    vcx.simulate_keystrokes(&format!("{CMD}-shift-0"));
+    vcx.run_until_parked();
+    assert_eq!(sizes(&mut vcx), (px(16.), px(16.)));
+}
+
+#[gpui::test]
+async fn tables_scroll_sideways_instead_of_squeezing_columns_at_large_text(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    wait_for_element(cx, &mut vcx, "containers-table-grid");
+    let width =
+        |vcx: &mut VisualTestContext, id: &'static str| vcx.debug_bounds(id).unwrap().size.width;
+
+    // A normal window at the default size: everything fits.
+    vcx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    vcx.run_until_parked();
+    assert!(width(&mut vcx, "containers-table-grid") <= width(&mut vcx, "containers-table-x"));
+
+    // At 200% the columns need more room than the window has: the grid grows past its viewport
+    // (instead of every column shrinking to nothing) and scrolls.
+    for _ in 0..10 {
+        vcx.simulate_keystrokes(&format!("{CMD}-="));
+    }
+    vcx.simulate_resize(gpui::size(px(1000.), px(640.)));
+    vcx.run_until_parked();
+    let (grid, view) = (
+        width(&mut vcx, "containers-table-grid"),
+        width(&mut vcx, "containers-table-x"),
+    );
+    assert!(
+        grid > view,
+        "grid {grid:?} should overflow its viewport {view:?}"
+    );
+    let before = vcx.debug_bounds("containers-table-grid").unwrap().origin.x;
+    let centre = vcx.debug_bounds("containers-table-x").unwrap().center();
+    vcx.simulate_event(ScrollWheelEvent {
+        position: centre,
+        delta: ScrollDelta::Pixels(point(px(-120.), px(0.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    vcx.run_until_parked();
+    let after = vcx.debug_bounds("containers-table-grid").unwrap().origin.x;
+    assert!(after < before, "scrolled from {before:?} to {after:?}");
+
+    // The action buttons are reachable by scrolling, so nothing is cut off for good.
+    assert!(vcx.debug_bounds("stop-aaaaaaaaaaaa0000").is_some());
+}
+
+#[gpui::test]
 async fn pulls_send_the_stored_credential_for_that_registry_only(cx: &mut TestAppContext) {
     // `open_skie` installs the in-memory credential store, so it comes before any credential use.
     let fake = FakePodman::healthy();

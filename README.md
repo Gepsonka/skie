@@ -103,7 +103,7 @@ is reserved for a future uploader. Panics are always written to `~/.skie/crashes
 
 ## Accessibility
 
-Text scales with cmd/ctrl `=` / `-` / `0` (or `SKIE_TEXT_SCALE=1.25`). Everything clickable is reachable with Tab and activated with Enter or Space, and text colours meet WCAG AA in both themes (checked by tests). Known gaps are listed in
+Text scales with cmd/ctrl `=` / `-` and resets with cmd/ctrl-shift-`0` (or `SKIE_TEXT_SCALE=1.25`). Everything clickable is reachable with Tab and activated with Enter or Space, and text colours meet WCAG AA in both themes (checked by tests). Known gaps are listed in
 [docs/accessibility.md](docs/accessibility.md).
 ## Kubernetes
 

@@ -97,7 +97,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 
 ### M3 — Polish & distribution
 - [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)
-- [x] Scalable text (cmd/ctrl `=`/`-`/`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus and WCAG AA contrast are done and tested; screen-reader support depends on GPUI)
+- [x] Scalable text (cmd/ctrl `=`/`-`, reset with cmd/ctrl-shift-`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus and WCAG AA contrast are done and tested; screen-reader support depends on GPUI)
 - [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization (verified locally, ad-hoc signed); Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI config (cargo-wix, untested). See [packaging/README.md](packaging/README.md)
 - [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)
 - [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default

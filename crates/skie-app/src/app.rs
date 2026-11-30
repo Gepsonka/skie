@@ -9,7 +9,7 @@ use std::sync::{
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, ScrollHandle,
-    ScrollStrategy, Subscription, Task, Window, div, prelude::*, px, rems,
+    ScrollStrategy, Subscription, Task, Window, div, prelude::*, rems,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
@@ -703,7 +703,8 @@ impl Skie {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(220.))
+            // 220px at 100%; wider as text grows so entries and the shortcut hint still fit.
+            .w(rems(13.75))
             .h_full()
             .bg(theme::sidebar())
             .border_r_1()
@@ -727,15 +728,23 @@ impl Skie {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_palette(window, cx);
                         }))
-                        .child("Search commands…")
-                        .child(format!("{}K", palette::modifier_glyph())),
+                        .child(div().min_w_0().truncate().child("Search commands…"))
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(format!("{}K", palette::modifier_glyph())),
+                        ),
                 ),
             )
             .child(
                 div()
+                    .id("sidebar-items")
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .min_h_0()
+                    // At large text sizes the list outgrows the window: scroll instead of cut off.
+                    .overflow_y_scroll()
                     .gap_0p5()
                     .px_2()
                     .children(items),
@@ -850,7 +859,7 @@ impl Skie {
             .absolute()
             .bottom_4()
             .right_4()
-            .max_w(px(520.))
+            .max_w(rems(32.5))
             .flex()
             .flex_col()
             .gap_2()

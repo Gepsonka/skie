@@ -212,6 +212,7 @@ pub fn init_at(cx: &mut App, path: Option<PathBuf>) {
     let dark = get(cx).appearance.is_dark(cx.window_appearance());
     theme::set_dark(dark);
     Theme::change(mode(dark), None, cx);
+    crate::a11y::apply_to_theme(cx);
 }
 
 pub fn get(cx: &App) -> &Settings {
@@ -254,6 +255,7 @@ pub fn apply_appearance(window: &mut Window, cx: &mut App) {
     let dark = get(cx).appearance.is_dark(window.appearance());
     theme::set_dark(dark);
     Theme::change(mode(dark), Some(window), cx);
+    crate::a11y::apply_to_theme(cx);
 }
 
 /// The Settings page. Owns the text inputs; the values themselves live in the global [`Store`].

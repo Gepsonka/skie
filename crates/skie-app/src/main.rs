@@ -70,7 +70,7 @@ pub(crate) fn open_main_window(cx: &mut App) {
             ..Default::default()
         },
         move |window, cx| {
-            a11y::apply(window);
+            a11y::apply(window, cx);
             settings::apply_appearance(window, cx);
             let view = cx.new(|cx| Skie::new(core.engine, core.extensions, window, cx));
             cx.new(|cx| Root::new(view, window, cx))

@@ -8,9 +8,10 @@ broken or missing, what was fixed cheaply, and what needs real work. File refere
 
 | Gap | Fix |
 | --- | --- |
-| Text could not be scaled at all (root size was a hard-coded `px(13.)`). | `a11y.rs`: text presets (`text_xs/sm/lg`, root size now `rems(13/16)`) follow the window rem size. `cmd/ctrl` `=`/`-`/`0` change/reset the scale (75%–200%); `SKIE_TEXT_SCALE=1.25` sets the start value. |
+| Text could not be scaled at all (root size was a hard-coded `px(13.)`). | `a11y.rs`: text presets (`text_xs/sm/lg`, root size now `rems(13/16)`) follow the window rem size. `cmd/ctrl` `=`/`-` change the scale (75%–200%) and `cmd/ctrl-shift-0` resets it (`cmd/ctrl-0` goes to the 10th page); `SKIE_TEXT_SCALE=1.25` sets the start value. |
 | Buttons, sidebar entries and clickable rows were not keyboard-reachable. | `ui::Clickable::clickable()` replaces every bare `cursor_pointer()`: the element becomes a tab stop, shows a 2px `accent_text` focus ring (a border with a matching negative margin, so nothing shifts; a box shadow does not work, GPUI paints it as a filled rectangle), and Enter or Space fire its click handler (GPUI does that for focused elements, on key release). Tab / Shift+Tab come from gpui-component's `Root`. The title bar's window buttons stay mouse-only (the OS provides Alt+Space and Win+arrows for the same actions). Covered by `tab_reaches_sidebar_entries_and_enter_activates_them` and `buttons_are_tab_stops_that_enter_can_press`. |
 | Several text colours were below WCAG AA (4.5:1). | `text_faint`, `gray`, `amber`, `green`, `red` and `accent` were retuned in both themes, a lighter `accent_text` was added for accent-coloured text and links (`accent` itself is a fill carrying a white label), and destructive buttons go to a new `red_fill` on hover with a white label. `theme.rs` tests (`text_colours_meet_wcag_aa_on_every_surface`, `labels_on_filled_controls_meet_wcag_aa`, `subtle_button_labels_meet_wcag_aa`) check every text colour on every surface in both themes, so a regression fails the build. |
+| Text scaling did nothing in the running app, and large text cut things off. | gpui-component's `Root` resets the window rem size from `Theme::font_size` every frame (and `Theme::change` resets that), so the old window-only scaling was undone at once; the scale is now a per-app global pushed into the theme (`a11y::apply_to_theme`, also after every theme switch). Reset moved to cmd/ctrl-shift-0 because cmd/ctrl-0 is the 10th-page shortcut. Layout now follows the text: the sidebar width, table column widths, row/header heights, page header and toast width are in rems; the sidebar list scrolls; flexible columns keep a minimum width; tables scroll sideways when the columns need more room than the window has (`table_min_width`). Covered by `text_scale_shortcuts_resize_all_text_and_survive_theme_changes` and `tables_scroll_sideways_instead_of_squeezing_columns_at_large_text`; checked in the app at 150%. |
 
 Measured contrast now (dark theme / light theme, lowest of `bg`, `surface`, `sidebar`, `surface_hover`):
 
@@ -39,26 +40,20 @@ keyboard and via the CLI. Also gates any claim of WCAG conformance.
 and the engine connection indicator in the sidebar rely on color for state. Keep a text label
 wherever a dot is used (the badge already does; verify new pages follow it).
 
-### 3. Fixed pixel layout limits text scaling (needs design)
-Text scales now, but widths/heights set in `px` do not: sidebar `w(px(220.))` (`app.rs`), table column
-widths (`ui.rs` `Col::Fixed`), toast `max_w(px(520.))`, titlebar strip `h(px(28.))`. At 150–200% some
-labels truncate or overflow. Convert text-bearing containers to `rems`/`min_w` and let columns
-flex; add a test screenshot at 200% to the manual checklist.
-
-### 4. Small type (cheap, policy)
+### 3. Small type (cheap, policy)
 Many controls use `text_xs` (12 px at 100%): buttons, badges, table cells (19 uses). Below the usual
 12–13 px comfort minimum for dense UI. Keeping 12 px at 100% is acceptable now that text scales, but
 consider bumping buttons to `text_sm`.
 
-### 5. No reduced-motion/high-contrast handling (low)
+### 4. No reduced-motion/high-contrast handling (low)
 Skie has no animations yet, so reduced motion is moot today. There is no OS "increase contrast"
 integration; a high-contrast theme variant belongs in the theming work.
 
-### 6. Icon-only and unlabeled controls (watch item)
+### 5. Icon-only and unlabeled controls (watch item)
 The only icon use is the search field prefix (decorative). Future icon-only buttons need a tooltip
 and an accessible name once GPUI exposes one (see gap 1).
 
-### 7. Text selection and copy (needs design)
+### 6. Text selection and copy (needs design)
 Log and inspect views render text as `div`s; users cannot select/copy ranges (only whole-view copy
 if added). Selectable text is a significant a11y and usability item; plan on a read-only
 `gpui-component` text/editor view for logs and JSON inspect.

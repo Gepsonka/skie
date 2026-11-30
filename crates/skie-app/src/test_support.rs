@@ -332,6 +332,7 @@ pub fn init_app(cx: &mut TestAppContext, fake: &FakePodman) {
     let socket = fake.socket.display().to_string();
     cx.update(|cx: &mut App| {
         gpui_component::init(cx);
+        crate::a11y::init(cx);
         // Each app gets its own settings file, so tests that change preferences can't leak
         // into each other (they run in parallel and share one process).
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
