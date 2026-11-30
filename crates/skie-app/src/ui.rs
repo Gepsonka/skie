@@ -1,30 +1,29 @@
 //! Small, stateless UI building blocks shared by every page.
 
 use gpui::{
-    BoxShadow, Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, point,
-    prelude::*, px,
+    Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, prelude::*, px,
 };
 
 use crate::theme;
 
-/// The keyboard focus ring: a 2px accent halo around the element.
-fn focus_ring() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: theme::accent_text().into(),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-    }]
-}
-
 /// Makes a clickable element usable from the keyboard: Tab reaches it, a ring shows it has focus,
 /// and Enter or Space fire its `on_click` handler (GPUI does that for focused elements). Use it
 /// everywhere instead of a bare `cursor_pointer()`.
+///
+/// The ring is a 2px border with a compensating -2px margin, so focusing never moves anything.
+/// (A box shadow is no good here: GPUI paints it as a filled rectangle behind the element, which
+/// only looks like a ring when the element has an opaque background.) No clickable element sets
+/// its own margin; one that did would lose it while focused.
 pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
     fn clickable(self) -> Self {
-        self.cursor_pointer()
-            .tab_index(0)
-            .focus(|style| style.shadow(focus_ring()))
+        self.cursor_pointer().tab_index(0).focus(|style| {
+            // The border grows the box by 2px a side; the matching negative margin keeps
+            // the content and its siblings where they were.
+            style
+                .border_2()
+                .border_color(theme::accent_text())
+                .m(px(-2.))
+        })
     }
 }
 
@@ -178,7 +177,14 @@ pub enum W {
 }
 
 pub fn cell(w: W, child: impl IntoElement) -> Div {
-    let d = div().flex().items_center().pr_3();
+    // The cell clips its content (for truncation), so it leaves 2px (the focus ring) free around
+    // a button; the left and right paddings still add up to the old 12px.
+    let d = div()
+        .flex()
+        .items_center()
+        .py(px(3.))
+        .pl(px(2.))
+        .pr(px(10.));
     match w {
         W::Fixed(px_) => d.w(px(px_)).flex_none().overflow_hidden(),
         W::Flex => d.flex_1().min_w_0().overflow_hidden(),
