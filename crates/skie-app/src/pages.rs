@@ -2,7 +2,7 @@
 
 use crate::ui::Clickable as _;
 use gpui::{
-    App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px,
+    App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px, rems,
     uniform_list,
 };
 use gpui_component::{Icon, IconName, input::Input};
@@ -143,6 +143,7 @@ impl Skie {
         let tile = |label: &str, value: String, hint: String| {
             card()
                 .flex_1()
+                .min_w(rems(8.))
                 .child(
                     div()
                         .text_xs()
@@ -176,6 +177,7 @@ impl Skie {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_4()
                         .child(tile(
                             "Containers",

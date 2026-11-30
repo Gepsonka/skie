@@ -45,14 +45,19 @@ pub fn page(
             div()
                 .flex()
                 .flex_none()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                // Wraps (title above the actions) when large text leaves no room for both.
+                .gap_x_3()
                 .px_6()
-                .h(rems(4.))
+                .py_2()
+                .min_h(rems(4.))
                 .child(
                     div()
                         .flex()
                         .flex_col()
+                        .min_w_0()
                         .child(
                             div()
                                 .text_xl()

@@ -5,7 +5,7 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use gpui::{Context, Div, Entity, FontWeight, Hsla, Rgba, Task, div, prelude::*, px};
+use gpui::{Context, Div, Entity, FontWeight, Hsla, Rgba, Task, div, prelude::*, px, rems};
 use gpui_component::chart::LineChart;
 use skie_podman::stats::{HISTORY_LEN, History, Point, StatsTracker, Totals};
 
@@ -128,13 +128,15 @@ fn chart_card(title: &str, headline: String, values: Vec<f64>, color: Hsla) -> D
         .collect();
     card()
         .flex_1()
-        .min_w(px(260.))
+        .min_w(rems(16.25))
         .gap_1()
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_baseline()
                 .justify_between()
+                .gap_x_3()
                 .child(
                     div()
                         .text_xs()
