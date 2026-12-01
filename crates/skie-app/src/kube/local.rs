@@ -6,7 +6,6 @@
 //! page opens.
 
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -14,9 +13,8 @@ use std::{
 use gpui::{ClickEvent, Context, Div, FontWeight, div, prelude::*};
 use skie_kube::{
     Kubeconfig,
-    cluster::{self, Cluster, Podman, Prereq, State, SystemPodman},
-    kubeconfig::config_paths,
-    kubeconfig_edit,
+    cluster::{self, Cluster, Podman, State, SystemPodman},
+    local::{self, Enabled, enable, kubeconfig_path, remove_context},
 };
 use skie_quadlet::{Backend, Shell, SystemShell};
 
@@ -26,9 +24,6 @@ use crate::{
     theme,
     ui::{Kind, badge, button, card},
 };
-
-/// How long enabling waits for the API server before giving up.
-const READY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A `Shell` behind an `Arc`, so tests can substitute one.
 #[derive(Clone)]
@@ -69,85 +64,6 @@ pub struct Local {
     pub error: Option<String>,
     pub confirm: Option<Confirm>,
     progress: Arc<Mutex<String>>,
-}
-
-/// What an enable run ended with.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Enabled {
-    Done,
-    /// Stopped before changing anything: the machine needs a restart the user hasn't approved.
-    NeedsRestart,
-}
-
-/// The enable sequence, with the machine restart and progress reporting injected.
-pub fn enable(
-    cluster: &Handle,
-    restart_approved: bool,
-    restart_machine: &dyn Fn() -> skie_kube::Result<()>,
-    progress: &dyn Fn(&str),
-    kubeconfig_path: &std::path::Path,
-) -> skie_kube::Result<Enabled> {
-    match cluster.state()? {
-        State::Running => {}
-        State::Starting | State::Stopped => {
-            progress("Starting Kubernetes…");
-            if cluster.state()? == State::Stopped {
-                cluster.start()?;
-            }
-            cluster.wait_ready(READY_TIMEOUT)?;
-        }
-        State::Missing => {
-            progress("Checking the Podman machine…");
-            if cluster.prereq()? == Prereq::NeedsDelegation {
-                if !restart_approved {
-                    return Ok(Enabled::NeedsRestart);
-                }
-                progress("Updating the machine's cgroup settings…");
-                cluster.fix_delegation()?;
-                progress("Restarting the Podman machine…");
-                restart_machine()?;
-                if cluster.prereq()? == Prereq::NeedsDelegation {
-                    return Err(skie_kube::Error::NeedsCgroupDelegation);
-                }
-            }
-            progress("Pulling the k3s image (first time only)…");
-            cluster.pull_image()?;
-            progress("Creating the cluster…");
-            cluster.create_container()?;
-            progress("Waiting for Kubernetes to start…");
-            cluster.wait_ready(READY_TIMEOUT)?;
-        }
-    }
-    progress("Adding the skie context to your kubeconfig…");
-    add_context(&cluster.kubeconfig()?, kubeconfig_path)?;
-    Ok(Enabled::Done)
-}
-
-/// Merges the cluster's kubeconfig into the file at `path` (created if absent).
-pub fn add_context(cluster_yaml: &str, path: &std::path::Path) -> skie_kube::Result<()> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    kubeconfig_edit::write_atomic(path, &kubeconfig_edit::merge(&existing, cluster_yaml)?)
-}
-
-/// Removes the `skie` context from the file at `path`, if it is there.
-pub fn remove_context(path: &std::path::Path) -> skie_kube::Result<()> {
-    let Ok(existing) = std::fs::read_to_string(path) else {
-        return Ok(());
-    };
-    if !kubeconfig_edit::has_context(&existing, cluster::CONTEXT) {
-        return Ok(());
-    }
-    kubeconfig_edit::write_atomic(path, &kubeconfig_edit::remove(&existing, cluster::CONTEXT)?)
-}
-
-/// The kubeconfig file Skie edits: the first of `$KUBECONFIG`, else `~/.kube/config`.
-pub fn kubeconfig_path() -> Option<PathBuf> {
-    config_paths(
-        std::env::var_os("KUBECONFIG").as_deref(),
-        dirs::home_dir().as_deref(),
-    )
-    .into_iter()
-    .next()
 }
 
 impl KubeView {
@@ -286,9 +202,7 @@ impl KubeView {
                     let name = machine.as_deref().ok_or_else(|| {
                         skie_kube::Error::Invalid("no Podman machine to restart".into())
                     })?;
-                    skie_podman::machine::stop_machine(name)
-                        .and_then(|()| skie_podman::machine::start_machine(name))
-                        .map_err(|e| skie_kube::Error::Invalid(e.to_string()))
+                    local::restart_machine(name)
                 };
                 enable(&handle, restart_approved, &restart, &report, &path)
                     .map_err(|e| e.to_string())
@@ -532,49 +446,5 @@ impl KubeView {
 
 /// The backend for the engine's running machine, plus that machine's name.
 pub fn backend_of(engine: &Engine) -> Option<(Backend, Option<String>)> {
-    let running = engine
-        .machines
-        .iter()
-        .find(|m| m.running && m.default)
-        .or_else(|| engine.machines.iter().find(|m| m.running))
-        .map(|m| m.name.clone());
-    Backend::detect(running.as_deref()).map(|b| (b, running))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const K3S: &str = "apiVersion: v1\nclusters:\n- cluster: {server: 'https://127.0.0.1:6443'}\n  name: skie\nusers:\n- name: skie\n  user: {token: t}\ncontexts:\n- context: {cluster: skie, user: skie}\n  name: skie\ncurrent-context: skie\n";
-
-    #[test]
-    fn add_and_remove_context_edit_the_file_in_place() {
-        let dir = std::env::temp_dir().join(format!("skie-local-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("config");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&path, "clusters: []\ncontexts:\n- name: mine\n  context: {cluster: c, user: u}\ncurrent-context: mine\n").unwrap();
-
-        add_context(K3S, &path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            kubeconfig_edit::has_context(&text, "skie")
-                && kubeconfig_edit::has_context(&text, "mine")
-        );
-        assert!(
-            dir.join("config.skie-backup").exists(),
-            "the original was backed up"
-        );
-
-        remove_context(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            !kubeconfig_edit::has_context(&text, "skie")
-                && kubeconfig_edit::has_context(&text, "mine")
-        );
-        // Removing again, or from a missing file, is fine.
-        remove_context(&path).unwrap();
-        remove_context(&dir.join("absent")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    local::backend_for(&engine.machines)
 }
