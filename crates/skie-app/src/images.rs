@@ -3,6 +3,7 @@
 //! State that survives across frames lives in `Transfers` (long-running jobs) and in the small
 //! form structs below; rendering is `impl Skie` like the other pages.
 
+use crate::ui::Clickable as _;
 use std::path::PathBuf;
 
 use gpui::{
@@ -58,7 +59,7 @@ fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Statef
         .py_1()
         .rounded_md()
         .text_xs()
-        .cursor_pointer()
+        .clickable()
         .border_1()
         .border_color(if selected {
             theme::accent()
@@ -156,8 +157,8 @@ pub struct RunForm {
 }
 
 impl RunForm {
-    pub fn new(image: &str, window: &mut Window, cx: &mut Context<Skie>) -> Self {
-        let input = |window: &mut Window, cx: &mut Context<Skie>, placeholder: &'static str| {
+    pub fn new(image: &str, window: &mut Window, cx: &mut Context<'_, Skie>) -> Self {
+        let input = |window: &mut Window, cx: &mut Context<'_, Skie>, placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
         Self {
@@ -185,10 +186,10 @@ impl RunForm {
 }
 
 impl Skie {
-    pub fn submit_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_run(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.run else { return };
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
-        let home = std::env::var("HOME").ok();
+        let home = skie_podman::home_dir().map(|h| h.to_string_lossy().into_owned());
         let image = read(&form.image);
         let spec = (|| -> Result<RunSpec, String> {
             if image.is_empty() {
@@ -225,7 +226,7 @@ impl Skie {
         }
     }
 
-    pub fn run_form(&self, cx: &Context<Self>) -> Div {
+    pub fn run_form(&self, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.run else {
             return page("Run image", None, div(), empty("Nothing to run", ""));
         };
@@ -235,7 +236,7 @@ impl Skie {
             .child(
                 button("run-cancel", "Cancel", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
-                        this.go(Route::Page(Page::Images), window, cx)
+                        this.go(Route::Page(Page::Images), window, cx);
                     },
                 )),
             )
@@ -392,13 +393,14 @@ impl Skie {
 
 impl Skie {
     /// The card shown under the pull bar while a pull runs (and after, until dismissed).
-    pub fn pull_card(&self, cx: &Context<Self>) -> Option<Div> {
+    pub fn pull_card(&self, cx: &Context<'_, Self>) -> Option<Div> {
         let view = self.transfers.read(cx).pull.clone()?;
         Some(transfer_card(
             "pull",
             &view,
             cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.transfers.update(cx, |t, cx| t.dismiss_pull(cx));
+                this.transfers
+                    .update(cx, super::transfers::Transfers::dismiss_pull);
             }),
         ))
     }
@@ -533,7 +535,7 @@ pub struct OpsForm {
 }
 
 impl OpsForm {
-    pub fn new(source: &str, window: &mut Window, cx: &mut Context<Skie>) -> Self {
+    pub fn new(source: &str, window: &mut Window, cx: &mut Context<'_, Skie>) -> Self {
         Self {
             source: source.to_owned(),
             tag: cx.new(|cx| {
@@ -556,7 +558,7 @@ impl OpsForm {
 }
 
 impl Skie {
-    pub fn submit_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_tag(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.ops_form else { return };
         let source = form.source.clone();
         let name = form.tag.read(cx).value().trim().to_owned();
@@ -577,7 +579,7 @@ impl Skie {
         }
     }
 
-    pub fn submit_push(&mut self, cx: &mut Context<Self>) {
+    pub fn submit_push(&mut self, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.ops_form else { return };
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let destination = read(&form.destination);
@@ -594,7 +596,7 @@ impl Skie {
         // Typed credentials win; otherwise use the ones saved for that registry on the
         // Registries page (password from the system keychain), else the engine's `podman login`.
         let credentials = if username.is_empty() {
-            skie_podman::registry::Credentials::system()
+            crate::keychain::credentials()
                 .auth_for_reference(&destination)
                 .ok()
                 .flatten()
@@ -616,7 +618,7 @@ impl Skie {
             .update(cx, |t, cx| t.start_push(&engine, source, options, cx));
     }
 
-    pub fn image_ops(&self, cx: &Context<Self>) -> Div {
+    pub fn image_ops(&self, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.ops_form else {
             return page("Tag & push", None, div(), empty("No image selected", ""));
         };
@@ -753,7 +755,8 @@ impl Skie {
                 "push",
                 &view,
                 cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.transfers.update(cx, |t, cx| t.dismiss_push(cx));
+                    this.transfers
+                        .update(cx, super::transfers::Transfers::dismiss_push);
                 }),
             )
             .max_w(px(640.))
@@ -794,8 +797,8 @@ pub struct BuildForm {
 }
 
 impl BuildForm {
-    pub fn new(window: &mut Window, cx: &mut Context<Skie>) -> Self {
-        let input = |window: &mut Window, cx: &mut Context<Skie>, placeholder: &'static str| {
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Skie>) -> Self {
+        let input = |window: &mut Window, cx: &mut Context<'_, Skie>, placeholder: &'static str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
         Self {
@@ -817,7 +820,7 @@ impl BuildForm {
 
 impl Skie {
     /// Opens the native folder chooser and fills in the build context.
-    pub fn pick_build_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn pick_build_folder(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -829,7 +832,7 @@ impl Skie {
                 && let Some(path) = paths.into_iter().next()
             {
                 this.update_in(cx, |this, window, cx| {
-                    this.set_build_context(path, window, cx)
+                    this.set_build_context(path, window, cx);
                 })
                 .ok();
             }
@@ -837,10 +840,15 @@ impl Skie {
         .detach();
     }
 
-    fn set_build_context(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_build_context(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(form) = &self.build_form else { return };
         form.context.update(cx, |s, cx| {
-            s.set_value(path.display().to_string(), window, cx)
+            s.set_value(path.display().to_string(), window, cx);
         });
         // Suggest a name from the folder when none was typed yet.
         if form.tags.read(cx).value().trim().is_empty()
@@ -859,14 +867,14 @@ impl Skie {
                 .collect();
             if !slug.trim_matches('-').is_empty() {
                 form.tags.update(cx, |s, cx| {
-                    s.set_value(format!("{slug}:latest"), window, cx)
+                    s.set_value(format!("{slug}:latest"), window, cx);
                 });
             }
         }
         cx.notify();
     }
 
-    pub fn submit_build(&mut self, cx: &mut Context<Self>) {
+    pub fn submit_build(&mut self, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.build_form else { return };
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let spec = (|| -> Result<BuildSpec, String> {
@@ -909,7 +917,7 @@ impl Skie {
         }
     }
 
-    pub fn build_page(&self, cx: &Context<Self>) -> Div {
+    pub fn build_page(&self, cx: &Context<'_, Self>) -> Div {
         let t = self.transfers.read(cx);
         match (&t.build, &self.build_form) {
             (Some(view), _) => {
@@ -922,14 +930,14 @@ impl Skie {
         }
     }
 
-    fn build_form_page(&self, form: &BuildForm, cx: &Context<Self>) -> Div {
+    fn build_form_page(&self, form: &BuildForm, cx: &Context<'_, Self>) -> Div {
         let actions = div()
             .flex()
             .gap_2()
             .child(
                 button("build-cancel", "Cancel", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
-                        this.go(Route::Page(Page::Images), window, cx)
+                        this.go(Route::Page(Page::Images), window, cx);
                     },
                 )),
             )
@@ -951,7 +959,7 @@ impl Skie {
                     .child(
                         button("build-browse", "Choose folder…", Kind::Subtle, false).on_click(
                             cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.pick_build_folder(window, cx)
+                                this.pick_build_folder(window, cx);
                             }),
                         ),
                     ),
@@ -1020,7 +1028,7 @@ impl Skie {
         &self,
         view: &crate::transfers::BuildView,
         scroll: &gpui::ScrollHandle,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Div {
         let (dot, status_text) = match &view.status {
             Status::Running => (theme::amber(), "Building…".to_owned()),
@@ -1036,7 +1044,8 @@ impl Skie {
                 d.child(
                     button("build-again", "Edit & rebuild", Kind::Subtle, false).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.transfers.update(cx, |t, cx| t.clear_build(cx));
+                            this.transfers
+                                .update(cx, super::transfers::Transfers::clear_build);
                         }),
                     ),
                 )
@@ -1047,7 +1056,7 @@ impl Skie {
                     d.child(
                         button("build-run", "Run image", Kind::Primary, false).on_click(
                             cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.go(Route::Run(tag.clone()), window, cx)
+                                this.go(Route::Run(tag.clone()), window, cx);
                             }),
                         ),
                     )
@@ -1056,7 +1065,7 @@ impl Skie {
             .child(
                 button("build-images", "Images", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
-                        this.go(Route::Page(Page::Images), window, cx)
+                        this.go(Route::Page(Page::Images), window, cx);
                     },
                 )),
             );

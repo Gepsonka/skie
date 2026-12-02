@@ -1,0 +1,16 @@
+# Normalise line endings so a Windows checkout does not churn every file.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets.
+*.png binary
+*.ico binary
+*.icns binary
+*.wasm binary
+*.msi binary
+
+# Generated or vendored: keep diffs and language stats clean.
+Cargo.lock -diff linguist-generated

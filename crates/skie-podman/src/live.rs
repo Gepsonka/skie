@@ -1,6 +1,6 @@
 //! Live endpoints that don't fit request/response: followed logs and interactive exec.
 
-use std::{io::Read, os::unix::net::UnixStream};
+use std::io::Read;
 
 use serde_json::json;
 
@@ -8,6 +8,7 @@ use crate::{
     client::{API_PREFIX, Client, api_message},
     error::{Error, Result},
     stream::{self, CancelHandle, Head, LogStream, Prefixed},
+    transport::Conn,
 };
 
 /// Which logs to stream.
@@ -69,7 +70,7 @@ pub struct ExecState {
 /// A hijacked exec connection: raw bytes both ways (the exec has a TTY, so no framing).
 pub struct ExecConn {
     pub reader: Box<dyn Read + Send + 'static>,
-    pub writer: UnixStream,
+    pub writer: Conn,
     pub cancel: CancelHandle,
 }
 
@@ -156,7 +157,7 @@ impl Client {
 }
 
 /// Turns a non-2xx streaming response into an [`Error::Api`] by reading its (small) body.
-fn ensure_success(head: &mut Head, stream: UnixStream) -> Result<()> {
+fn ensure_success(head: &mut Head, stream: Conn) -> Result<()> {
     // 101 Switching Protocols is what a hijacked exec/attach connection answers with.
     if (200..300).contains(&head.status) || head.status == 101 {
         return Ok(());
@@ -173,25 +174,18 @@ fn ensure_success(head: &mut Head, stream: UnixStream) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        io::{Read, Write},
-        os::unix::net::UnixListener,
-        sync::mpsc,
-        thread,
-        time::Duration,
-    };
+    use std::{io::Write as _, sync::mpsc, thread, time::Duration};
 
     /// Runs `handler` on the first connection to a fresh unix socket and returns a client for it.
     fn fake_server<F>(name: &str, handler: F) -> (Client, thread::JoinHandle<()>)
     where
-        F: FnOnce(UnixStream) + Send + 'static,
+        F: FnOnce(Conn) + Send + 'static,
     {
-        let path = std::env::temp_dir().join(format!("skie-{name}-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let path = crate::transport::test_endpoint(name);
+        let listener = crate::transport::Listener::bind(&path).unwrap();
         let client = Client::new(&path);
         let handle = thread::spawn(move || {
-            let (conn, _) = listener.accept().unwrap();
+            let (conn, ()) = listener.accept().unwrap();
             handler(conn);
             let _ = std::fs::remove_file(&path);
         });
@@ -199,9 +193,9 @@ mod tests {
     }
 
     /// Reads the request head (and `Content-Length` body) and returns it as text.
-    fn read_request(conn: &mut UnixStream) -> String {
+    fn read_request(conn: &mut Conn) -> String {
         let mut buf = Vec::new();
-        let mut byte = [0u8; 1];
+        let mut byte = [0_u8; 1];
         while !buf.ends_with(b"\r\n\r\n") {
             conn.read_exact(&mut byte).unwrap();
             buf.push(byte[0]);
@@ -212,7 +206,7 @@ mod tests {
             .find_map(|l| l.strip_prefix("Content-Length: "))
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(0);
-        let mut body = vec![0u8; len];
+        let mut body = vec![0_u8; len];
         conn.read_exact(&mut body).unwrap();
         head + &String::from_utf8(body).unwrap()
     }
@@ -352,16 +346,16 @@ mod tests {
                 b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n/ # ",
             )
             .unwrap();
-            let mut buf = [0u8; 64];
+            let mut buf = [0_u8; 64];
             let n = conn.read(&mut buf).unwrap();
             conn.write_all(&buf[..n]).unwrap();
         });
         let mut conn = client.exec_start("abc", 80, 24).unwrap();
-        let mut prompt = [0u8; 4];
+        let mut prompt = [0_u8; 4];
         conn.reader.read_exact(&mut prompt).unwrap();
         assert_eq!(&prompt, b"/ # ");
         conn.writer.write_all(b"ls\r").unwrap();
-        let mut echoed = [0u8; 3];
+        let mut echoed = [0_u8; 3];
         conn.reader.read_exact(&mut echoed).unwrap();
         assert_eq!(&echoed, b"ls\r");
         server.join().unwrap();

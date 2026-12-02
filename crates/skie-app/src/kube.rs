@@ -5,6 +5,7 @@
 //! confirming click. Nothing polls — data is fetched on selection, tab/namespace changes and
 //! when the user presses Refresh.
 
+use crate::ui::Clickable as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -44,30 +45,30 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [
-        Tab::Pods,
-        Tab::Deployments,
-        Tab::Services,
-        Tab::Nodes,
-        Tab::Namespaces,
-        Tab::Apply,
-        Tab::Deploy,
+    const ALL: [Self; 7] = [
+        Self::Pods,
+        Self::Deployments,
+        Self::Services,
+        Self::Nodes,
+        Self::Namespaces,
+        Self::Apply,
+        Self::Deploy,
     ];
 
-    fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
-            Tab::Pods => "Pods",
-            Tab::Deployments => "Deployments",
-            Tab::Services => "Services",
-            Tab::Nodes => "Nodes",
-            Tab::Namespaces => "Namespaces",
-            Tab::Apply => "Apply YAML",
-            Tab::Deploy => "Deploy a Podman pod",
+            Self::Pods => "Pods",
+            Self::Deployments => "Deployments",
+            Self::Services => "Services",
+            Self::Nodes => "Nodes",
+            Self::Namespaces => "Namespaces",
+            Self::Apply => "Apply YAML",
+            Self::Deploy => "Deploy a Podman pod",
         }
     }
 
-    fn namespaced(self) -> bool {
-        matches!(self, Tab::Pods | Tab::Deployments | Tab::Services)
+    const fn namespaced(self) -> bool {
+        matches!(self, Self::Pods | Self::Deployments | Self::Services)
     }
 }
 
@@ -124,7 +125,7 @@ pub struct KubeView {
 }
 
 impl KubeView {
-    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         cx.observe(&engine, |_, _, cx| cx.notify()).detach();
         let new_ns =
             cx.new(|cx| InputState::new(window, cx).placeholder("New namespace, e.g. staging"));
@@ -163,13 +164,13 @@ impl KubeView {
             manifest,
             apply: ApplyState::default(),
             local: Local::default(),
-            forwards: Default::default(),
+            forwards: skie_kube::portforward::Forwards::default(),
         }
     }
 
     // ---- state changes ------------------------------------------------------------------
 
-    fn reload_config(&mut self, cx: &mut Context<Self>) {
+    fn reload_config(&mut self, cx: &mut Context<'_, Self>) {
         let (config, warnings) = Kubeconfig::load();
         self.config = config;
         self.warnings = warnings;
@@ -204,20 +205,20 @@ impl KubeView {
         self.forwards.stop_all();
     }
 
-    fn deselect(&mut self, cx: &mut Context<Self>) {
+    fn deselect(&mut self, cx: &mut Context<'_, Self>) {
         self.context = None;
         self.clear_data();
         cx.notify();
     }
 
-    fn select_context(&mut self, name: String, cx: &mut Context<Self>) {
+    fn select_context(&mut self, name: String, cx: &mut Context<'_, Self>) {
         self.context = Some(name);
         self.notice = None;
         self.clear_data();
         self.refresh(cx);
     }
 
-    fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn set_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.tab = tab;
         self.inspect = None;
         self.armed = None;
@@ -228,7 +229,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn set_namespace(&mut self, ns: Option<String>, cx: &mut Context<Self>) {
+    fn set_namespace(&mut self, ns: Option<String>, cx: &mut Context<'_, Self>) {
         if self.namespace == ns {
             return;
         }
@@ -240,7 +241,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn tab_data_missing(&self) -> bool {
+    const fn tab_data_missing(&self) -> bool {
         match self.tab {
             Tab::Pods => self.pods.is_none(),
             Tab::Deployments => self.deployments.is_none(),
@@ -251,7 +252,7 @@ impl KubeView {
     }
 
     /// Re-fetches the namespace list and the active tab.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         let Some(ctx) = self.context.clone() else {
             return;
         };
@@ -268,7 +269,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn fetch_tab(&mut self, cx: &mut Context<Self>) {
+    fn fetch_tab(&mut self, cx: &mut Context<'_, Self>) {
         let Some(ctx) = self.context.clone() else {
             return;
         };
@@ -313,9 +314,9 @@ impl KubeView {
     /// changed in the meantime.
     fn spawn_kube<T: Send + 'static>(
         &mut self,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Kubectl<DynRunner>) -> skie_kube::Result<T> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<'_, Self>) + 'static,
     ) {
         let epoch = self.epoch;
         let runner = self.runner(cx);
@@ -335,7 +336,7 @@ impl KubeView {
         .detach();
     }
 
-    fn make_default(&mut self, name: String, cx: &mut Context<Self>) {
+    fn make_default(&mut self, name: String, cx: &mut Context<'_, Self>) {
         let ctx = name.clone();
         self.spawn_kube(
             cx,
@@ -349,21 +350,21 @@ impl KubeView {
 
     // ---- deploy -------------------------------------------------------------------------
 
-    fn choose_pod(&mut self, name: String, cx: &mut Context<Self>) {
+    fn choose_pod(&mut self, name: String, cx: &mut Context<'_, Self>) {
         self.deploy.pod = Some(name);
         self.deploy.armed = false;
         self.deploy.result = None;
         self.generate_yaml(cx);
     }
 
-    fn toggle_service(&mut self, cx: &mut Context<Self>) {
+    fn toggle_service(&mut self, cx: &mut Context<'_, Self>) {
         self.deploy.include_service = !self.deploy.include_service;
         self.deploy.armed = false;
         self.deploy.result = None;
         self.generate_yaml(cx);
     }
 
-    fn generate_yaml(&mut self, cx: &mut Context<Self>) {
+    fn generate_yaml(&mut self, cx: &mut Context<'_, Self>) {
         let Some(pod) = self.deploy.pod.clone() else {
             return;
         };
@@ -398,14 +399,14 @@ impl KubeView {
         .detach();
     }
 
-    fn choose_deploy_namespace(&mut self, ns: String, cx: &mut Context<Self>) {
+    fn choose_deploy_namespace(&mut self, ns: String, cx: &mut Context<'_, Self>) {
         self.deploy.namespace = Some(ns);
         self.deploy.armed = false;
         self.deploy.result = None;
         cx.notify();
     }
 
-    fn deploy_now(&mut self, dry_run: bool, cx: &mut Context<Self>) {
+    fn deploy_now(&mut self, dry_run: bool, cx: &mut Context<'_, Self>) {
         let (Some(ctx), Some(ns), Some(Ok(yaml))) = (
             self.context.clone(),
             self.deploy.namespace.clone(),
@@ -451,7 +452,7 @@ impl KubeView {
 
     // ---- rendering ----------------------------------------------------------------------
 
-    fn contexts_panel(&self, cx: &Context<Self>) -> Div {
+    fn contexts_panel(&self, cx: &Context<'_, Self>) -> Div {
         let rows = self.config.contexts.iter().map(|c| self.context_row(c, cx));
         card()
             .w(px(210.))
@@ -474,7 +475,7 @@ impl KubeView {
             )
     }
 
-    fn context_row(&self, c: &KubeContext, cx: &Context<Self>) -> Div {
+    fn context_row(&self, c: &KubeContext, cx: &Context<'_, Self>) -> Div {
         let selected = self.context.as_deref() == Some(c.name.as_str());
         let is_default = self.config.current_context.as_deref() == Some(c.name.as_str());
         let name = c.name.clone();
@@ -503,7 +504,7 @@ impl KubeView {
                         let s = format!("ctx-{}", c.name);
                         move || s
                     })
-                    .cursor_pointer()
+                    .clickable()
                     .flex()
                     .flex_col()
                     .gap_0p5()
@@ -539,7 +540,7 @@ impl KubeView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .children(is_default.then(|| badge("kubectl default", theme::accent())))
+                    .children(is_default.then(|| badge("kubectl default", theme::accent_text())))
                     .when(!is_default, |row| {
                         row.child(
                             button(
@@ -558,7 +559,7 @@ impl KubeView {
             )
     }
 
-    fn tab_bar(&self, cx: &Context<Self>) -> Div {
+    fn tab_bar(&self, cx: &Context<'_, Self>) -> Div {
         div().flex().gap_2().children(Tab::ALL.into_iter().map(|t| {
             button(
                 format!("kube-tab-{}", t.label()),
@@ -574,7 +575,7 @@ impl KubeView {
         }))
     }
 
-    fn namespace_chips(&self, cx: &Context<Self>) -> Div {
+    fn namespace_chips(&self, cx: &Context<'_, Self>) -> Div {
         let mut row = div().flex().flex_wrap().gap_1p5().items_center().child(
             div()
                 .text_xs()
@@ -631,7 +632,7 @@ impl KubeView {
             .child(text)
     }
 
-    fn workspace(&self, ctx: &str, cx: &Context<Self>) -> Div {
+    fn workspace(&self, ctx: &str, cx: &Context<'_, Self>) -> Div {
         let server = self
             .config
             .context(ctx)
@@ -678,7 +679,7 @@ impl KubeView {
         })
     }
 
-    fn deploy_panel(&self, ctx: &str, cx: &Context<Self>) -> Div {
+    fn deploy_panel(&self, ctx: &str, cx: &Context<'_, Self>) -> Div {
         let engine = self.engine.read(cx);
         let section = |title: &str| {
             div()
@@ -880,11 +881,14 @@ fn health(h: Health) -> gpui::Rgba {
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Renders loading / error / empty states around a resource list.
+#[allow(
+    clippy::ref_option,
+    reason = "`Loaded` is the page's own state alias and callers hold it by reference"
+)]
 fn list_or_state<T>(
     what: &str,
     data: &Loaded<T>,
@@ -903,7 +907,7 @@ fn list_or_state<T>(
 }
 
 impl Render for KubeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_local_loaded(cx);
         for gone in self.forwards.reap() {
             self.notice = Some(Err(format!(
@@ -932,7 +936,7 @@ impl Render for KubeView {
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.refresh_local(cx);
-                    this.refresh(cx)
+                    this.refresh(cx);
                 })),
             );
 

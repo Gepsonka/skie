@@ -1,5 +1,6 @@
 //! Volumes: list, create, details (usage + inspect), prune.
 
+use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*};
 use skie_podman::{VolumeSpec, models::Volume};
 
@@ -15,7 +16,7 @@ use crate::{
 };
 
 impl Skie {
-    pub fn volumes(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn volumes(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
         let prune = button(
@@ -74,7 +75,7 @@ impl Skie {
             .child(
                 button("create-volume", "Create volume", Kind::Primary, false).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.go(Route::VolumeCreate, window, cx)
+                        this.go(Route::VolumeCreate, window, cx);
                     }),
                 ),
             );
@@ -129,11 +130,11 @@ impl Skie {
                                 div()
                                     .id(eid(format!("open-vol-{}", v.name)))
                                     .truncate()
-                                    .cursor_pointer()
-                                    .text_color(theme::accent_hover())
+                                    .clickable()
+                                    .text_color(theme::accent_text())
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
-                                            this.go(Route::Volume(open.clone()), window, cx)
+                                            this.go(Route::Volume(open.clone()), window, cx);
                                         },
                                     ))
                                     .child(v.name.clone()),
@@ -175,7 +176,7 @@ impl Skie {
         )
     }
 
-    pub fn volume_detail(&self, name: &str, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn volume_detail(&self, name: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back = button("back-volumes", "← Volumes", Kind::Subtle, false).on_click(cx.listener(
             |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Volumes), window, cx),
         ));
@@ -201,7 +202,7 @@ impl Skie {
                     window,
                     cx,
                     move |c| c.remove_volume(&n, false),
-                    |this, _, window, cx| this.go(Route::Page(Page::Volumes), window, cx),
+                    |this, (), window, cx| this.go(Route::Page(Page::Volumes), window, cx),
                 );
             }),
         );
@@ -210,8 +211,8 @@ impl Skie {
             cx,
             &[(ResTab::Summary, "Summary"), (ResTab::Inspect, "Inspect")],
         );
-        let body = match self.res.tab {
-            ResTab::Inspect => self.text_panel(
+        let body = if self.res.tab == ResTab::Inspect {
+            self.text_panel(
                 cx,
                 "vol-inspect",
                 &self.res.inspect,
@@ -219,33 +220,32 @@ impl Skie {
                 "details",
                 format!("{}-inspect.json", v.name),
                 None,
-            ),
-            _ => {
-                let mut labels: Vec<_> = v.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                labels.sort();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        card()
-                            .flex_none()
-                            .child(kv("Name", v.name.clone()))
-                            .child(kv("Driver", v.driver.clone()))
-                            .child(kv("Scope", v.scope.clone()))
-                            .child(kv("Mountpoint", v.mountpoint.clone()))
-                            .child(kv("Created", fmt::date(&v.created_at)))
-                            .child(kv(
-                                "Labels",
-                                if labels.is_empty() {
-                                    "—".into()
-                                } else {
-                                    labels.join(", ")
-                                },
-                            )),
-                    )
-                    .child(self.used_by(cx, engine, "volume"))
-            }
+            )
+        } else {
+            let mut labels: Vec<_> = v.labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            labels.sort();
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    card()
+                        .flex_none()
+                        .child(kv("Name", v.name.clone()))
+                        .child(kv("Driver", v.driver.clone()))
+                        .child(kv("Scope", v.scope.clone()))
+                        .child(kv("Mountpoint", v.mountpoint.clone()))
+                        .child(kv("Created", fmt::date(&v.created_at)))
+                        .child(kv(
+                            "Labels",
+                            if labels.is_empty() {
+                                "—".into()
+                            } else {
+                                labels.join(", ")
+                            },
+                        )),
+                )
+                .child(self.used_by(cx, engine, "volume"))
         };
         page(
             &v.name,
@@ -262,7 +262,7 @@ impl Skie {
         )
     }
 
-    pub fn volume_create(&self, cx: &Context<Self>) -> Div {
+    pub fn volume_create(&self, cx: &Context<'_, Self>) -> Div {
         let Some(form) = &self.res.volume_form else {
             return page("Create volume", None, div(), empty("Nothing to create", ""));
         };
@@ -272,7 +272,7 @@ impl Skie {
             .child(
                 button("vol-cancel", "Cancel", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| {
-                        this.go(Route::Page(Page::Volumes), window, cx)
+                        this.go(Route::Page(Page::Volumes), window, cx);
                     },
                 )),
             )
@@ -284,7 +284,7 @@ impl Skie {
                     self.engine.read(cx).is_busy("volume:create"),
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.submit_volume_create(window, cx)
+                    this.submit_volume_create(window, cx);
                 })),
             );
         page(
@@ -310,19 +310,16 @@ impl Skie {
         )
     }
 
-    pub fn submit_volume_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_volume_create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.volume_form else {
             return;
         };
         let read = |s: &gpui::Entity<gpui_component::input::InputState>| {
             s.read(cx).value().trim().to_owned()
         };
-        let labels = match forms::parse_env(&read(&form.labels)) {
-            Ok(l) => l,
-            Err(_) => {
-                self.toast_error("Invalid label (expected key=value, comma-separated)", cx);
-                return;
-            }
+        let Ok(labels) = forms::parse_env(&read(&form.labels)) else {
+            self.toast_error("Invalid label (expected key=value, comma-separated)", cx);
+            return;
         };
         let spec = VolumeSpec {
             name: read(&form.name),

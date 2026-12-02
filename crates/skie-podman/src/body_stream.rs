@@ -6,13 +6,15 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    io::{self, Read as _, Write as _},
     path::Path,
     time::Duration,
 };
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    transport,
+};
 
 /// The request body of a streaming call.
 pub(crate) enum Payload {
@@ -38,7 +40,7 @@ pub(crate) fn stream(
     mut req: StreamRequest<'_>,
     on_body: &mut dyn FnMut(&[u8]),
 ) -> Result<()> {
-    let mut conn = UnixStream::connect(socket).map_err(|source| Error::Connect {
+    let mut conn = transport::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
     })?;
@@ -49,7 +51,7 @@ pub(crate) fn stream(
     let write_result = send_request(&mut conn, &mut req);
 
     let mut reader = ResponseReader::default();
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0_u8; 16 * 1024];
     let mut error_body: Vec<u8> = Vec::new();
     loop {
         let n = match conn.read(&mut buf) {
@@ -61,7 +63,7 @@ pub(crate) fn stream(
             break;
         }
         let mut decoded = Vec::new();
-        let finished = reader.feed(&buf[..n], &mut decoded)?;
+        let finished = reader.feed(buf.get(..n).unwrap_or_default(), &mut decoded)?;
         match reader.status {
             Some(s) if (200..300).contains(&s) => {
                 if !decoded.is_empty() {
@@ -91,7 +93,7 @@ pub(crate) fn stream(
     }
 }
 
-fn send_request(conn: &mut UnixStream, req: &mut StreamRequest<'_>) -> io::Result<()> {
+fn send_request(conn: &mut transport::Conn, req: &mut StreamRequest<'_>) -> io::Result<()> {
     let mut head = format!(
         "{} {} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\nAccept: application/json\r\nConnection: close\r\n",
         req.method, req.target
@@ -173,7 +175,7 @@ impl ResponseReader {
             Some(BodyDecoder::Chunked(c)) => c.feed(data, out),
             Some(BodyDecoder::Length(remaining)) => {
                 let take = data.len().min(*remaining);
-                out.extend_from_slice(&data[..take]);
+                out.extend_from_slice(data.split_at(take).0);
                 *remaining -= take;
                 Ok(*remaining == 0)
             }
@@ -209,18 +211,20 @@ impl ChunkedDecoder {
             match &mut self.state {
                 ChunkState::Done => return Ok(true),
                 ChunkState::Size => {
-                    let byte = data[0];
-                    data = &data[1..];
+                    let Some((&byte, rest)) = data.split_first() else {
+                        break;
+                    };
+                    data = rest;
                     if byte != b'\n' {
                         self.line.push(byte);
                         continue;
                     }
                     let line = std::mem::take(&mut self.line);
                     let text = std::str::from_utf8(&line)
-                        .map_err(|_| Error::Protocol("non-utf8 chunk size".into()))?;
+                        .map_err(|_err| Error::Protocol("non-utf8 chunk size".into()))?;
                     let size_str = text.split(';').next().unwrap_or("").trim();
                     let size = usize::from_str_radix(size_str, 16)
-                        .map_err(|_| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
+                        .map_err(|_err| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
                     // Trailers after the zero chunk are ignored.
                     self.state = if size == 0 {
                         ChunkState::Done
@@ -230,16 +234,19 @@ impl ChunkedDecoder {
                 }
                 ChunkState::Data(remaining) => {
                     let take = data.len().min(*remaining);
-                    out.extend_from_slice(&data[..take]);
-                    data = &data[take..];
+                    let (chunk, rest) = data.split_at(take);
+                    out.extend_from_slice(chunk);
+                    data = rest;
                     *remaining -= take;
                     if *remaining == 0 {
                         self.state = ChunkState::DataEnd;
                     }
                 }
                 ChunkState::DataEnd => {
-                    let byte = data[0];
-                    data = &data[1..];
+                    let Some((&byte, rest)) = data.split_first() else {
+                        break;
+                    };
+                    data = rest;
                     if byte == b'\n' {
                         self.state = ChunkState::Size;
                     }

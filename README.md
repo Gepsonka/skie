@@ -12,6 +12,35 @@ cargo test --workspace
 Requires Podman. If it is missing, Skie shows install instructions; on macOS/Windows with no machine yet, it offers to create one (Podman Machines page: create, edit CPU/memory/disk, set default, remove). The toolchain is pinned in `rust-toolchain.toml`.
 GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to compile.
 
+## Linting
+
+The project is linted as strictly as is practical, in CI and locally. `./scripts/lint.sh` (or
+`.\scripts\lint.ps1` on Windows) runs everything below; `--fix` / `-Fix` also applies the formatters.
+Tools that are not installed are skipped with a note (CI installs them all).
+
+| Check | What it enforces | Config |
+| --- | --- | --- |
+| `cargo clippy -D warnings` | clippy `all`, `pedantic`, `nursery`, `cargo` plus selected restriction lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `print_stdout`, `undocumented_unsafe_blocks`, `unseparated_literal_suffix`, ...) and strict rustc lints | `[workspace.lints]` in `Cargo.toml`, `clippy.toml` |
+| `cargo fmt --check` | formatting | `rustfmt.toml` |
+| `cargo doc` with `-D warnings` | broken or private intra-doc links, bad doc markup | |
+| `cargo deny check` | known vulnerabilities, yanked crates, licence allow-list, banned or unknown sources | `deny.toml` |
+| `cargo machete` | unused dependencies | |
+| `typos` | spelling in code, docs and configs | `.typos.toml` |
+| `taplo` | TOML formatting and validity | `.taplo.toml` |
+| `actionlint` | GitHub Actions workflow syntax and expressions | |
+| `shellcheck` | the packaging shell scripts | |
+| `PSScriptAnalyzer` | the PowerShell scripts | `PSScriptAnalyzerSettings.psd1` |
+| `ruff` | the Python icon generator (all rules, minus a short documented ignore list) | `ruff.toml` |
+
+CI runs the first two on macOS, Linux and Windows (`ci.yml`) and everything else in `lint.yml`.
+`.editorconfig` and `.gitattributes` pin line endings and whitespace; Dependabot proposes weekly
+dependency and Actions updates.
+
+Every deliberate exception is an `allow` with a `reason = "..."`, either in the workspace table (taste
+lints that don't catch bugs) or next to the code (for example the terminal grid indexing). Tests may
+unwrap, index and panic. Unsafe code is denied except in the Windows named-pipe FFI
+(`skie-podman/src/transport.rs`), where every block carries a `// SAFETY:` comment.
+
 ## Layout
 
 - `crates/skie-podman` – libpod REST client over the unix socket (incl. streaming/followed logs and hijacked exec connections), models, `podman machine` helpers
@@ -74,7 +103,7 @@ is reserved for a future uploader. Panics are always written to `~/.skie/crashes
 
 ## Accessibility
 
-Text scales with cmd/ctrl `=` / `-` / `0` (or `SKIE_TEXT_SCALE=1.25`). Known gaps are listed in
+Text scales with cmd/ctrl `=` / `-` and resets with cmd/ctrl-shift-`0` (or `SKIE_TEXT_SCALE=1.25`). Everything clickable is reachable with Tab and activated with Enter or Space, and text colours meet WCAG AA in both themes (checked by tests). Known gaps are listed in
 [docs/accessibility.md](docs/accessibility.md).
 ## Kubernetes
 

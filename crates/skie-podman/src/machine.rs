@@ -88,17 +88,32 @@ pub fn find_podman() -> Option<PathBuf> {
     let from_path = env::var_os("PATH")
         .map(|p| env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default();
-    let extras = [
+    let mut extras: Vec<PathBuf> = [
         "/opt/podman/bin",
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
     ]
-    .map(PathBuf::from);
+    .map(PathBuf::from)
+    .to_vec();
+    if cfg!(windows) {
+        // The MSI installs per machine; the Podman Desktop / winget installers per user.
+        for var in ["ProgramFiles", "LOCALAPPDATA"] {
+            if let Some(base) = env::var_os(var).map(PathBuf::from) {
+                extras.push(base.join("RedHat").join("Podman"));
+                extras.push(base.join("Programs").join("Podman"));
+            }
+        }
+    }
+    let exe = if cfg!(windows) {
+        "podman.exe"
+    } else {
+        "podman"
+    };
     from_path
         .into_iter()
         .chain(extras)
-        .map(|dir| dir.join("podman"))
+        .map(|dir| dir.join(exe))
         .find(|p| p.is_file())
 }
 
@@ -109,7 +124,9 @@ fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
         .read()
         .map(|o| o.proxy_env.clone())
         .unwrap_or_default();
-    let out = Command::new(bin).args(&args).envs(proxy_env).output()?;
+    let mut cmd = Command::new(bin);
+    crate::process::no_console(&mut cmd);
+    let out = cmd.args(&args).envs(proxy_env).output()?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -147,13 +164,19 @@ fn inspect_machine(name: &str) -> Option<(Option<PathBuf>, bool)> {
 
 fn parse_inspect(json: &str) -> Option<(Option<PathBuf>, bool)> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let socket = v
-        .pointer("/0/ConnectionInfo/PodmanSocket/Path")
-        .and_then(|p| p.as_str())
-        .map(PathBuf::from);
+    // Windows machines also report a unix socket path, but Rust's std can't open one there and
+    // the engine is reached through the named pipe, so prefer the pipe when it is reported.
+    let path_at = |pointer: &str| {
+        v.pointer(pointer)
+            .and_then(|p| p.as_str())
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    };
+    let socket = path_at("/0/ConnectionInfo/PodmanPipe/Path")
+        .or_else(|| path_at("/0/ConnectionInfo/PodmanSocket/Path"));
     let rootful = v
         .pointer("/0/Rootful")
-        .and_then(|r| r.as_bool())
+        .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     Some((socket, rootful))
 }
@@ -328,7 +351,8 @@ pub fn socket_candidates(machines: &[Machine]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(host) = env::var("CONTAINER_HOST")
         .ok()
-        .and_then(|h| h.strip_prefix("unix://").map(PathBuf::from))
+        .filter(|h| h.starts_with("unix://") || h.starts_with("npipe:"))
+        .and_then(|h| crate::transport::parse_endpoint(&h))
     {
         out.push(host);
     }
@@ -337,10 +361,13 @@ pub fn socket_candidates(machines: &[Machine]) -> Vec<PathBuf> {
         .find(|m| m.default)
         .or_else(|| machines.first());
     out.extend(default.and_then(|m| m.socket.clone()));
-    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
-        out.push(Path::new(&dir).join("podman/podman.sock"));
+    // There is no native engine on Windows: only the machine's pipe is a candidate.
+    if !cfg!(windows) {
+        if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
+            out.push(Path::new(&dir).join("podman/podman.sock"));
+        }
+        out.push(PathBuf::from("/run/podman/podman.sock"));
     }
-    out.push(PathBuf::from("/run/podman/podman.sock"));
     out
 }
 
@@ -449,6 +476,10 @@ mod tests {
         assert_eq!(socket, Some(PathBuf::from("/tmp/a.sock")));
         assert!(rootful);
         assert_eq!(parse_inspect("[{}]").unwrap(), (None, false));
+        // A machine that reports a named pipe (Windows) is reached through it.
+        let json = r#"[{"ConnectionInfo":{"PodmanSocket":{"Path":"C:\\a.sock"},"PodmanPipe":{"Path":"\\\\.\\pipe\\m"}}}]"#;
+        let (socket, _) = parse_inspect(json).unwrap();
+        assert_eq!(socket, Some(PathBuf::from(r"\\.\pipe\m")));
         assert!(parse_inspect("nope").is_none());
     }
 
@@ -456,7 +487,7 @@ mod tests {
     /// `cargo test -p skie-podman -- --ignored machine_lifecycle`. Never starts the machine
     /// (only one can run at a time) and never touches other machines.
     #[test]
-    #[ignore]
+    #[ignore = "needs a Podman machine; run explicitly"]
     fn machine_lifecycle() {
         const NAME: &str = "skie-test";
         let find = || {

@@ -1,5 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`unit` is bounded by the loop condition on `UNITS.len()`"
+)]
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
@@ -35,8 +39,7 @@ pub fn ago(unix: i64) -> String {
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
     ago_from(now, unix)
 }
 
@@ -61,9 +64,46 @@ pub fn date(rfc3339: &str) -> String {
     }
 }
 
+/// A command line for display: arguments that contain spaces, quotes or shell metacharacters (or are
+/// empty) are single-quoted, so `["sh", "-c", "echo hi; sleep 1"]` reads `sh -c 'echo hi; sleep 1'`
+/// and the argument boundaries stay visible.
+pub fn command_line(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            let plain = !a.is_empty()
+                && a.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '_' | '.' | '/' | ':' | '=' | ',' | '@' | '%' | '+')
+                });
+            if plain {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_lines_quote_only_what_needs_it() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            command_line(&args(&["nginx", "-g", "daemon off;"])),
+            "nginx -g 'daemon off;'"
+        );
+        assert_eq!(
+            command_line(&args(&["sh", "-c", "echo hello-e2e; sleep 600"])),
+            "sh -c 'echo hello-e2e; sleep 600'"
+        );
+        assert_eq!(command_line(&args(&["echo", ""])), "echo ''");
+        assert_eq!(command_line(&args(&["echo", "it's"])), "echo 'it'\\''s'");
+        assert_eq!(command_line(&[]), "");
+    }
 
     #[test]
     fn pluralizes_counts() {

@@ -6,6 +6,7 @@
 //! every operation goes through a [`Shell`] chosen from the engine state. Nothing polls; data is
 //! read when the page opens, after each action, and when the user presses Refresh.
 
+use crate::ui::Clickable as _;
 use std::sync::Arc;
 
 use gpui::{
@@ -61,11 +62,11 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 4] = [
-        (Tab::Definition, "Definition"),
-        (Tab::Generated, "Generated unit"),
-        (Tab::Status, "Status"),
-        (Tab::Logs, "Logs"),
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Definition, "Definition"),
+        (Self::Generated, "Generated unit"),
+        (Self::Status, "Status"),
+        (Self::Logs, "Logs"),
     ];
 }
 
@@ -94,7 +95,7 @@ pub struct QuadletsView {
 }
 
 impl QuadletsView {
-    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. web"));
         let editor = cx.new(|cx| InputState::new(window, cx).multi_line(true).rows(22));
         let subs = vec![
@@ -130,7 +131,7 @@ impl QuadletsView {
     // ---- backend and plumbing -----------------------------------------------------------
 
     /// Where quadlets live right now: the running machine, or this computer on Linux.
-    fn backend(&self, cx: &Context<Self>) -> Option<Backend> {
+    fn backend(&self, cx: &Context<'_, Self>) -> Option<Backend> {
         #[cfg(test)]
         if cx.has_global::<ShellOverride>() {
             return Some(Backend::Local);
@@ -145,10 +146,10 @@ impl QuadletsView {
         Backend::detect(running)
     }
 
-    fn shell(&self, backend: Backend, cx: &Context<Self>) -> Arc<dyn Shell> {
+    fn shell(&self, backend: Backend, cx: &Context<'_, Self>) -> Arc<dyn Shell> {
         #[cfg(test)]
         if let Some(o) = cx.try_global::<ShellOverride>() {
-            return o.0.clone();
+            return Arc::clone(&o.0);
         }
         let _ = cx;
         Arc::new(SystemShell::new(backend))
@@ -159,9 +160,9 @@ impl QuadletsView {
     fn spawn<T: Send + 'static>(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Quadlets<Dyn>) -> skie_quadlet::Result<T> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<'_, Self>) + 'static,
     ) {
         let Some(backend) = self.backend(cx) else {
             return;
@@ -185,10 +186,10 @@ impl QuadletsView {
     }
 
     /// Loads the list the first time the page is shown, and again if the backend changed.
-    fn ensure_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ensure_loaded(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let backend = self.backend(cx);
         if backend != self.loaded_for {
-            self.loaded_for = backend.clone();
+            self.loaded_for.clone_from(&backend);
             self.epoch += 1;
             self.items = None;
             self.loading = false;
@@ -199,7 +200,7 @@ impl QuadletsView {
         }
     }
 
-    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.loading = true;
         self.spawn(
             window,
@@ -217,10 +218,10 @@ impl QuadletsView {
     fn mutate(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         ok_message: String,
         work: impl FnOnce(Quadlets<Dyn>) -> skie_quadlet::Result<()> + Send + 'static,
-        after: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        after: impl FnOnce(&mut Self, &mut Window, &mut Context<'_, Self>) + 'static,
     ) {
         if self.busy {
             return;
@@ -242,27 +243,27 @@ impl QuadletsView {
 
     // ---- navigation ---------------------------------------------------------------------
 
-    fn show_list(&mut self, cx: &mut Context<Self>) {
+    fn show_list(&mut self, cx: &mut Context<'_, Self>) {
         self.mode = Mode::List;
         self.armed_delete = None;
         self.detail = None;
         cx.notify();
     }
 
-    fn open_create(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_create(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.mode = Mode::Create;
         self.notice = None;
         self.create_kind = kind;
         let base = self.name.read(cx).value().trim().to_owned();
         let base = if base.is_empty() { "myapp" } else { &base }.to_owned();
         let text = kind.template(&base);
-        self.saved_text = text.clone();
+        self.saved_text.clone_from(&text);
         self.editor
             .update(cx, |e, cx| e.set_value(text, window, cx));
         cx.notify();
     }
 
-    fn open_edit(&mut self, q: &Quadlet, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_edit(&mut self, q: &Quadlet, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (name, unit) = (q.name.clone(), q.unit_name.clone());
         self.mode = Mode::Edit {
             name: name.clone(),
@@ -280,7 +281,7 @@ impl QuadletsView {
             move |q| q.read(&name),
             |this, r, window, cx| match r {
                 Ok(text) => {
-                    this.saved_text = text.clone();
+                    this.saved_text.clone_from(&text);
                     this.editor
                         .update(cx, |e, cx| e.set_value(text, window, cx));
                 }
@@ -290,7 +291,7 @@ impl QuadletsView {
         cx.notify();
     }
 
-    fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Mode::Edit { unit, .. } = self.mode.clone() else {
             return;
         };
@@ -308,7 +309,7 @@ impl QuadletsView {
     fn load_detail(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Quadlets<Dyn>) -> skie_quadlet::Result<String> + Send + 'static,
     ) {
         let tab = self.tab;
@@ -321,11 +322,11 @@ impl QuadletsView {
 
     // ---- actions ------------------------------------------------------------------------
 
-    fn editor_text(&self, cx: &Context<Self>) -> String {
+    fn editor_text(&self, cx: &Context<'_, Self>) -> String {
         self.editor.read(cx).value().to_string()
     }
 
-    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let base = self.name.read(cx).value().trim().to_owned();
         let file = format!("{base}.{}", self.create_kind.ext());
         if let Err(e) = model::validate_name(&file) {
@@ -356,7 +357,7 @@ impl QuadletsView {
         );
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Mode::Edit { name, .. } = self.mode.clone() else {
             return;
         };
@@ -366,7 +367,7 @@ impl QuadletsView {
             cx.notify();
             return;
         }
-        self.saved_text = text.clone();
+        self.saved_text.clone_from(&text);
         self.mutate(
             window,
             cx,
@@ -390,7 +391,7 @@ impl QuadletsView {
         q: &Quadlet,
         action: UnitAction,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let unit = q.unit_name.clone();
         let verb = match action {
@@ -414,7 +415,7 @@ impl QuadletsView {
         );
     }
 
-    fn delete(&mut self, q: &Quadlet, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, q: &Quadlet, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.armed_delete.as_deref() != Some(q.name.as_str()) {
             self.armed_delete = Some(q.name.clone());
             cx.notify();
@@ -450,7 +451,7 @@ impl QuadletsView {
         })
     }
 
-    fn list_view(&self, items: &[Quadlet], cx: &Context<Self>) -> Div {
+    fn list_view(&self, items: &[Quadlet], cx: &Context<'_, Self>) -> Div {
         if items.is_empty() {
             return empty(
                 "No quadlets yet",
@@ -480,7 +481,7 @@ impl QuadletsView {
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
-                            this.act(&stop, UnitAction::Stop, window, cx)
+                            this.act(&stop, UnitAction::Stop, window, cx);
                         },
                     ))
                 } else {
@@ -492,7 +493,7 @@ impl QuadletsView {
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
-                            this.act(&start, UnitAction::Start, window, cx)
+                            this.act(&start, UnitAction::Start, window, cx);
                         },
                     ))
                 };
@@ -506,10 +507,10 @@ impl QuadletsView {
                                 move || s
                             })
                             .truncate()
-                            .cursor_pointer()
-                            .text_color(theme::accent_hover())
+                            .clickable()
+                            .text_color(theme::accent_text())
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_edit(&open, window, cx)
+                                this.open_edit(&open, window, cx);
                             }))
                             .child(q.name.clone()),
                     ))
@@ -534,7 +535,7 @@ impl QuadletsView {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, window, cx| {
-                                        this.act(&restart, UnitAction::Restart, window, cx)
+                                        this.act(&restart, UnitAction::Restart, window, cx);
                                     },
                                 )),
                             )
@@ -547,7 +548,7 @@ impl QuadletsView {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, window, cx| {
-                                        this.delete(&del, window, cx)
+                                        this.delete(&del, window, cx);
                                     },
                                 )),
                             ),
@@ -557,7 +558,7 @@ impl QuadletsView {
         table("quadlets-table", table_header(&cols), rows)
     }
 
-    fn create_view(&self, cx: &Context<Self>) -> Div {
+    fn create_view(&self, cx: &Context<'_, Self>) -> Div {
         let kinds = div()
             .flex()
             .flex_wrap()
@@ -573,7 +574,7 @@ impl QuadletsView {
                     .py_1()
                     .rounded_md()
                     .text_xs()
-                    .cursor_pointer()
+                    .clickable()
                     .border_1()
                     .when(selected, |d| {
                         d.bg(theme::accent())
@@ -587,7 +588,7 @@ impl QuadletsView {
                             .hover(|s| s.bg(theme::surface_hover()))
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_create(k, window, cx)
+                        this.open_create(k, window, cx);
                     }))
                     .child(k.label())
             }));
@@ -617,7 +618,7 @@ impl QuadletsView {
     }
 
     /// The editor plus live lint results for `file`.
-    fn editor_panel(&self, file: &str, cx: &Context<Self>) -> Div {
+    fn editor_panel(&self, file: &str, cx: &Context<'_, Self>) -> Div {
         let problems = model::lint(file, &self.editor_text(cx));
         div()
             .flex()
@@ -641,7 +642,7 @@ impl QuadletsView {
             }))
     }
 
-    fn edit_view(&self, name: &str, cx: &Context<Self>) -> Div {
+    fn edit_view(&self, name: &str, cx: &Context<'_, Self>) -> Div {
         let tabs = div().flex().gap_2().children(Tab::ALL.map(|(tab, label)| {
             let selected = self.tab == tab;
             let id = format!("qd-tab-{}", label.to_lowercase().replace(' ', "-"));
@@ -653,7 +654,7 @@ impl QuadletsView {
                 .py_1()
                 .rounded_md()
                 .text_xs()
-                .cursor_pointer()
+                .clickable()
                 .when(selected, |d| {
                     d.bg(theme::accent()).text_color(theme::on_accent())
                 })
@@ -661,7 +662,7 @@ impl QuadletsView {
                     d.bg(theme::surface_hover()).text_color(theme::text())
                 })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.set_tab(tab, window, cx)
+                    this.set_tab(tab, window, cx);
                 }))
                 .child(label)
         }));
@@ -731,7 +732,7 @@ fn status_badge(status: &str) -> Div {
 }
 
 impl Render for QuadletsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_loaded(window, cx);
         let backend = self.backend(cx);
 
@@ -770,14 +771,14 @@ impl Render for QuadletsView {
                         .child(
                             button("quadlet-refresh", "Refresh", Btn::Subtle, self.loading)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.refresh(window, cx)
+                                    this.refresh(window, cx);
                                 })),
                         )
                         .child(
                             button("quadlet-create", "Create quadlet", Btn::Primary, false)
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     let kind = this.create_kind;
-                                    this.open_create(kind, window, cx)
+                                    this.open_create(kind, window, cx);
                                 })),
                         );
                 ("Quadlets".to_owned(), Some(count), actions, body)
@@ -818,13 +819,13 @@ impl Render for QuadletsView {
                         .child(if q.is_active() {
                             button("quadlet-stop", "Stop", Btn::Subtle, busy).on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
-                                    this.act(&a, UnitAction::Stop, window, cx)
+                                    this.act(&a, UnitAction::Stop, window, cx);
                                 },
                             ))
                         } else {
                             button("quadlet-start", "Start", Btn::Subtle, busy).on_click(
                                 cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.act(&a, UnitAction::Start, window, cx)
+                                    this.act(&a, UnitAction::Start, window, cx);
                                 }),
                             )
                         })
@@ -837,7 +838,7 @@ impl Render for QuadletsView {
                             )
                             .on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
-                                    this.act(&b, UnitAction::Restart, window, cx)
+                                    this.act(&b, UnitAction::Restart, window, cx);
                                 },
                             )),
                         )

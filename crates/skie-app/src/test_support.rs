@@ -1,9 +1,13 @@
 //! Shared harness for the GPUI tests: a scripted fake Podman API on a unix socket, and helpers
 //! that boot the real `Engine` / `Skie` views against it inside gpui's test platform.
 
+#![allow(
+    unsafe_code,
+    reason = "test setup sets process environment variables once, before any test thread reads them; see the SAFETY comments"
+)]
+
 use std::{
-    io::{Read, Write},
-    os::unix::net::UnixListener,
+    io::{Read as _, Write as _},
     path::PathBuf,
     sync::{
         Arc, Mutex, Once,
@@ -35,8 +39,12 @@ pub struct FakePodman {
     /// Request bodies, as `("METHOD /path", body)`.
     bodies: Arc<Mutex<Vec<(String, String)>>>,
     routes: Arc<Mutex<Vec<Route>>>,
+    /// Bytes clients sent over upgraded (hijacked) connections, e.g. keystrokes in a terminal.
+    typed: Arc<Mutex<Vec<u8>>>,
     stop: Arc<AtomicBool>,
 }
+
+pub mod fake_cli;
 
 static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
 
@@ -69,32 +77,39 @@ impl FakePodman {
     }
 
     pub fn empty() -> Self {
-        // Unix socket paths are limited to ~104 bytes on macOS, so keep this short.
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
-        let socket = std::env::temp_dir().join(format!("skie-g{}-{n}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&socket);
-        let listener = UnixListener::bind(&socket).expect("bind fake podman socket");
+        let socket = skie_podman::transport::test_endpoint(&format!("g{n}"));
+        let listener =
+            skie_podman::transport::Listener::bind(&socket).expect("bind fake podman socket");
         listener.set_nonblocking(true).unwrap();
 
         let requests = Arc::new(Mutex::new(Vec::new()));
         let bodies: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let routes: Arc<Mutex<Vec<Route>>> = Arc::default();
+        let typed: Arc<Mutex<Vec<u8>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         {
-            let (requests, bodies, routes, stop) = (
-                requests.clone(),
-                bodies.clone(),
-                routes.clone(),
-                stop.clone(),
+            let (requests, bodies, routes, typed, stop) = (
+                Arc::clone(&requests),
+                Arc::clone(&bodies),
+                Arc::clone(&routes),
+                Arc::clone(&typed),
+                Arc::clone(&stop),
             );
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((conn, _)) => {
+                        Ok((conn, ())) => {
                             conn.set_nonblocking(false).ok();
-                            let (requests, bodies, routes) =
-                                (requests.clone(), bodies.clone(), routes.clone());
-                            thread::spawn(move || handle(conn, &requests, &bodies, &routes));
+                            let (requests, bodies, routes, typed) = (
+                                Arc::clone(&requests),
+                                Arc::clone(&bodies),
+                                Arc::clone(&routes),
+                                Arc::clone(&typed),
+                            );
+                            thread::spawn(move || {
+                                handle(conn, &requests, &bodies, &routes, &typed);
+                            });
                         }
                         Err(_) => thread::sleep(Duration::from_millis(2)),
                     }
@@ -106,8 +121,21 @@ impl FakePodman {
             requests,
             bodies,
             routes,
+            typed,
             stop,
         }
+    }
+
+    /// Scripts an upgraded connection, like `exec/{id}/start` for a terminal: the engine answers
+    /// `101 Upgrade`, sends `greeting`, then echoes whatever the client types (recorded in
+    /// [`FakePodman::typed`]) until the client hangs up.
+    pub fn hijack(&self, method: &'static str, path: &str, greeting: &str) {
+        self.route(method, path, 101, greeting);
+    }
+
+    /// Everything clients typed over hijacked connections.
+    pub fn typed(&self) -> String {
+        String::from_utf8_lossy(&self.typed.lock().unwrap()).into_owned()
     }
 
     /// Adds or replaces a scripted response.
@@ -136,6 +164,23 @@ impl FakePodman {
             .map(|(_, b)| b.clone())
     }
 
+    /// The `X-Registry-Auth` header (URL-safe base64 of the auth JSON) sent with the first request
+    /// whose `"METHOD /path"` starts with `prefix`.
+    pub fn registry_auth_of(&self, prefix: &str) -> Option<String> {
+        self.body_of(&format!("X-Registry-Auth {prefix}"))
+    }
+
+    /// Every recorded body (or header value) whose key starts with `prefix`.
+    pub fn bodies_matching(&self, prefix: &str) -> Vec<String> {
+        self.bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(r, _)| r.starts_with(prefix))
+            .map(|(_, b)| b.clone())
+            .collect()
+    }
+
     /// Whether a request starting with `"METHOD /path"` has been seen.
     pub fn saw(&self, prefix: &str) -> bool {
         self.requests().iter().any(|r| r.starts_with(prefix))
@@ -150,13 +195,14 @@ impl Drop for FakePodman {
 }
 
 fn handle(
-    mut conn: std::os::unix::net::UnixStream,
+    mut conn: skie_podman::transport::Conn,
     requests: &Mutex<Vec<String>>,
     bodies: &Mutex<Vec<(String, String)>>,
     routes: &Mutex<Vec<Route>>,
+    typed: &Mutex<Vec<u8>>,
 ) {
     let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
+    let mut buf = [0_u8; 4096];
     loop {
         let Ok(n) = conn.read(&mut buf) else { return };
         if n == 0 {
@@ -191,6 +237,17 @@ fn handle(
         .split_once("\r\n\r\n")
         .map_or("", |(_, b)| b)
         .to_owned();
+    // The credentials header is kept next to the bodies, under `"X-Registry-Auth METHOD /path"`.
+    if let Some(auth) = text.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.eq_ignore_ascii_case("x-registry-auth"))
+            .map(|(_, v)| v.trim().to_owned())
+    }) {
+        bodies
+            .lock()
+            .unwrap()
+            .push((format!("X-Registry-Auth {line}"), auth));
+    }
     bodies.lock().unwrap().push((line.clone(), body));
     requests.lock().unwrap().push(line);
 
@@ -205,6 +262,26 @@ fn handle(
         Some(r) => (r.status, r.body),
         None => (404, r#"{"message":"no such route in the fake"}"#.to_owned()),
     };
+    if status == 101 {
+        // An upgraded connection: greet, then echo what the client types until it hangs up.
+        let _ = write!(
+            conn,
+            "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n{body}"
+        );
+        let _ = conn.flush();
+        let mut chunk = [0_u8; 1024];
+        while let Ok(n) = conn.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            let received = chunk.get(..n).unwrap_or_default();
+            typed.lock().unwrap().extend_from_slice(received);
+            if conn.write_all(received).is_err() {
+                break;
+            }
+        }
+        return;
+    }
     let reason = if status < 300 { "OK" } else { "Error" };
     let _ = write!(
         conn,
@@ -255,16 +332,43 @@ pub fn init_app(cx: &mut TestAppContext, fake: &FakePodman) {
     let socket = fake.socket.display().to_string();
     cx.update(|cx: &mut App| {
         gpui_component::init(cx);
+        crate::a11y::init(cx);
         // Each app gets its own settings file, so tests that change preferences can't leak
         // into each other (they run in parallel and share one process).
         let n = NEXT_SOCKET.fetch_add(1, Ordering::SeqCst);
         let file = std::env::temp_dir()
             .join(format!("skie-gpui-tests-{}", std::process::id()))
             .join(format!("settings-{n}.json"));
+        // The fake `podman` (see `fake_cli`): no test runs, or depends on, the host's real one.
+        // The path goes into the settings file *before* `init_at` loads it, because `init_at`
+        // applies it to a process-wide override. Setting it afterwards would leave a window, while
+        // other tests initialise in parallel, where the override is unset and `podman` resolves
+        // to the real thing.
+        let initial = settings::Settings {
+            podman_path: fake_cli::executable().display().to_string(),
+            ..settings::Settings::default()
+        };
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).expect("create the test settings directory");
+        }
+        initial
+            .save_to(&file)
+            .expect("write the test settings file");
+        crate::keychain::use_memory_store();
         settings::init_at(cx, Some(file));
         crate::palette::bind_keys(cx);
         settings::update(cx, |s| s.socket_path = socket);
     });
+}
+
+/// Fails the test, instead of running it, when Skie would use any `podman` but the fake one.
+/// Call it before anything that creates, starts or removes machines.
+pub fn assert_fake_podman() {
+    assert_eq!(
+        skie_podman::machine::find_podman(),
+        Some(fake_cli::executable()),
+        "refusing to continue: this test would run the real podman"
+    );
 }
 
 /// Polls the executor until `done` holds. The engine does blocking socket I/O on background
@@ -356,7 +460,7 @@ pub mod fake_quadlets {
 
     impl FakeShell {
         pub fn with(files: &[(&str, &str, bool)]) -> Self {
-            let s = FakeShell::default();
+            let s = Self::default();
             for (n, c, a) in files {
                 s.files
                     .lock()
@@ -552,7 +656,7 @@ pub mod fake_cluster {
 
     impl Default for FakeCluster {
         fn default() -> Self {
-            FakeCluster {
+            Self {
                 container: Mutex::new("none"),
                 calls: Mutex::default(),
                 prereq: Mutex::new("ok"),

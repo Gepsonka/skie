@@ -281,11 +281,13 @@ pub(crate) fn url_encode(s: &str) -> String {
 pub(crate) fn demux_logs(raw: &[u8]) -> String {
     let mut out = Vec::new();
     let mut rest = raw;
-    while rest.len() >= 8 && rest[0] <= 2 && rest[1..4] == [0, 0, 0] {
-        let len = u32::from_be_bytes([rest[4], rest[5], rest[6], rest[7]]) as usize;
-        let end = (8 + len).min(rest.len());
-        out.extend_from_slice(&rest[8..end]);
-        rest = &rest[end..];
+    while let Some((&[kind, 0, 0, 0, l0, l1, l2, l3], tail)) = rest.split_first_chunk::<8>()
+        && kind <= 2
+    {
+        let len = u32::from_be_bytes([l0, l1, l2, l3]) as usize;
+        let (payload, after) = tail.split_at(len.min(tail.len()));
+        out.extend_from_slice(payload);
+        rest = after;
     }
     if out.is_empty() && !raw.is_empty() {
         return String::from_utf8_lossy(raw).into_owned();
@@ -305,29 +307,25 @@ pub(crate) fn api_message(body: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::{
-        io::{Read, Write},
-        os::unix::net::UnixListener,
+        io::{Read as _, Write as _},
         thread,
     };
 
     /// Serves exactly one canned HTTP response on a fresh unix socket and returns the
     /// client plus a handle yielding the raw request the server saw.
     fn serve_once(name: &str, response: &'static str) -> (Client, thread::JoinHandle<String>) {
-        // Unix socket paths are limited to ~104 bytes on macOS, so keep this short.
-        let path = std::env::temp_dir().join(format!("skie-{name}-{}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let path = crate::transport::test_endpoint(name);
+        let listener = crate::transport::Listener::bind(&path).unwrap();
+        let server_path = path.clone();
         let handle = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
+            let (mut conn, ()) = listener.accept().unwrap();
+            let mut buf = [0_u8; 4096];
             let n = conn.read(&mut buf).unwrap();
             conn.write_all(response.as_bytes()).unwrap();
-            let _ = std::fs::remove_file(&path);
+            crate::transport::remove_test_endpoint(&server_path);
             String::from_utf8_lossy(&buf[..n]).into_owned()
         });
-        let client = Client::new(
-            std::env::temp_dir().join(format!("skie-{name}-{}.sock", std::process::id())),
-        );
+        let client = Client::new(path);
         (client, handle)
     }
 

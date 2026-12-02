@@ -1,3 +1,9 @@
+//! Skie: a native Podman desktop app built with Rust and GPUI.
+
+// Release builds on Windows are GUI-subsystem programs, so no console window opens beside the app.
+// Debug builds keep the console so `eprintln!` diagnostics stay visible during development.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod a11y;
 mod app;
 mod background;
@@ -11,6 +17,7 @@ mod forms;
 #[cfg(test)]
 mod gpui_tests;
 mod images;
+mod keychain;
 mod kube;
 mod lists;
 mod logview;
@@ -30,6 +37,7 @@ mod tasks;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod titlebar;
 mod transfers;
 mod ui;
 mod volumes;
@@ -56,12 +64,13 @@ pub(crate) fn open_main_window(cx: &mut App) {
             titlebar: Some(TitlebarOptions {
                 title: Some("Skie".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(18.))),
+                // Centred in the 34px `TitleBar`.
+                traffic_light_position: Some(point(px(9.), px(9.))),
             }),
             ..Default::default()
         },
         move |window, cx| {
-            a11y::apply(window);
+            a11y::apply(window, cx);
             settings::apply_appearance(window, cx);
             let view = cx.new(|cx| Skie::new(core.engine, core.extensions, window, cx));
             cx.new(|cx| Root::new(view, window, cx))

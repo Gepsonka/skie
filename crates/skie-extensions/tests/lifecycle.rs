@@ -1,10 +1,17 @@
 //! Enable/disable, install/uninstall, configuration, menus, providers and WASM extensions,
 //! exercised end to end through `ExtensionHost`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration tests: a failed assertion or unwrap is the failure report"
+)]
+
 use std::{
     fs,
-    io::{Read, Write},
-    os::unix::net::UnixListener,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, mpsc::Receiver},
     thread,
@@ -43,7 +50,7 @@ const DEMO_MANIFEST: &str = r#"{
   }
 }"#;
 
-const DEMO_SOURCE: &str = r#"
+const DEMO_SOURCE: &str = "
 const api = require('@podman-desktop/api');
 exports.activate = (ctx) => {
   const cfg = () => api.configuration.getConfiguration('demo');
@@ -65,7 +72,7 @@ exports.activate = (ctx) => {
   });
   ctx.subscriptions.push(p);
 };
-"#;
+";
 
 fn write_demo(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
@@ -272,6 +279,182 @@ fn menus_are_listed_with_titles_and_registration() {
 }
 
 #[test]
+fn menu_entries_honour_their_when_clauses() {
+    let root = tmp("when");
+    let exts = root.join("exts");
+    let dir = exts.join("demo");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = DEMO_MANIFEST.replace(
+        r#"[{ "command": "demo.greet", "title": "Greet container" }]"#,
+        r#"[
+          { "command": "demo.greet", "title": "Always" },
+          { "command": "demo.greet", "title": "Running only", "when": "containerState == 'running'" },
+          { "command": "demo.greet", "title": "Stopped only", "when": "!containerRunning && containerImage != ''" },
+          { "command": "demo.greet", "title": "Broken", "when": "containerState ==" }
+        ]"#,
+    );
+    fs::write(dir.join("package.json"), manifest).unwrap();
+    fs::write(dir.join("main.js"), DEMO_SOURCE).unwrap();
+    let (host, _events) = start(&exts);
+    let info = find(&host, "acme.demo");
+    let entries: Vec<_> = info
+        .menus
+        .iter()
+        .filter(|m| m.menu == "dashboard/container")
+        .collect();
+    assert_eq!(entries.len(), 4);
+    let broken = entries.iter().find(|m| m.title == "Broken").unwrap();
+    assert!(broken.when.is_none());
+    assert!(
+        broken
+            .when_error
+            .as_deref()
+            .is_some_and(|e| e.contains("position")),
+        "a rejected clause says why: {:?}",
+        broken.when_error
+    );
+
+    let titles = |row: serde_json::Value| -> Vec<String> {
+        let context = skie_extensions::when::menu_context("dashboard/container", &row);
+        entries
+            .iter()
+            .filter(|m| m.is_visible(&context))
+            .map(|m| m.title.clone())
+            .collect()
+    };
+    assert_eq!(
+        titles(json!({ "State": "running", "Image": "nginx" })),
+        vec!["Always", "Running only"]
+    );
+    assert_eq!(
+        titles(json!({ "State": "exited", "Image": "nginx" })),
+        vec!["Always", "Stopped only"]
+    );
+    // The broken entry is never shown, whatever the row.
+    assert!(!titles(json!({})).contains(&"Broken".to_owned()));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn registry_suggestions_are_listed_validated_and_withdrawn() {
+    let root = tmp("registries");
+    let exts = root.join("exts");
+    let dir = exts.join("demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("package.json"), DEMO_MANIFEST).unwrap();
+    fs::write(
+        dir.join("main.js"),
+        "
+const api = require('@podman-desktop/api');
+exports.activate = (ctx) => {
+  ctx.subscriptions.push(api.commands.registerCommand('demo.greet', () => {}));
+  api.registry.suggestRegistry({ name: 'Acme', url: 'registry.acme.test' });
+  // Same host again: replaces the entry instead of duplicating it.
+  api.registry.suggestRegistry({ name: 'Acme Corp', url: 'registry.acme.test' });
+  api.registry.suggestRegistry({ url: 'ghcr.test:5000' });
+  const gone = api.registry.suggestRegistry({ name: 'Temp', url: 'temp.test' });
+  gone.dispose();
+  try { api.registry.suggestRegistry({ name: 'Bad', url: 'https://bad.test/path' }); }
+  catch (e) { api.commands.registerCommand('demo.rejected', () => {}); }
+};
+",
+    )
+    .unwrap();
+    let (host, _events) = start(&exts);
+    let info = find(&host, "acme.demo");
+    assert_eq!(info.state, ExtState::Active, "{:?}", info.state);
+    let seen: Vec<_> = info
+        .registries
+        .iter()
+        .map(|r| (r.name.as_str(), r.url.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("Acme Corp", "registry.acme.test"),
+            // No name: the host stands in for it.
+            ("ghcr.test:5000", "ghcr.test:5000"),
+        ]
+    );
+    // The URL with a scheme was rejected, which the extension saw as an exception.
+    assert!(
+        find(&host, "acme.demo")
+            .commands
+            .iter()
+            .any(|c| c.id == "demo.rejected")
+    );
+
+    // Disabling the extension withdraws everything it suggested.
+    host.set_enabled("acme.demo", false).unwrap();
+    assert!(find(&host, "acme.demo").registries.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn tray_menu_items_are_announced_updated_and_removed() {
+    let root = tmp("tray");
+    let exts = root.join("exts");
+    let dir = exts.join("demo");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("package.json"), DEMO_MANIFEST).unwrap();
+    fs::write(
+        dir.join("main.js"),
+        "
+const api = require('@podman-desktop/api');
+exports.activate = (ctx) => {
+  ctx.subscriptions.push(api.commands.registerCommand('demo.greet', () => {}));
+  const item = api.tray.registerMenuItem({ id: 'toggle', label: 'Toggle', checked: false, command: 'demo.greet' });
+  item.update({ label: 'Toggle!', checked: true, enabled: false });
+  const gone = api.tray.registerMenuItem({ id: 'temp', label: 'Temp' });
+  gone.dispose();
+  ctx.subscriptions.push(item);
+};
+",
+    )
+    .unwrap();
+    let (host, events) = start(&exts);
+    assert_eq!(find(&host, "acme.demo").state, ExtState::Active);
+
+    // (id, label, enabled, checked, command, visible), in the order the extension did things.
+    let seen: Vec<_> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            HostEvent::TrayItem {
+                extension,
+                id,
+                label,
+                enabled,
+                checked,
+                command,
+                visible,
+            } if extension == "acme.demo" => Some((id, label, enabled, checked, command, visible)),
+            _ => None,
+        })
+        .collect();
+    let item = |id: &str, label: &str, enabled, checked, command: &str, visible| {
+        (
+            id.to_owned(),
+            label.to_owned(),
+            enabled,
+            checked,
+            command.to_owned(),
+            visible,
+        )
+    };
+    assert_eq!(
+        seen,
+        vec![
+            item("toggle", "Toggle", true, Some(false), "demo.greet", true),
+            item("toggle", "Toggle!", false, Some(true), "demo.greet", true),
+            // No `command` given: the item's id is the command.
+            item("temp", "Temp", true, None, "temp", true),
+            item("temp", "Temp", true, None, "temp", false),
+        ]
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn providers_expose_status_connections_and_lifecycle() {
     let root = tmp("providers");
     let exts = root.join("exts");
@@ -384,6 +567,98 @@ fn wasm_extensions_run_next_to_js_ones() {
 }
 
 #[test]
+fn wasm_extensions_can_add_tray_items_and_follow_configuration() {
+    let root = tmp("wasmtray");
+    let (src, exts) = (root.join("src"), root.join("exts"));
+    stage_wasm(&src);
+    let (host, events) = start(&exts);
+    let id = host.install_folder(&src).unwrap();
+    assert_eq!(find(&host, &id).state, ExtState::Active);
+
+    // (id, label, checked, command, visible)
+    let tray = |events: &Receiver<HostEvent>| -> Vec<(String, String, Option<bool>, String, bool)> {
+        events
+            .try_iter()
+            .filter_map(|e| match e {
+                HostEvent::TrayItem {
+                    extension,
+                    id,
+                    label,
+                    checked,
+                    command,
+                    visible,
+                    ..
+                } if extension == "skie.hello-wasm" => Some((id, label, checked, command, visible)),
+                _ => None,
+            })
+            .collect()
+    };
+    let item = |id: &str, label: &str, checked, command: &str| {
+        (
+            id.to_owned(),
+            label.to_owned(),
+            checked,
+            command.to_owned(),
+            true,
+        )
+    };
+    assert_eq!(
+        tray(&events),
+        vec![
+            // An empty command in the guest means "the id".
+            item("hello-wasm.say", "Say hello (WASM)", None, "hello-wasm.say"),
+            item(
+                "hello-wasm.loud",
+                "Loud greetings",
+                Some(false),
+                "hello-wasm.loud"
+            ),
+        ]
+    );
+
+    // Running a tray item's command lets the guest update the item.
+    host.execute(&id, "hello-wasm.loud").unwrap();
+    assert_eq!(
+        tray(&events),
+        vec![item(
+            "hello-wasm.loud",
+            "Loud greetings",
+            Some(true),
+            "hello-wasm.loud"
+        )]
+    );
+
+    // A configuration change reaches the guest, which reads the new value and rewrites its status item.
+    host.set_config("hello-wasm.greeting", json!("Salut"))
+        .unwrap();
+    let status: Vec<_> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            HostEvent::StatusBar {
+                extension, text, ..
+            } if extension == id => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(status, vec!["Salut".to_owned()]);
+
+    // The guest suggested a registry on activation.
+    let info = find(&host, &id);
+    assert_eq!(info.registries.len(), 1);
+    assert_eq!(info.registries[0].name, "Hello Registry");
+    assert_eq!(info.registries[0].url, "registry.hello.example:5000");
+
+    // Other keys are ignored by this guest.
+    host.set_config("something.else", json!(1)).ok();
+    assert!(
+        !events
+            .try_iter()
+            .any(|e| matches!(e, HostEvent::StatusBar { .. }))
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_corrupt_wasm_file_fails_only_that_extension() {
     let root = tmp("badwasm");
     let exts = root.join("exts");
@@ -419,12 +694,12 @@ fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
 /// A fake Podman API serving one image pull and one `save`, returning the request lines it saw.
 fn fake_podman(sock: &Path, archive: Vec<u8>) -> thread::JoinHandle<Vec<String>> {
     let _ = fs::remove_file(sock);
-    let listener = UnixListener::bind(sock).unwrap();
+    let listener = skie_podman::transport::Listener::bind(sock).unwrap();
     thread::spawn(move || {
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
+            let (mut conn, ()) = listener.accept().unwrap();
+            let mut buf = [0_u8; 4096];
             let n = conn.read(&mut buf).unwrap();
             let request = String::from_utf8_lossy(&buf[..n]).into_owned();
             let line = request.lines().next().unwrap_or_default().to_owned();
@@ -446,7 +721,7 @@ fn fake_podman(sock: &Path, archive: Vec<u8>) -> thread::JoinHandle<Vec<String>>
 fn install_from_an_oci_image() {
     let root = tmp("oci");
     let exts = root.join("exts");
-    let sock = std::env::temp_dir().join(format!("skie-oci-{}.sock", std::process::id()));
+    let sock = skie_podman::transport::test_endpoint("oci");
 
     let layer = tar_of(&[
         ("bin/sh", b"noise"),

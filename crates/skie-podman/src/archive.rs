@@ -29,8 +29,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{Read, Write},
-        os::unix::net::UnixListener,
+        io::{Read as _, Write as _},
         thread,
     };
 
@@ -38,12 +37,12 @@ mod tests {
 
     #[test]
     fn save_image_requests_a_docker_archive_and_returns_the_body() {
-        let path = std::env::temp_dir().join(format!("skie-save-{}.sock", std::process::id()));
+        let path = crate::transport::test_endpoint("save");
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::transport::Listener::bind(&path).unwrap();
         let server = thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
+            let (mut conn, ()) = listener.accept().unwrap();
+            let mut buf = [0_u8; 4096];
             let n = conn.read(&mut buf).unwrap();
             conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nTARX")
                 .unwrap();

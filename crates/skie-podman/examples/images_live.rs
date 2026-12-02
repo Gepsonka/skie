@@ -6,8 +6,20 @@
 //! containers exercising volumes, network, restart policy and resource limits.
 //! Everything it creates is prefixed `skie-live` and removed at the end, even on failure.
 
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::missing_assert_message,
+    clippy::too_many_lines,
+    reason = "dev tool: prints its findings and aborts on failure"
+)]
+
 use std::{
-    io::{Read, Write},
+    io::{Read as _, Write as _},
     net::TcpStream,
     process::Command,
 };
@@ -74,7 +86,7 @@ fn main() {
     )
     .unwrap();
     let bad = BuildSpec {
-        context: ctx.clone(),
+        context: ctx,
         containerfile: Some("Containerfile.bad".into()),
         ..Default::default()
     };

@@ -31,8 +31,8 @@ pub enum UpdateError {
 impl std::fmt::Display for UpdateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UpdateError::Request(e) => write!(f, "update check failed: {e}"),
-            UpdateError::Parse(e) => write!(f, "unexpected release response: {e}"),
+            Self::Request(e) => write!(f, "update check failed: {e}"),
+            Self::Parse(e) => write!(f, "unexpected release response: {e}"),
         }
     }
 }
@@ -54,7 +54,14 @@ struct Release {
 pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let repo = std::env::var("SKIE_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_owned());
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let output = Command::new("curl")
+    let mut curl = Command::new("curl");
+    #[cfg(windows)]
+    {
+        // Skie has no console in release builds; do not let curl open one.
+        use std::os::windows::process::CommandExt as _;
+        curl.creation_flags(0x0800_0000);
+    }
+    let output = curl
         .args([
             "--silent",
             "--show-error",

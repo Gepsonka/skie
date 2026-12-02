@@ -22,7 +22,11 @@ use crate::http;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// What `docker` uses when neither `$DOCKER_HOST` nor a context says otherwise.
-pub const DEFAULT_SOCKET: &str = "/var/run/docker.sock";
+pub const DEFAULT_SOCKET: &str = if cfg!(windows) {
+    r"\\.\pipe\docker_engine"
+} else {
+    "/var/run/docker.sock"
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineKind {
@@ -74,6 +78,10 @@ pub struct DockerEngine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "`MacOs` is the platform's own name"
+)]
 pub enum Os {
     MacOs,
     Linux,
@@ -81,13 +89,13 @@ pub enum Os {
 }
 
 impl Os {
-    pub fn current() -> Self {
+    pub const fn current() -> Self {
         if cfg!(target_os = "macos") {
-            Os::MacOs
+            Self::MacOs
         } else if cfg!(target_os = "linux") {
-            Os::Linux
+            Self::Linux
         } else {
-            Os::Other
+            Self::Other
         }
     }
 }
@@ -104,7 +112,7 @@ impl Env {
     pub fn from_process() -> Self {
         Self {
             docker_host: env::var("DOCKER_HOST").ok().filter(|v| !v.is_empty()),
-            home: env::var_os("HOME").map(PathBuf::from),
+            home: crate::home_dir(),
             xdg_runtime_dir: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         }
     }
@@ -208,6 +216,12 @@ pub fn parse_docker_host(raw: &str) -> Option<DockerHost> {
     if raw.is_empty() {
         return None;
     }
+    if raw.starts_with("npipe:") {
+        return Some(match crate::transport::parse_endpoint(raw) {
+            Some(path) => DockerHost::Unix(path),
+            None => DockerHost::Remote(raw.to_owned()),
+        });
+    }
     match raw.strip_prefix("unix://") {
         Some(path) if path.starts_with('/') => Some(DockerHost::Unix(PathBuf::from(path))),
         Some(_) => Some(DockerHost::Remote(raw.to_owned())),
@@ -242,8 +256,13 @@ pub fn candidate_sockets(env: &Env) -> Vec<(PathBuf, &'static str)> {
 
 /// Probes one socket: file-system facts plus a `GET /version` classification.
 pub fn probe_socket(path: &Path, label: &'static str) -> SocketProbe {
-    let link_target = fs::read_link(path).ok();
-    let exists = fs::metadata(path).is_ok();
+    // Named pipes are not links, and `read_link` would open (and so consume) a pipe instance.
+    let link_target = if crate::transport::is_pipe_path(path) {
+        None
+    } else {
+        fs::read_link(path).ok()
+    };
+    let exists = crate::transport::endpoint_exists(path);
     let engine = if exists {
         http::request(path, "GET", "/version", None, PROBE_TIMEOUT)
             .ok()
@@ -479,10 +498,17 @@ mod tests {
         let paths: Vec<_> = c.iter().map(|(p, _)| p.to_str().unwrap()).collect();
         assert_eq!(paths[0], "/tmp/custom.sock");
         assert_eq!(paths[1], DEFAULT_SOCKET);
-        assert!(paths.contains(&"/Users/me/.colima/default/docker.sock"));
-        assert!(paths.contains(&"/run/user/1000/docker.sock"));
+        // Compared as paths: `join` uses the platform separator, so a string match would not hold.
+        let has = |p: &str| c.iter().any(|(found, _)| found == Path::new(p));
+        assert!(has("/Users/me/.colima/default/docker.sock"));
+        assert!(has("/run/user/1000/docker.sock"));
 
-        let again = candidate_sockets(&env(Some("unix:///var/run/docker.sock")));
+        let default_host = if cfg!(windows) {
+            "npipe:////./pipe/docker_engine"
+        } else {
+            "unix:///var/run/docker.sock"
+        };
+        let again = candidate_sockets(&env(Some(default_host)));
         assert_eq!(
             again
                 .iter()
@@ -682,16 +708,13 @@ mod tests {
 
     #[test]
     fn probes_a_real_unix_socket() {
-        use std::{
-            io::{Read, Write},
-            os::unix::net::UnixListener,
-        };
-        let path = env::temp_dir().join(format!("skie-compat-{}.sock", std::process::id()));
+        use std::io::{Read as _, Write as _};
+        let path = crate::transport::test_endpoint("compat");
         let _ = fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = crate::transport::Listener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 1024];
+            let (mut conn, ()) = listener.accept().unwrap();
+            let mut buf = [0_u8; 1024];
             let n = conn.read(&mut buf).unwrap();
             let req = String::from_utf8_lossy(&buf[..n]).into_owned();
             let body = PODMAN_VERSION;

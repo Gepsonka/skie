@@ -1,0 +1,20 @@
+# Spell-check configuration for https://github.com/crate-ci/typos
+[default]
+extend-ignore-re = [
+    # Ruff rule codes such as CPY001.
+    '\b[A-Z]{1,4}[0-9]{3}\b',
+    # Hex digests, container ids and base64 blobs.
+    "[0-9a-f]{12,}",
+    "[A-Za-z0-9+/]{40,}={0,2}",
+]
+
+[default.extend-words]
+# Intentional spellings.
+ratatui = "ratatui"
+ser = "ser"
+# "fo" is a base64 test vector; "nd" is a widget id prefix.
+fo = "fo"
+nd = "nd"
+
+[files]
+extend-exclude = ["Cargo.lock", "*.svg", "crates/skie-wasm/tests/fixtures/**"]

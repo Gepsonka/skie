@@ -1,6 +1,14 @@
 //! Loads the prebuilt sample component (`tests/fixtures/hello-wasm/hello.wasm`, see its Cargo.toml
 //! for the build step) and drives it through a recording host.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration tests: a failed assertion or unwrap is the failure report"
+)]
+
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -37,7 +45,7 @@ fn load() -> (skie_wasm::WasmExtension, Calls) {
         .load(
             &wasm_path(),
             Box::new(Recorder {
-                calls: calls.clone(),
+                calls: Arc::clone(&calls),
             }),
         )
         .expect("load hello.wasm");
@@ -64,6 +72,8 @@ fn activate_registers_commands_status_and_provider() {
         "statusBar",
         "registerProvider",
         "registerLifecycle",
+        "trayItem",
+        "suggestRegistry",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
@@ -150,4 +160,39 @@ fn invalid_components_fail_to_load() {
         .err()
         .expect("must fail");
     assert!(matches!(err, Error::Runtime(_)));
+}
+
+#[test]
+fn tray_items_reach_the_host_with_the_id_as_default_command() {
+    let (mut ext, calls) = load();
+    ext.activate().unwrap();
+    let calls = calls.lock().unwrap();
+    let tray: Vec<_> = calls.iter().filter(|(n, _)| n == "trayItem").collect();
+    assert_eq!(tray.len(), 2);
+    assert_eq!(tray[0].1["id"], "hello-wasm.say");
+    assert_eq!(tray[0].1["command"], "hello-wasm.say");
+    assert_eq!(tray[0].1["checked"], Value::Null);
+    assert_eq!(tray[1].1["checked"], false);
+    assert_eq!(tray[1].1["enabled"], true);
+}
+
+#[test]
+fn configuration_changes_are_delivered_to_the_guest() {
+    let (mut ext, calls) = load();
+    ext.activate().unwrap();
+    calls.lock().unwrap().clear();
+    ext.configuration_changed("unrelated.key").unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    ext.configuration_changed("hello-wasm.greeting").unwrap();
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|(n, a)| n == "getConfiguration" && a["key"] == "hello-wasm.greeting")
+    );
+    let status = calls
+        .iter()
+        .find(|(n, _)| n == "statusBar")
+        .expect("status bar updated");
+    assert_eq!(status.1["text"], "Configured greeting");
 }

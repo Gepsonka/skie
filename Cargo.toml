@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/skie-podman", "crates/skie-app", "crates/skie-extensions", "crates/skie-release", "crates/skie-kube", "crates/skie-terminal", "crates/skie-wasm", "crates/skie-quadlet"]
+members = [
+    "crates/skie-podman",
+    "crates/skie-app",
+    "crates/skie-extensions",
+    "crates/skie-release",
+    "crates/skie-kube",
+    "crates/skie-terminal",
+    "crates/skie-wasm",
+    "crates/skie-quadlet",
+]
 # Guest fixtures are built for wasm32-wasip2 with their own workspace.
 exclude = ["crates/skie-wasm/tests/fixtures/hello-wasm"]
 default-members = ["crates/skie-app"]
@@ -22,9 +31,121 @@ serde_json = "1"
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
+windows-sys = "0.61"
 
 skie-podman = { path = "crates/skie-podman" }
 skie-kube = { path = "crates/skie-kube" }
+
+# ---- Lints -----------------------------------------------------------------------------------
+# Every crate opts in with `[lints] workspace = true`. CI runs clippy with `-D warnings`, so every
+# `warn` below is a hard failure there. Lints that only express taste, or that contradict each
+# other (implicit_return vs needless_return, mod_module_files vs self_named_module_files), are
+# deliberately absent; the ones allowed below say why.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unsafe_code = "deny"
+non_ascii_idents = "deny"
+future_incompatible = { level = "deny", priority = -1 }
+rust_2018_idioms = { level = "warn", priority = -1 }
+rust_2024_compatibility = { level = "warn", priority = -1 }
+explicit_outlives_requirements = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+redundant_lifetimes = "warn"
+single_use_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unused_extern_crates = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+# Restriction lints worth having.
+allow_attributes_without_reason = "warn"
+as_underscore = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+exit = "warn"
+get_unwrap = "warn"
+map_err_ignore = "warn"
+mem_forget = "warn"
+mixed_read_write_in_expression = "warn"
+rc_buffer = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+str_to_string = "warn"
+todo = "warn"
+try_err = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unnecessary_self_imports = "warn"
+unseparated_literal_suffix = "warn"
+unused_trait_names = "warn"
+needless_raw_strings = "warn"
+map_with_unused_argument_over_ranges = "warn"
+renamed_function_params = "warn"
+decimal_literal_representation = "warn"
+missing_assert_message = "warn"
+verbose_file_reads = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+print_stdout = "warn"
+
+# Allowed on purpose (each is a judgement call, not a bug detector):
+# - Nothing is published as a library, so documenting every `Result`/panic is noise.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# - Two versions of a dependency in the tree come from upstream (gpui, wasmtime) and cannot be
+#   fixed here.
+multiple_crate_versions = "allow"
+# - Conflicts with `unreachable_pub`-style layout: `pub(crate)` in private modules documents intent.
+redundant_pub_crate = "allow"
+# - GPUI futures run on the UI thread and are not `Send` by design.
+future_not_send = "allow"
+# - Nursery taste lint; the `if let`/`else` form it rewrites is usually the clearer one.
+option_if_let_else = "allow"
+# - Application code, not a library: `#[must_use]` on every getter is noise (`unused_must_use`
+#   already covers `Result`).
+must_use_candidate = "allow"
+# - GPUI handlers take `&mut Window` / `&mut Context<Self>` by convention even when a given
+#   handler only reads, and view methods keep `&self` for call-site symmetry.
+needless_pass_by_ref_mut = "allow"
+unused_self = "allow"
+# - Nursery drop-order lints with a high false-positive rate around `Mutex` guards.
+significant_drop_tightening = "allow"
+significant_drop_in_scrutinee = "allow"
+# - Separate match arms that happen to share a body often document separate cases.
+match_same_arms = "allow"
+# - `push_str(&format!(..))` is clearer than `write!` plus ignoring its infallible `Result`.
+format_push_string = "allow"
+# - Diagnostics go to stderr; there is no logging framework to route them through.
+# (`print_stdout` stays on: nothing here writes to stdout outside the dev examples.)
+# - Result-returning signatures that mirror `std` (`set_nonblocking`, `shutdown`) or a trait.
+unnecessary_wraps = "allow"
+# - `gpui::actions!` and serde derive `PartialEq` on types that can never be `Eq` (or where adding
+#   `Eq` is not ours to decide); the lint fires inside those expansions.
+derive_partial_eq_without_eq = "allow"
+# - Taste lints: argument ownership in GPUI callbacks, branch hoisting, prose and naming.
+needless_pass_by_value = "allow"
+branches_sharing_code = "allow"
+# - Taste lints on prose and naming.
+too_long_first_doc_paragraph = "allow"
+many_single_char_names = "allow"
+struct_field_names = "allow"
+# - UI layout maths converts between f32/px/usize all the time; the values are tiny.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
 
 [profile.dev]
 # GPUI and its dependencies are painfully slow at opt-level 0.

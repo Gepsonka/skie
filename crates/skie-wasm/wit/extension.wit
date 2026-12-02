@@ -1,6 +1,6 @@
 /// Host API for Skie WASM extensions. Mirrors the JavaScript extension API subset
 /// (commands, messages, status bar, engine calls, configuration, providers).
-package skie:extension@0.1.0;
+package skie:extension@0.2.0;
 
 interface types {
   enum level {
@@ -18,11 +18,23 @@ interface types {
     command: string,
     visible: bool,
   }
+
+  /// An entry in the system tray menu. Items with the same `id` replace each other;
+  /// `visible = false` removes it. `checked` is none for a plain item and some(_) for a check
+  /// item. `command` (default: the id when empty) is run on click.
+  record tray-item {
+    id: string,
+    label: string,
+    enabled: bool,
+    checked: option<bool>,
+    command: string,
+    visible: bool,
+  }
 }
 
 /// Window, command, configuration and provider functions.
 interface host {
-  use types.{level, status-item};
+  use types.{level, status-item, tray-item};
 
   /// Writes to the extension log (`console.log` in JS).
   log: func(level: level, text: string);
@@ -32,6 +44,7 @@ interface host {
   register-command: func(id: string);
   unregister-command: func(id: string);
   set-status-item: func(item: status-item);
+  set-tray-item: func(item: tray-item);
   open-external: func(uri: string);
   /// Current value of a configuration key as JSON (default applied), or none when unknown.
   get-configuration: func(key: string) -> option<string>;
@@ -44,6 +57,10 @@ interface host {
   /// Marks a provider as supporting start/stop; the host then calls `provider-lifecycle`.
   register-lifecycle: func(provider-id: string);
   dispose-provider: func(id: string);
+  /// Offers a registry on the Registries page. `url` is the registry host (`ghcr.io`,
+  /// `registry.example.com:5000`), not a URL with a scheme.
+  suggest-registry: func(name: string, url: string);
+  remove-registry-suggestion: func(url: string);
 }
 
 /// Container engine calls. List functions return the engine JSON (same shape as the JS API).
@@ -72,4 +89,7 @@ world extension {
   export execute-command: func(id: string, args-json: string) -> result<_, string>;
   /// Starts or stops a provider registered with `register-lifecycle` (`action`: `start` | `stop`).
   export provider-lifecycle: func(provider-id: string, action: string) -> result<_, string>;
+  /// A configuration value changed (`key` is the full key, e.g. `my-ext.greeting`); read the new
+  /// value with `get-configuration`.
+  export configuration-changed: func(key: string);
 }

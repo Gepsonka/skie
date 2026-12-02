@@ -4,7 +4,7 @@
 //! `kubectl` process bound to `127.0.0.1` only; dropping [`Forwards`] (or quitting Skie) stops them.
 
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead as _, BufReader},
     net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
@@ -70,7 +70,7 @@ pub fn tcp_ports(summary: &str) -> Vec<ServicePort> {
 
 /// The local port to try first for `remote`: itself when unprivileged, else shifted up so
 /// `80` becomes `8080` and `443` becomes `8443`.
-pub fn suggested_local(remote: u16) -> u16 {
+pub const fn suggested_local(remote: u16) -> u16 {
     if remote >= 1024 {
         remote
     } else {
@@ -123,7 +123,11 @@ pub fn args(
 }
 
 /// Starts `kubectl port-forward` with `bin` and waits until it reports it is forwarding.
-/// Blocking (up to [`READY_TIMEOUT`]): call it from a background thread.
+/// Blocking (up to `READY_TIMEOUT`): call it from a background thread.
+#[allow(
+    clippy::expect_used,
+    reason = "stdout and stderr were configured as piped when the command was built"
+)]
 pub fn spawn(
     bin: &Path,
     id: u64,
@@ -138,7 +142,9 @@ pub fn spawn(
         .ok_or_else(|| Error::Invalid("a namespace is needed to port-forward".into()))?
         .to_owned();
     let local = free_port(preferred_local)?;
-    let mut child = Command::new(bin)
+    let mut command = Command::new(bin);
+    skie_podman::process::no_console(&mut command);
+    let mut child = command
         .args(args(target, kind, name, local, remote)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -171,8 +177,8 @@ pub fn spawn(
         let _ = err_tx.send(text.join("\n"));
     });
 
-    match rx.recv_timeout(READY_TIMEOUT) {
-        Ok(()) => Ok((
+    if rx.recv_timeout(READY_TIMEOUT) == Ok(()) {
+        Ok((
             Forward {
                 id,
                 context: target.context().to_owned(),
@@ -183,19 +189,18 @@ pub fn spawn(
                 remote,
             },
             child,
-        )),
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let why = err_rx
-                .recv_timeout(Duration::from_secs(1))
-                .unwrap_or_default();
-            Err(Error::Invalid(if why.trim().is_empty() {
-                "kubectl did not start forwarding in time".to_owned()
-            } else {
-                why.trim().to_owned()
-            }))
-        }
+        ))
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let why = err_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or_default();
+        Err(Error::Invalid(if why.trim().is_empty() {
+            "kubectl did not start forwarding in time".to_owned()
+        } else {
+            why.trim().to_owned()
+        }))
     }
 }
 
@@ -207,7 +212,7 @@ pub struct Forwards {
 }
 
 impl Forwards {
-    pub fn next_id(&mut self) -> u64 {
+    pub const fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
@@ -220,7 +225,7 @@ impl Forwards {
         self.items.iter().map(|(f, _)| f.clone()).collect()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
@@ -243,9 +248,10 @@ impl Forwards {
     /// returns them.
     pub fn reap(&mut self) -> Vec<Forward> {
         let mut gone = Vec::new();
-        self.items.retain_mut(|(f, child)| match child.try_wait() {
-            Ok(None) => true,
-            _ => {
+        self.items.retain_mut(|(f, child)| {
+            if matches!(child.try_wait(), Ok(None)) {
+                true
+            } else {
                 gone.push(f.clone());
                 false
             }

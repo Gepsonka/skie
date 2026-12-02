@@ -1,0 +1,5 @@
+# Stable options only: the toolchain is pinned in rust-toolchain.toml and CI runs
+# `cargo fmt --all --check`.
+use_field_init_shorthand = true
+use_try_shorthand = true
+force_explicit_abi = true
