@@ -40,13 +40,19 @@ jobs:
 
   check:
     name: clippy + test (${{ matrix.os }})
-    runs-on: ${{ matrix.runner }}
+    # macOS runs on the maintainer's self-hosted Mac, but only for trusted events: pushes and pull
+    # requests whose branch lives in this repository. A pull request from a fork never gets the
+    # self-hosted Mac; it falls back to GitHub's hosted macos-latest (see packaging/README.md).
+    runs-on: >-
+      ${{ (matrix.os != 'macos' || github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && matrix.runner || 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos
-            runner: macos-latest
+            runner: [self-hosted, macOS, ARM64]
           - os: linux
             runner: ubicloud-standard-8
     steps:

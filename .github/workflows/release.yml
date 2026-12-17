@@ -55,7 +55,13 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-latest
+    # The maintainer's self-hosted Mac, but only for trusted events: tag pushes, manual runs and
+    # pull requests whose branch lives in this repository. A pull request from a fork falls back to
+    # GitHub's hosted macos-latest and never reaches the self-hosted Mac (see packaging/README.md).
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && fromJSON('["self-hosted","macOS","ARM64"]') || 'macos-latest' }}
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
       APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -71,6 +77,9 @@ jobs:
       APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
     steps:
       - uses: actions/checkout@v4
+      # The self-hosted Mac keeps its workspace between jobs: never pack an earlier run's bundle.
+      - name: Clean dist/
+        run: rm -rf dist
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Write the notarization API key

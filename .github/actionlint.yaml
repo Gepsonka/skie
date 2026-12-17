@@ -1,7 +1,11 @@
 # Runner labels actionlint should accept besides GitHub's own: the Linux jobs run on Ubicloud
-# (https://www.ubicloud.com/docs/github-actions-integration/runner-types).
+# (https://www.ubicloud.com/docs/github-actions-integration/runner-types), and trusted macOS jobs
+# on the maintainer's self-hosted Mac (packaging/README.md, "Self-hosted macOS runner").
 self-hosted-runner:
   labels:
+    - self-hosted
+    - macOS
+    - ARM64
     - ubicloud-standard-2
     - ubicloud-standard-8
     - ubicloud-standard-8-ubuntu-2204

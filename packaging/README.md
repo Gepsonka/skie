@@ -82,8 +82,10 @@ Linux jobs run on [Ubicloud](https://www.ubicloud.com/docs/github-actions-integr
 runners (`ubicloud-standard-2` for light jobs, `ubicloud-standard-8` for anything that compiles the
 workspace; the release builds use the Ubuntu 22.04 images, x64 and arm64, so the packages work on
 older distributions). They need the **Ubicloud Managed Runners** GitHub App installed for this
-repository; until it is, those jobs wait in the queue. Ubicloud has no macOS or Windows runners, so
-those jobs stay on GitHub-hosted runners. New labels must also be added to `.github/actionlint.yaml`.
+repository; until it is, those jobs wait in the queue. Ubicloud has no macOS or Windows runners:
+Windows jobs stay on GitHub-hosted runners, and macOS jobs run on a self-hosted Mac for trusted
+events and on GitHub-hosted runners for fork pull requests (see "Self-hosted macOS runner" below).
+New labels must also be added to `.github/actionlint.yaml`.
 
 - `.github/workflows/ci.yml`: rustfmt, clippy (`-D warnings`) and tests on macOS, Linux and Windows
   for every push to `main` and every pull request.
@@ -105,6 +107,109 @@ Repository secrets used by the macOS job (all optional; map 1:1 to the variables
 
 The Linux and Windows pipelines, and the universal macOS build, have not been exercised on real
 runners from this repository yet; treat the first tagged dry run as the test.
+
+### Self-hosted macOS runner
+
+GitHub's hosted Apple Silicon runners often cannot be acquired ("The job was not acquired by
+Runner of type hosted… capacity constraints"), so the macOS jobs (`clippy + test (macos)` in
+`ci.yml` and `macos` in `release.yml`) run on the maintainer's own Mac, registered as a
+self-hosted runner with the labels `self-hosted`, `macOS` and `ARM64`.
+
+**Which jobs use it.** The repository is public, so the Mac only takes *trusted* events: pushes to
+`main`, `v*` tag pushes, manual runs (`workflow_dispatch`) and pull requests whose branch lives in
+this repository (`github.event.pull_request.head.repo.full_name == github.repository`). A pull
+request from a fork falls back to GitHub-hosted `macos-latest`. The choice is a `runs-on`
+expression in each job; keep it on any new macOS job.
+
+**What that expression does not stop.** A `pull_request` run uses the workflow files *from the pull
+request*, so a fork could edit `runs-on` to ask for the Mac directly. The real gate is the
+repository setting **Settings › Actions › General › Fork pull request workflows › Require approval
+for all outside collaborators** (newer settings pages call them "external contributors"). Turn it on, and never approve a
+fork run without reading what it changes under `.github/`, `build.rs`, `packaging/` or any
+`Cargo.toml` first. Two more precautions limit the damage of a mistake: run the runner as a
+dedicated macOS user account with no access to your own files, and keep no secrets on that account
+beyond what the jobs need.
+
+**While the Mac is offline** (asleep, shut down, runner stopped), trusted macOS jobs wait in the
+queue and start as soon as the runner comes back; a job that waits more than 24 hours fails, and a
+runner that stays offline for 14 days is removed from the repository (register it again). Fork pull
+requests are unaffected, because they use hosted runners. To make a tagged release
+without the Mac, start the runner first: the `publish` job needs the `macos` job.
+
+**Hygiene.** The runner keeps its machine between jobs, and the workflows are written for that:
+`actions/checkout` runs `git clean -ffdx` (which also empties `target/` and `dist/`) and the release
+job deletes `dist/` again before building, the pinned toolchain is installed only when it is missing
+(`rustup show active-toolchain || rustup toolchain install`), `sign-notarize.sh` signs from a
+temporary keychain that it deletes on exit, and the notarization key is written to `$RUNNER_TEMP`
+and removed. Register **one** runner per Mac: a runner process runs one job at a time, so jobs never
+share the workspace, `~/.cargo` or the keychain search list concurrently.
+
+#### Setting up the runner
+
+Run all of this yourself, on the Mac, as the account the runner should use (ideally a dedicated
+standard user). The registration token is a short-lived secret: do not paste it anywhere else.
+
+1. **Prerequisites.** The Xcode command line tools (`codesign`, `lipo`, `xcrun notarytool`,
+   `xcrun stapler`; `hdiutil`, `pkgbuild` and `security` come with macOS), rustup, and Homebrew only for the GitHub CLI if you use it for step 3:
+
+   ```bash
+   xcode-select --install
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+   ```
+
+   Open a new terminal so `~/.cargo/bin` is on `PATH`, and check it with `rustup --version`. The
+   jobs install the toolchain from `rust-toolchain.toml` and the `x86_64-apple-darwin` target for
+   the universal build themselves. If `brew` is missing, install it from <https://brew.sh>, then
+   `brew install gh` and `gh auth login`.
+
+2. **Download the runner** from GitHub's official
+   [actions/runner releases](https://github.com/actions/runner/releases) and check its SHA-256
+   against the one in the release notes:
+
+   ```bash
+   mkdir ~/actions-runner && cd ~/actions-runner
+   v="$(gh api repos/actions/runner/releases/latest -q .tag_name | sed 's/^v//')"
+   curl -fLO "https://github.com/actions/runner/releases/download/v$v/actions-runner-osx-arm64-$v.tar.gz"
+   shasum -a 256 "actions-runner-osx-arm64-$v.tar.gz"   # must match "osx-arm64" in the release notes
+   tar xzf "actions-runner-osx-arm64-$v.tar.gz"
+   ```
+
+   (Without `gh`, copy the version and the commands from the release page or from **Settings ›
+   Actions › Runners › New self-hosted runner › macOS › ARM64**.)
+
+3. **Get a registration token** (an owner of the repository; it expires after an hour):
+
+   ```bash
+   gh api -X POST repos/Gepsonka/skie/actions/runners/registration-token -q .token
+   ```
+
+   The **New self-hosted runner** page shows one too.
+
+4. **Register the runner**, from the same shell that has `~/.cargo/bin` (and `/opt/homebrew/bin`)
+   on `PATH`, because the service keeps the `PATH` captured here (in `~/actions-runner/.path`).
+   Accept the defaults for the runner group and the work folder:
+
+   ```bash
+   ./config.sh --url https://github.com/Gepsonka/skie --token <token> --labels self-hosted,macOS,ARM64 --name <mac-name>
+   ```
+
+5. **Install and start it as a launchd service**, so it runs whenever this account is logged in
+   and comes back after a restart:
+
+   ```bash
+   ./svc.sh install && ./svc.sh start
+   ./svc.sh status
+   ```
+
+   The service is a LaunchAgent: it runs only while this user is logged in (a dedicated account can
+   stay logged in in the background with fast user switching). The GPUI tests and signing need
+   that login session. Keep the Mac from sleeping while it should take jobs (System Settings ›
+   Energy, or `caffeinate`).
+
+The runner should now be **Idle** under **Settings › Actions › Runners**, and queued macOS jobs
+start on it. To update the runner, let it update itself (it does so between jobs). To remove it:
+`./svc.sh stop && ./svc.sh uninstall`, then `./config.sh remove --token <token>` with a removal token
+from `gh api -X POST repos/Gepsonka/skie/actions/runners/remove-token -q .token`.
 
 ## Updates and crash logs (opt-in)
 
