@@ -27,6 +27,7 @@ pub enum ResourceKind {
 
 impl ResourceKind {
     /// The name `kubectl` takes (`kubectl get pod web`).
+    #[must_use]
     pub const fn kubectl(self) -> &'static str {
         match self {
             Self::Pod => "pod",
@@ -37,6 +38,7 @@ impl ResourceKind {
         }
     }
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Pod => "Pod",
@@ -48,6 +50,7 @@ impl ResourceKind {
     }
 
     /// Lives inside a namespace (so commands need one).
+    #[must_use]
     pub const fn namespaced(self) -> bool {
         !matches!(self, Self::Node | Self::Namespace)
     }
@@ -126,7 +129,7 @@ fn s(v: &Value, ptr: &str) -> String {
 fn n(v: &Value, ptr: &str) -> u32 {
     v.pointer(ptr)
         .and_then(Value::as_u64)
-        .map_or(0, |x| x.min(u64::from(u32::MAX)) as u32)
+        .map_or(0, |x| u32::try_from(x).unwrap_or(u32::MAX))
 }
 
 fn arr<'a>(v: &'a Value, ptr: &str) -> &'a [Value] {
@@ -135,6 +138,12 @@ fn arr<'a>(v: &'a Value, ptr: &str) -> &'a [Value] {
         .map_or(&[][..], Vec::as_slice)
 }
 
+/// Summarises `kubectl get namespaces -o json` output.
+///
+/// # Errors
+///
+/// [`Error::Json`](crate::Error::Json) if `json` is not valid JSON. A document without an `items` array parses as
+/// an empty list.
 pub fn parse_namespaces(json: &str) -> Result<Vec<Namespace>> {
     Ok(items(json)?
         .iter()
@@ -145,6 +154,12 @@ pub fn parse_namespaces(json: &str) -> Result<Vec<Namespace>> {
         .collect())
 }
 
+/// Summarises `kubectl get pods -o json` output.
+///
+/// # Errors
+///
+/// [`Error::Json`](crate::Error::Json) if `json` is not valid JSON. A document without an `items` array parses as
+/// an empty list.
 pub fn parse_pods(json: &str) -> Result<Vec<Pod>> {
     Ok(items(json)?.iter().map(pod).collect())
 }
@@ -199,6 +214,12 @@ fn pod(i: &Value) -> Pod {
     }
 }
 
+/// Summarises `kubectl get deployments -o json` output.
+///
+/// # Errors
+///
+/// [`Error::Json`](crate::Error::Json) if `json` is not valid JSON. A document without an `items` array parses as
+/// an empty list.
 pub fn parse_deployments(json: &str) -> Result<Vec<Deployment>> {
     Ok(items(json)?
         .iter()
@@ -207,7 +228,7 @@ pub fn parse_deployments(json: &str) -> Result<Vec<Deployment>> {
             let desired = i
                 .pointer("/spec/replicas")
                 .and_then(Value::as_u64)
-                .map_or(1, |x| x as u32);
+                .map_or(1, |x| u32::try_from(x).unwrap_or(u32::MAX));
             let ready = n(i, "/status/readyReplicas");
             let health = if desired == 0 || ready >= desired {
                 Health::Ok
@@ -230,6 +251,12 @@ pub fn parse_deployments(json: &str) -> Result<Vec<Deployment>> {
         .collect())
 }
 
+/// Summarises `kubectl get services -o json` output.
+///
+/// # Errors
+///
+/// [`Error::Json`](crate::Error::Json) if `json` is not valid JSON. A document without an `items` array parses as
+/// an empty list.
 pub fn parse_services(json: &str) -> Result<Vec<Service>> {
     Ok(items(json)?
         .iter()
@@ -283,6 +310,12 @@ pub fn parse_services(json: &str) -> Result<Vec<Service>> {
         .collect())
 }
 
+/// Summarises `kubectl get nodes -o json` output.
+///
+/// # Errors
+///
+/// [`Error::Json`](crate::Error::Json) if `json` is not valid JSON. A document without an `items` array parses as
+/// an empty list.
 pub fn parse_nodes(json: &str) -> Result<Vec<Node>> {
     Ok(items(json)?
         .iter()
@@ -320,6 +353,7 @@ pub fn parse_nodes(json: &str) -> Result<Vec<Node>> {
 
 /// Compact age like `kubectl get` (`45s`, `12m`, `3h`, `9d`) from an RFC 3339 UTC timestamp.
 /// Returns an empty string when the timestamp can't be parsed.
+#[must_use]
 pub fn age(created: &str, now_unix: i64) -> String {
     let Some(then) = parse_rfc3339_utc(created) else {
         return String::new();

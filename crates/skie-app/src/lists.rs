@@ -117,8 +117,8 @@ pub fn checkbox(id: String, checked: bool) -> Stateful<Div> {
         .justify_center()
         .size_4()
         .rounded_sm()
-        .border_1()
-        .clickable()
+        .border_2()
+        .clickable_outlined()
         .border_color(if checked {
             theme::accent()
         } else {
@@ -210,7 +210,7 @@ impl Skie {
             .h(gpui::rems(2.))
             .min_w(gpui::rems(crate::ui::table_min_width(cols, 32.)))
             .px_3()
-            .border_b_1()
+            .border_b_2()
             .border_color(theme::border())
             .text_xs()
             .text_color(theme::text_faint())
@@ -260,7 +260,7 @@ impl Skie {
                 .py_2()
                 .rounded_lg()
                 .bg(theme::surface())
-                .border_1()
+                .border_2()
                 .border_color(theme::border())
                 .child(
                     div()

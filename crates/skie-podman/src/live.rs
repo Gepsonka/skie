@@ -1,6 +1,6 @@
 //! Live endpoints that don't fit request/response: followed logs and interactive exec.
 
-use std::io::Read;
+use std::{fmt::Write as _, io::Read};
 
 use serde_json::json;
 
@@ -26,10 +26,10 @@ impl LogOptions {
     pub(crate) fn query(&self) -> String {
         let mut q = String::from("stdout=true&stderr=true");
         if let Some(tail) = self.tail {
-            q.push_str(&format!("&tail={tail}"));
+            let _ = write!(q, "&tail={tail}");
         }
         if let Some(since) = &self.since {
-            q.push_str(&format!("&since={since}"));
+            let _ = write!(q, "&since={since}");
         }
         if self.follow {
             q.push_str("&follow=true");
@@ -47,6 +47,7 @@ pub struct ExecSpec {
 }
 
 impl ExecSpec {
+    #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         json!({
             "AttachStdin": true,
@@ -77,6 +78,11 @@ pub struct ExecConn {
 impl Client {
     /// Streams a container's logs. With `follow`, the returned stream stays open and yields new
     /// output until the container's log ends or the stream is cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, the request or response headers
+    /// fail, or Podman answers with a non-2xx status (e.g. no such container).
     pub fn stream_logs(&self, id: &str, opts: &LogOptions) -> Result<LogStream> {
         let target = format!("{API_PREFIX}/libpod/containers/{id}/logs?{}", opts.query());
         let (stream, mut head) = stream::open(
@@ -95,6 +101,11 @@ impl Client {
     }
 
     /// Creates an exec instance in a running container and returns its id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status (e.g. the container is not running), or the response carries no exec `Id`.
     pub fn exec_create(&self, container: &str, spec: &ExecSpec) -> Result<String> {
         let body = serde_json::to_vec(&spec.to_json())?;
         let resp = self.send(
@@ -110,6 +121,12 @@ impl Client {
     }
 
     /// Starts an exec instance with a hijacked connection. `cols`/`rows` set the initial TTY size.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, the connection cannot be cloned for
+    /// reading and writing, or Podman answers with neither a 2xx status nor `101 Switching
+    /// Protocols`.
     pub fn exec_start(&self, exec_id: &str, cols: u16, rows: u16) -> Result<ExecConn> {
         let body = serde_json::to_vec(&json!({
             "Detach": false,
@@ -141,6 +158,11 @@ impl Client {
     }
 
     /// Tells the exec's TTY about a new window size.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn exec_resize(&self, exec_id: &str, cols: u16, rows: u16) -> Result<()> {
         self.send(
             "POST",
@@ -150,6 +172,12 @@ impl Client {
         .map(|_| ())
     }
 
+    /// The state of an exec instance (running, exit code).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn exec_inspect(&self, exec_id: &str) -> Result<ExecState> {
         let resp = self.send("GET", &format!("/libpod/exec/{exec_id}/json"), None)?;
         Ok(serde_json::from_slice(&resp.body)?)
@@ -213,7 +241,7 @@ mod tests {
 
     fn chunk(payload: &[u8]) -> Vec<u8> {
         let mut frame = vec![1, 0, 0, 0];
-        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
         frame.extend_from_slice(payload);
         let mut out = format!("{:x}\r\n", frame.len()).into_bytes();
         out.extend(frame);

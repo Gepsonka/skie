@@ -6,6 +6,7 @@
 //! will get their own incremental reader later.
 
 use std::{
+    fmt::Write as _,
     io::{Read as _, Write as _},
     path::Path,
     time::Duration,
@@ -95,13 +96,16 @@ fn request_full(
         "{method} {target} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\nAccept: application/json\r\nConnection: close\r\n"
     );
     for (name, value) in headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = write!(head, "{name}: {value}\r\n");
     }
     match body {
-        Some(b) => head.push_str(&format!(
-            "Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
-            b.len()
-        )),
+        Some(b) => {
+            let _ = write!(
+                head,
+                "Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+                b.len()
+            );
+        }
         None if matches!(method, "POST" | "PUT") => head.push_str("Content-Length: 0\r\n\r\n"),
         None => head.push_str("\r\n"),
     }
@@ -116,7 +120,7 @@ fn request_full(
     parse_response(&raw)
 }
 
-pub(crate) fn parse_response(raw: &[u8]) -> Result<Response> {
+pub fn parse_response(raw: &[u8]) -> Result<Response> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut parsed = httparse::Response::new(&mut headers);
     let head_len = match parsed
@@ -153,7 +157,7 @@ pub(crate) fn parse_response(raw: &[u8]) -> Result<Response> {
     Ok(Response { status, body })
 }
 
-pub(crate) fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
+pub fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let line_end =

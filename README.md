@@ -6,11 +6,28 @@ A native Podman desktop app written in Rust with [GPUI](https://gpui.rs). See [P
 
 ```bash
 cargo run            # launches the GPUI app (default member)
+cargo run -p skie-tui  # launches the terminal UI
 cargo test --workspace
 ```
 
 Requires Podman. If it is missing, Skie shows install instructions; on macOS/Windows with no machine yet, it offers to create one (Podman Machines page: create, edit CPU/memory/disk, set default, remove). The toolchain is pinned in `rust-toolchain.toml`.
 GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to compile.
+
+## Terminal UI
+
+`skie-tui` is the same app for the terminal, built with [ratatui](https://ratatui.rs) on the same
+engine, Kubernetes and Quadlet crates as the GUI. It has the containers, images, pods, volumes,
+networks, Kubernetes (with the local k3s cluster), machines and quadlets pages, and needs none of
+the GUI's system libraries to build.
+
+```bash
+cargo run -p skie-tui                          # run it from the checkout
+cargo install --path crates/skie-tui --locked  # or install it as ~/.cargo/bin/skie-tui
+```
+
+Switch pages with `Tab` or `1`-`8`, move with `j`/`k`, filter with `/`, and press `?` for the
+keys of the current page; `q` quits. Key reference, updates and the page-by-page guide:
+[crates/skie-tui/README.md](crates/skie-tui/README.md).
 
 ## Linting
 
@@ -51,11 +68,12 @@ unwrap, index and panic. Unsafe code is denied except in the Windows named-pipe 
 - `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
 - `crates/skie-release` – opt-in update check and local crash logs
+- `crates/skie-tui` – terminal UI (ratatui) on the same engine, Kubernetes and Quadlet crates; see [its README](crates/skie-tui/README.md)
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
 Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
 
 ## Image workflows
 

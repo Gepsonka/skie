@@ -14,6 +14,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    fmt::Write as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -180,8 +181,7 @@ impl TrayModel {
             ),
         };
         if tasks_running > 0 {
-            status.push_str(&format!(" · {}", fmt::count(tasks_running, "task")));
-            status.push_str(" running");
+            let _ = write!(status, " · {} running", fmt::count(tasks_running, "task"));
         }
         Self {
             status,
@@ -296,27 +296,37 @@ impl TrayModel {
     )
 )]
 pub fn icon_rgba(running: bool) -> (Vec<u8>, u32, u32) {
-    const N: u32 = 44;
-    let (r, g, b) = if cfg!(target_os = "macos") {
-        (0, 0, 0)
+    const N: u16 = 44;
+    let [red, green, blue] = if cfg!(target_os = "macos") {
+        [0, 0, 0]
     } else {
         // The logo's violet (the app accent).
-        (0x7c, 0x5c, 0xff)
+        [0x7c, 0x5c, 0xff]
     };
-    let mut px = Vec::with_capacity((N * N * 4) as usize);
-    let c = (N as f32 - 1.0) / 2.0;
+    let mut px = Vec::with_capacity(usize::from(N) * usize::from(N) * 4);
+    let center = (f32::from(N) - 1.0) / 2.0;
     for y in 0..N {
         for x in 0..N {
-            let d = (x as f32 - c).hypot(y as f32 - c);
+            let dist = (f32::from(x) - center).hypot(f32::from(y) - center);
             // Anti-aliased coverage of a shape whose edge sits at `edge`.
-            let inside = |edge: f32| (edge + 0.5 - d).clamp(0.0, 1.0);
+            let inside = |edge: f32| (edge + 0.5 - dist).clamp(0.0, 1.0);
             let ring = inside(19.0) - inside(14.5);
             let dot = if running { inside(9.0) } else { 0.0 };
-            let a = (ring + dot).clamp(0.0, 1.0);
-            px.extend_from_slice(&[r, g, b, (a * 255.0).round() as u8]);
+            let alpha = (ring + dot).clamp(0.0, 1.0);
+            px.extend_from_slice(&[red, green, blue, unit_to_byte(alpha)]);
         }
     }
-    (px, N, N)
+    (px, u32::from(N), u32::from(N))
+}
+
+/// Maps a coverage in `0.0..=1.0` to a channel byte.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is clamped to 0..=255 and rounded first"
+)]
+fn unit_to_byte(unit: f32) -> u8 {
+    (unit.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -347,7 +357,6 @@ pub fn task_notice(task: &TaskRecord) -> Option<Notice> {
 /// A notification for the engine going away or coming up, if the change deserves one.
 pub fn connection_notice(before: &Connection, after: &Connection) -> Option<Notice> {
     match (before, after) {
-        (Connection::Running, Connection::Running) => None,
         (
             Connection::Running,
             Connection::MachineStopped(_) | Connection::Unreachable(_) | Connection::NoPodman,
@@ -489,7 +498,7 @@ pub fn launch_agent(exe: &Path, hidden: bool) -> String {
         xml_escape(&exe.to_string_lossy())
     );
     if hidden {
-        args.push_str(&format!("    <string>{BACKGROUND_FLAG}</string>\n"));
+        let _ = writeln!(args, "    <string>{BACKGROUND_FLAG}</string>");
     }
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -717,6 +726,11 @@ impl Tray {
         None
     }
 
+    #[expect(
+        clippy::unused_self,
+        clippy::needless_pass_by_ref_mut,
+        reason = "matches the signature of the real tray's `update` on macOS and Windows"
+    )]
     pub const fn update(&mut self, _: &TrayModel) {}
 
     pub const fn drain_actions() -> Vec<TrayAction> {

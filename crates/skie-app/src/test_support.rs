@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -228,10 +228,9 @@ fn handle(
     let mut first = text.lines().next().unwrap_or("").split_whitespace();
     let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
     // Drop `/v5.0.0` so routes are written the way the client methods read.
-    let target = match target.strip_prefix("/v") {
-        Some(rest) => rest.find('/').map_or(target, |i| &rest[i..]),
-        None => target,
-    };
+    let target = target
+        .strip_prefix("/v")
+        .map_or(target, |rest| rest.find('/').map_or(target, |i| &rest[i..]));
     let line = format!("{method} {target}");
     let body = text
         .split_once("\r\n\r\n")
@@ -326,7 +325,13 @@ fn isolate_environment() {
 
 /// Global setup every GPUI test needs: UI library, settings (with the Podman socket override
 /// pointing at the fake), and permission to wait on real threads (the event stream, sockets).
-pub fn init_app(cx: &mut TestAppContext, fake: &FakePodman) {
+pub fn init_app(cx: &TestAppContext, fake: &FakePodman) {
+    init_app_with(cx, fake, true);
+}
+
+/// [`init_app`]; `setup_done = false` starts from a settings file that has never left the
+/// first-run setup screen.
+pub fn init_app_with(cx: &TestAppContext, fake: &FakePodman, setup_done: bool) {
     isolate_environment();
     cx.executor().allow_parking();
     let socket = fake.socket.display().to_string();
@@ -346,6 +351,7 @@ pub fn init_app(cx: &mut TestAppContext, fake: &FakePodman) {
         // to the real thing.
         let initial = settings::Settings {
             podman_path: fake_cli::executable().display().to_string(),
+            setup_done,
             ..settings::Settings::default()
         };
         if let Some(dir) = file.parent() {
@@ -378,7 +384,10 @@ pub fn wait_until(
     what: &str,
     mut done: impl FnMut(&mut TestAppContext) -> bool,
 ) {
-    for _ in 0..400 {
+    // A real-time deadline, not an iteration count: the fake CLI runs as real processes,
+    // and a busy Windows runner can take several seconds to start each one.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
         cx.run_until_parked();
         if done(cx) {
             return;
@@ -421,6 +430,19 @@ pub fn open_skie_with(
     wait_for_engine: bool,
 ) -> (Harness, VisualTestContext) {
     init_app(cx, fake);
+    open_window(cx, wait_for_engine)
+}
+
+/// Opens Skie as on its very first launch: settings that never finished the setup screen.
+pub fn open_skie_first_run(
+    cx: &mut TestAppContext,
+    fake: &FakePodman,
+) -> (Harness, VisualTestContext) {
+    init_app_with(cx, fake, false);
+    open_window(cx, true)
+}
+
+fn open_window(cx: &mut TestAppContext, wait_for_engine: bool) -> (Harness, VisualTestContext) {
     let engine = cx.new(Engine::new);
     let mut skie_slot = None;
     let window = cx.add_window(|window, cx| {
@@ -491,20 +513,20 @@ pub mod fake_quadlets {
         Some(rest[start..end].to_owned())
     }
 
-    fn ok(stdout: impl Into<String>) -> Result<Output> {
-        Ok(Output {
+    fn success(stdout: impl Into<String>) -> Output {
+        Output {
             ok: true,
             stdout: stdout.into(),
             stderr: String::new(),
-        })
+        }
     }
 
-    fn fail(msg: &str) -> Result<Output> {
-        Ok(Output {
+    fn failure(msg: &str) -> Output {
+        Output {
             ok: false,
             stdout: String::new(),
             stderr: msg.into(),
-        })
+        }
     }
 
     impl Shell for FakeShell {
@@ -524,7 +546,7 @@ pub mod fake_quadlets {
                         })
                     })
                     .collect();
-                return ok(serde_json::to_string(&items).unwrap());
+                return Ok(success(serde_json::to_string(&items).unwrap()));
             }
             if let Some(unit) = quoted(script, "systemctl --user start ") {
                 for (name, (_, active)) in files.iter_mut() {
@@ -532,7 +554,7 @@ pub mod fake_quadlets {
                         *active = true;
                     }
                 }
-                return ok("");
+                return Ok(success(""));
             }
             if script.starts_with("systemctl --user stop ")
                 && !script.contains("rm -f")
@@ -543,33 +565,34 @@ pub mod fake_quadlets {
                         *active = false;
                     }
                 }
-                return ok("");
+                return Ok(success(""));
             }
             if script.starts_with("cat ") {
                 let name = quoted(script, "/").unwrap_or_default();
                 return match files.get(&name) {
-                    Some((c, _)) => ok(c.clone()),
-                    None => fail("No such file"),
+                    Some((c, _)) => Ok(success(c.clone())),
+                    None => Ok(failure("No such file")),
                 };
             }
             if script.contains("cat > ") {
                 let name = quoted(script, "cat > ").unwrap_or_default();
                 if script.starts_with("[ ! -e") && files.contains_key(&name) {
-                    return fail(&format!("{name} already exists"));
+                    return Ok(failure(&format!("{name} already exists")));
                 }
                 files.insert(name, (stdin.unwrap_or_default().to_owned(), false));
-                return ok("");
+                return Ok(success(""));
             }
             if script.contains("rm -f") {
                 // `rm -f "$DIR"/'name'`
                 let name = script.split("rm -f").nth(1).and_then(|r| quoted(r, "/"));
                 files.remove(&name.unwrap_or_default());
-                return ok("");
+                return Ok(success(""));
             }
+            drop(files);
             if script.contains("journalctl") {
-                return ok("Nov 27 demo log line");
+                return Ok(success("Nov 27 demo log line"));
             }
-            ok("")
+            Ok(success(""))
         }
     }
 }
@@ -719,6 +742,7 @@ pub mod fake_cluster {
             } else if line.starts_with("rm ") {
                 *st = "none";
             }
+            drop(st);
             Ok(String::new())
         }
     }

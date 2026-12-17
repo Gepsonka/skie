@@ -13,6 +13,7 @@ use std::{
 use crate::manifest::{Kind, Manifest};
 
 /// Folder name used for an extension inside the extensions directory.
+#[must_use]
 pub fn dir_name(manifest: &Manifest) -> String {
     manifest
         .id()
@@ -28,6 +29,11 @@ pub fn dir_name(manifest: &Manifest) -> String {
 }
 
 /// Checks that `src` holds a loadable extension and returns its manifest.
+///
+/// # Errors
+///
+/// Fails if `src/package.json` is missing or invalid (see [`Manifest::read`]) or the entry file
+/// it names does not exist.
 pub fn validate(src: &Path) -> Result<Manifest, String> {
     let manifest = Manifest::read(src)?;
     let entry = manifest.entry_path(src);
@@ -43,6 +49,11 @@ pub fn validate(src: &Path) -> Result<Manifest, String> {
 
 /// Copies the extension in `src` into `extensions_dir`, replacing a previous version.
 /// Returns the manifest and the destination folder.
+///
+/// # Errors
+///
+/// Fails if `src` does not validate, or creating `extensions_dir`, removing the previous
+/// version, or copying the files fails (a partial copy is removed).
 pub fn install_folder(extensions_dir: &Path, src: &Path) -> Result<(Manifest, PathBuf), String> {
     let manifest = validate(src)?;
     std::fs::create_dir_all(extensions_dir)
@@ -89,6 +100,11 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// Removes an installed extension folder. `path` must be a direct child of `extensions_dir`.
+///
+/// # Errors
+///
+/// Fails if `path` is not a direct child of `extensions_dir` (or either cannot be resolved), or
+/// deleting it fails.
 pub fn uninstall(extensions_dir: &Path, path: &Path) -> Result<(), String> {
     let inside = match (path.canonicalize(), extensions_dir.canonicalize()) {
         (Ok(p), Ok(root)) => p.parent() == Some(root.as_path()),
@@ -112,6 +128,11 @@ type Files = HashMap<String, Vec<u8>>;
 
 /// Unpacks the `extension/` tree of an image archive (`docker-archive` or `oci-archive`, as
 /// produced by `podman save`) into `dest`. Layers are applied in order, honouring whiteouts.
+///
+/// # Errors
+///
+/// Fails if the archive or a layer is malformed or missing, a file exceeds the size limit,
+/// writing to `dest` fails, or the result has no `package.json`.
 pub fn extract_image_archive(archive: &[u8], dest: &Path) -> Result<(), String> {
     let files = read_tar(archive, |_| true)?;
     let layers = layer_names(&files)?;

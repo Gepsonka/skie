@@ -184,7 +184,7 @@ impl Engine {
     }
 
     /// Debounced refresh: collapses an event burst into a single snapshot fetch.
-    fn schedule_refresh(&mut self, cx: &mut Context<'_, Self>) {
+    fn schedule_refresh(&mut self, cx: &Context<'_, Self>) {
         if self.refresh_scheduled {
             return;
         }
@@ -447,10 +447,8 @@ fn poll(previous: Option<Client>, socket_override: Option<PathBuf>) -> PollResul
     let podman_version = machine::podman_version().ok();
     // Fails on hosts without `podman machine` (native Linux); that's fine.
     let machines = machine::list_machines().unwrap_or_default();
-    let candidates = match socket_override {
-        Some(path) => vec![path],
-        None => machine::socket_candidates(&machines),
-    };
+    let candidates =
+        socket_override.map_or_else(|| machine::socket_candidates(&machines), |path| vec![path]);
     let client = candidates
         .into_iter()
         .map(Client::new)

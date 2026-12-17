@@ -133,7 +133,10 @@ pub fn format_duration(d: Duration) -> String {
     if ms < 1000 {
         format!("{ms} ms")
     } else if ms < 60_000 {
-        format!("{:.1} s", ms as f64 / 1000.0)
+        format!(
+            "{:.1} s",
+            f64::from(u32::try_from(ms).unwrap_or(u32::MAX)) / 1000.0
+        )
     } else {
         let s = d.as_secs();
         format!("{} min {:02} s", s / 60, s % 60)

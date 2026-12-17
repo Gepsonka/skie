@@ -9,12 +9,12 @@ use std::sync::{
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, ScrollHandle,
-    ScrollStrategy, Subscription, Task, Window, div, prelude::*, rems,
+    ScrollStrategy, Subscription, Task, Window, div, prelude::*, px, rems,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
 use skie_podman::{CancelHandle, LogOptions};
-use skie_release::{Prefs, UpdateInfo};
+use skie_release::{Prefs, UpdateInfo, autoupdate};
 use skie_terminal::{Palette as TermPalette, TerminalView};
 
 use crate::{
@@ -34,7 +34,8 @@ use crate::{
     quadlets::QuadletsView,
     registries::Registries,
     resources::Resources,
-    settings::{self, SettingsView},
+    settings::{self, SettingsEvent, SettingsView},
+    setup_page::SetupState,
     sort::ListState,
     stats::StatsStore,
     theme, titlebar,
@@ -142,6 +143,8 @@ pub enum Route {
     VolumeCreate,
     Network(String),
     NetworkCreate,
+    /// The first-run checklist (see `setup_page.rs`).
+    Setup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,6 +201,10 @@ pub struct Skie {
     pub run: Option<RunForm>,
     /// A newer release found by the opt-in update check (shown as a dismissable toast).
     pub update: Option<UpdateInfo>,
+    /// That release, downloaded and verified by automatic updates and ready to install.
+    pub update_ready: Option<autoupdate::Prepared>,
+    /// Why automatic updating did not get as far as `update_ready`, shown in the update toast.
+    pub update_note: Option<String>,
     pub settings: Entity<SettingsView>,
     pub palette: Option<Palette>,
     /// Keeps keyboard focus inside the window so shortcuts work when no input is focused.
@@ -212,6 +219,8 @@ pub struct Skie {
     pub res: Resources,
     pub registries: Entity<Registries>,
     pub stats: Entity<StatsStore>,
+    /// The setup screen's checks and messages.
+    pub setup: SetupState,
     _subs: Vec<Subscription>,
 }
 
@@ -233,11 +242,35 @@ impl Skie {
         let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
         let search_input = registries.read(cx).search.clone();
         let subs = vec![
+            // A downloaded update that needs no password prompt is installed when Skie quits.
+            cx.on_app_quit(|this: &mut Self, _| {
+                let ready = this
+                    .update_ready
+                    .take()
+                    .filter(|p| p.kind.installs_silently());
+                async move {
+                    if let Some(update) = ready
+                        && let Err(e) = autoupdate::install(&update, false)
+                    {
+                        eprintln!("skie: {e}");
+                    }
+                }
+            }),
             // Follow the OS light/dark switch live while the preference is "System".
             cx.observe_window_appearance(window, |_, window, cx| {
                 settings::apply_appearance(window, cx);
             }),
-            cx.observe(&engine, |_, _, cx| cx.notify()),
+            cx.observe(&engine, |this, _, cx| {
+                this.setup_engine_changed(cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &settings_view,
+                window,
+                |this, _, ev: &SettingsEvent, window, cx| match ev {
+                    SettingsEvent::RunSetup => this.go(Route::Setup, window, cx),
+                },
+            ),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.observe(&registries, |_, _, cx| cx.notify()),
             cx.observe(&stats, |_, _, cx| cx.notify()),
@@ -263,10 +296,13 @@ impl Skie {
         let wanted = std::env::var("SKIE_PAGE")
             .unwrap_or_default()
             .to_lowercase();
-        let page = Page::ALL
+        let forced = Page::ALL
             .into_iter()
-            .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted))
-            .unwrap_or_else(|| settings::get(cx).startup());
+            .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted));
+        let page = forced.unwrap_or_else(|| settings::get(cx).startup());
+        // The first launch opens the setup checklist, unless a dev override asks for something else.
+        let dev_open = std::env::var("SKIE_OPEN").is_ok_and(|v| !v.is_empty());
+        let first_run = !settings::get(cx).setup_done && forced.is_none() && !dev_open;
 
         let kube = cx.new(|cx| KubeView::new(engine.clone(), window, cx));
         let quadlets = cx.new(|cx| QuadletsView::new(engine.clone(), window, cx));
@@ -293,6 +329,8 @@ impl Skie {
             },
             run: None,
             update: None,
+            update_ready: None,
+            update_note: None,
             settings: settings_view,
             palette: None,
             focus,
@@ -303,20 +341,26 @@ impl Skie {
             res: Resources::default(),
             registries,
             stats,
+            setup: SetupState::default(),
             _subs: subs,
         };
         settings::apply_appearance(window, cx);
         this.focus.focus(window);
-        this.check_for_update(cx);
+        Self::check_for_update(cx);
         this.sync_stats(cx);
+        if first_run {
+            this.go(Route::Setup, window, cx);
+        }
         this.dev_open(window, cx);
         this
     }
 
-    /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists.
-    /// It only shows a notice; Skie never downloads or installs updates itself.
-    fn check_for_update(&mut self, cx: &mut Context<'_, Self>) {
-        if !Prefs::load().check_updates {
+    /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists and
+    /// shows a notice. With automatic updates on, it also downloads and verifies the release in
+    /// the background (see `skie_release::autoupdate`) and offers "Restart to update".
+    fn check_for_update(cx: &Context<'_, Self>) {
+        let prefs = Prefs::load();
+        if !prefs.check_updates {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -324,20 +368,73 @@ impl Skie {
                 .background_executor()
                 .spawn(async { skie_release::check_for_update(env!("CARGO_PKG_VERSION")) })
                 .await;
-            if let Ok(Some(info)) = found {
-                this.update(cx, |this, cx| {
-                    this.update = Some(info);
-                    cx.notify();
-                })
-                .ok();
+            let Ok(found) = found else { return };
+            if found.is_none() {
+                // Up to date: anything left in the download folder is from finished updates.
+                cx.background_executor()
+                    .spawn(async { autoupdate::clean_downloads(None) })
+                    .await;
             }
+            let Some(info) = found else { return };
+            let fetch = prefs.auto_update.then(|| info.clone());
+            this.update(cx, |this, cx| {
+                this.update = Some(info);
+                cx.notify();
+            })
+            .ok();
+            let Some(info) = fetch else { return };
+            let prepared = cx
+                .background_executor()
+                .spawn(async move {
+                    let kind = autoupdate::detect();
+                    autoupdate::clean_downloads(Some(&info.version));
+                    autoupdate::prepare(&info, &kind, &autoupdate::download_dir())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match prepared {
+                    Ok(ready) => this.update_ready = Some(ready),
+                    Err(e) => this.update_note = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Restart to update": installs the verified download, then quits so the new version can
+    /// start (on Windows the installer runs once Skie has exited).
+    fn install_update(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(ready) = self.update_ready.clone() else {
+            return;
+        };
+        self.update_note = Some(format!("Installing Skie {}…", ready.version));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { autoupdate::install(&ready, true) })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    // Already installed: nothing is left to do when the app quits.
+                    this.update_ready = None;
+                    cx.quit();
+                }
+                Err(e) => {
+                    this.update_note = Some(e.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
     /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `run:nginx`, `build`, `image:<ref>`,
     /// `container:<name>[:logs|inspect|terminal]`, `volume:<name>`, `network:<name>`, `pod-create`,
-    /// `play-kube`, `volume-create`, `network-create`.
+    /// `play-kube`, `volume-create`, `network-create`, `setup`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -357,6 +454,7 @@ impl Skie {
             (Some("play-kube"), _) => self.go(Route::PlayKube, window, cx),
             (Some("volume-create"), _) => self.go(Route::VolumeCreate, window, cx),
             (Some("network-create"), _) => self.go(Route::NetworkCreate, window, cx),
+            (Some("setup"), _) => self.go(Route::Setup, window, cx),
             (Some("volume"), Some(name)) => self.go(Route::Volume(name.to_owned()), window, cx),
             (Some("network"), Some(name)) => self.go(Route::Network(name.to_owned()), window, cx),
             (Some("container"), Some(target)) => {
@@ -430,6 +528,9 @@ impl Skie {
             self.watch_container(id, cx);
         }
         self.enter_resource_route(window, cx);
+        if self.route == Route::Setup {
+            self.start_setup_checks(cx);
+        }
         cx.notify();
     }
 
@@ -468,7 +569,7 @@ impl Skie {
     /// The log stream is a blocking read, so it lives on its own thread and hands chunks to this
     /// task through a channel. When the container stops the stream ends; we wait for it to run
     /// again and reattach (showing only new output).
-    fn watch_container(&mut self, id: String, cx: &mut Context<'_, Self>) {
+    fn watch_container(&mut self, id: String, cx: &Context<'_, Self>) {
         self.detail.task = Some(cx.spawn(async move |this, cx| {
             let mut first = true;
             let mut inspected = false;
@@ -580,10 +681,9 @@ impl Skie {
                 drop(follower);
 
                 let ok = this.update(cx, |this, cx| {
-                    this.detail.logs.status = match &failure {
-                        Some(e) => LogStatus::Error(e.clone()),
-                        None => LogStatus::Ended,
-                    };
+                    this.detail.logs.status = failure
+                        .as_ref()
+                        .map_or(LogStatus::Ended, |e| LogStatus::Error(e.clone()));
                     cx.notify();
                 });
                 if ok.is_err() {
@@ -613,7 +713,7 @@ impl Skie {
     }
 
     /// Keeps the log list pinned to its newest line while following.
-    pub fn follow_logs(&mut self) {
+    pub fn follow_logs(&self) {
         let logs = &self.detail.logs;
         if logs.follow && !logs.is_empty() {
             logs.scroll
@@ -621,7 +721,7 @@ impl Skie {
         }
     }
 
-    pub fn pull_image(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn pull_image(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let reference = self.pull.read(cx).value().trim().to_owned();
         if reference.is_empty() {
             return;
@@ -632,15 +732,17 @@ impl Skie {
             .update(cx, |t, cx| t.start_pull(&engine, reference, cx));
     }
 
-    const fn active_page(&self) -> Page {
-        match &self.route {
+    /// The sidebar entry to highlight; none for the setup screen.
+    const fn active_page(&self) -> Option<Page> {
+        Some(match &self.route {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
             Route::Run(_) | Route::Build | Route::Image(_) => Page::Images,
             Route::Pod(_) | Route::PodCreate | Route::PlayKube => Page::Pods,
             Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
             Route::Network(_) | Route::NetworkCreate => Page::Networks,
-        }
+            Route::Setup => return None,
+        })
     }
 
     fn sidebar(&self, cx: &Context<'_, Self>) -> Div {
@@ -662,40 +764,87 @@ impl Skie {
         };
         let active_page = self.active_page();
 
-        let items = Page::ALL.into_iter().map(|p| {
-            let active = active_page == p;
-            let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
-            div()
-                .id(eid(format!("nav-{}", p.label())))
-                .debug_selector(|| format!("nav-{}", p.label()))
-                .flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .text_sm()
-                .clickable()
-                .text_color(if active {
+        let neon = theme::is_neon();
+        let items =
+            Page::ALL.into_iter().map(|p| {
+                let active = active_page == Some(p);
+                let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
+                let color = if active {
                     theme::text()
                 } else {
                     theme::text_dim()
-                })
-                .when(active, |d| {
-                    d.bg(theme::surface_hover()).font_weight(FontWeight::MEDIUM)
-                })
-                .hover(|s| s.bg(theme::surface_hover()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                };
+                let item = div()
+                    .id(eid(format!("nav-{}", p.label())))
+                    .debug_selector(|| format!("nav-{}", p.label()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(color);
+                // Pastel neon outlines the active page in lavender and lets it glow; every item keeps
+                // a 2px border (transparent when inactive) so nothing shifts as the selection moves.
+                let item = if neon {
+                    item.rounded(px(10.))
+                        .border_2()
+                        .border_color(if active {
+                            theme::accent()
+                        } else {
+                            gpui::rgba(0)
+                        })
+                        .clickable_outlined()
+                        .when(active, |d| {
+                            d.bg(theme::row_hover())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .shadow(ui::glow(theme::accent()))
+                        })
+                        .hover(|s| s.bg(theme::row_hover()))
+                } else {
+                    item.clickable()
+                        .when(active, |d| {
+                            d.bg(theme::surface_hover()).font_weight(FontWeight::MEDIUM)
+                        })
+                        .hover(|s| s.bg(theme::surface_hover()))
+                };
+                item.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.go(Route::Page(p), window, cx);
                 }))
-                .child(p.label())
-                .children(count(p).filter(|_| show_count).map(|n| {
+                .child(
                     div()
-                        .text_xs()
-                        .text_color(theme::text_faint())
-                        .child(n.to_string())
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .children(crate::assets::page_icon(p.slug()).map(|path| {
+                            gpui::svg().path(path).size_4().flex_none().text_color(
+                                if active && neon {
+                                    theme::accent()
+                                } else {
+                                    color
+                                },
+                            )
+                        }))
+                        .child(p.label()),
+                )
+                .children(count(p).filter(|_| show_count).map(|n| {
+                    let d = div().text_xs().child(n.to_string());
+                    // Pastel neon: running tasks are a lemon pill with a black count.
+                    if neon && p == Page::Tasks {
+                        d.flex()
+                            .justify_center()
+                            .min_w(px(22.))
+                            .px_1()
+                            .rounded_full()
+                            .bg(theme::amber())
+                            .text_color(theme::on_accent())
+                            .font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        d.text_color(theme::text_faint())
+                    }
                 }))
-        });
+            });
 
         let (dot, status) = connection_status(engine);
         let running_tasks = engine.tasks.running();
@@ -707,8 +856,8 @@ impl Skie {
             .w(rems(13.75))
             .h_full()
             .bg(theme::sidebar())
-            .border_r_1()
-            .border_color(theme::border())
+            .border_r_2()
+            .border_color(theme::divider())
             .child(
                 div().px_2().py_2().child(
                     div()
@@ -720,8 +869,8 @@ impl Skie {
                         .py_1p5()
                         .rounded_md()
                         .text_xs()
-                        .clickable()
-                        .border_1()
+                        .clickable_outlined()
+                        .border_2()
                         .border_color(theme::border())
                         .text_color(theme::text_faint())
                         .hover(|s| s.bg(theme::surface_hover()))
@@ -747,6 +896,8 @@ impl Skie {
                     .overflow_y_scroll()
                     .gap_0p5()
                     .px_2()
+                    // Room for the active item's glow, which the scroll area would clip.
+                    .when(neon, Styled::py_2)
                     .children(items),
             )
             .child(
@@ -755,8 +906,8 @@ impl Skie {
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .border_t_1()
-                    .border_color(theme::border())
+                    // Pastel neon puts the status in its own outlined card instead of under a rule.
+                    .when(!neon, |d| d.border_t_2().border_color(theme::border()))
                     .child(self.ext_status_area(cx))
                     .children((running_tasks > 0).then(|| {
                         div().text_xs().text_color(theme::amber()).child(format!(
@@ -764,13 +915,16 @@ impl Skie {
                             if running_tasks == 1 { "" } else { "s" }
                         ))
                     }))
-                    .child(ui::badge(status, dot))
-                    .children(engine.podman_version.clone().map(|v| {
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_faint())
-                            .child(format!("Podman {v}"))
-                    })),
+                    .when(neon, |d| d.child(neon_status_card(engine)))
+                    .when(!neon, |d| {
+                        d.child(ui::badge(status, dot))
+                            .children(engine.podman_version.clone().map(|v| {
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::text_faint())
+                                    .child(format!("Podman {v}"))
+                            }))
+                    }),
             )
     }
 
@@ -785,7 +939,7 @@ impl Skie {
                 .py_3()
                 .rounded_lg()
                 .bg(theme::surface())
-                .border_1()
+                .border_2()
                 .border_color(border)
                 .text_sm()
                 .child(div().flex_1().child(text))
@@ -842,18 +996,38 @@ impl Skie {
                 )
             });
         let update = self.update.clone().map(|info| {
-            toast(
-                theme::accent(),
-                format!("Skie {} is available: {}", info.version, info.url),
-            )
-            .child(
-                ui::button("dismiss-update", "Dismiss", Kind::Subtle, false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
+            let ready = self.update_ready.is_some();
+            let text = if ready {
+                format!("Skie {} is downloaded and verified.", info.version)
+            } else {
+                format!("Skie {} is available: {}", info.version, info.url)
+            };
+            let text = match &self.update_note {
+                Some(note) => format!("{text} {note}"),
+                None => text,
+            };
+            toast(theme::accent(), text)
+                .when(ready, |t| {
+                    t.child(
+                        ui::button("install-update", "Restart to update", Kind::Primary, false)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.install_update(cx);
+                            })),
+                    )
+                })
+                .child(
+                    ui::button(
+                        "dismiss-update",
+                        if ready { "Later" } else { "Dismiss" },
+                        Kind::Subtle,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        // A ready download stays ready: it is installed when Skie quits.
                         this.update = None;
                         cx.notify();
-                    },
-                )),
-            )
+                    })),
+                )
         });
         div()
             .absolute()
@@ -868,6 +1042,46 @@ impl Skie {
             .children(task_errors)
             .children(notices)
     }
+}
+
+/// Pastel neon's sidebar status: a rounded, outlined card with a status dot (glowing while the
+/// engine runs) and "`<machine or engine> · <state>`", on one line as in the design.
+fn neon_status_card(engine: &Engine) -> Div {
+    let default_machine = || {
+        engine
+            .machines
+            .iter()
+            .find(|m| m.default)
+            .or_else(|| engine.machines.first())
+            .map_or_else(|| "Podman".to_owned(), |m| m.name.clone())
+    };
+    let (color, lit, text) = match &engine.connection {
+        Connection::Running => (
+            theme::green(),
+            true,
+            format!("{} · running", default_machine()),
+        ),
+        Connection::Connecting => (theme::amber(), false, "Podman · connecting…".to_owned()),
+        Connection::NoPodman => (theme::red(), false, "Podman not installed".to_owned()),
+        Connection::NoMachine => (theme::amber(), false, "No Podman machine".to_owned()),
+        Connection::MachineStopped(name) => (theme::gray(), false, format!("{name} · stopped")),
+        Connection::MachineStarting(name) => (theme::amber(), false, format!("{name} · starting…")),
+        Connection::Unreachable(_) => (theme::red(), false, "Podman · unreachable".to_owned()),
+    };
+    div()
+        .debug_selector(|| "sidebar-status".to_owned())
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .mt_1()
+        .p_3()
+        .rounded(px(12.))
+        .border_2()
+        .border_color(theme::divider())
+        .text_sm()
+        .text_color(theme::text_dim())
+        .child(ui::status_dot(color, lit))
+        .child(div().min_w_0().truncate().child(text))
 }
 
 fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
@@ -941,12 +1155,20 @@ impl Render for Skie {
             Route::VolumeCreate => self.volume_create(cx),
             Route::Network(name) => self.network_detail(&name, engine, cx),
             Route::NetworkCreate => self.network_create(cx),
+            Route::Setup => self.setup_page(cx),
         };
 
         div()
             .id("skie-root")
             .key_context("Skie")
             .track_focus(&self.focus)
+            // With client-side decorations, gpui-component's `Root` resizes the window from a
+            // band along its edges. That band is meant to be the invisible margin around Skie, but
+            // `Root` does not account for tiling, so on a maximised or tiled window it would
+            // overlap Skie itself (the window controls included). Clicks on Skie stop here.
+            .when(cfg!(any(target_os = "linux", target_os = "freebsd")), |d| {
+                d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 if this.palette.is_some() {
                     this.close_palette(window, cx);
@@ -983,7 +1205,7 @@ impl Render for Skie {
             .bg(theme::bg())
             .text_color(theme::text())
             .text_size(rems(13. / 16.))
-            // The window has no native frame (see `open_main_window`), so this bar is what lets it
+            // The window has no native frame (see `open_main_window`): this bar is what lets it
             // be dragged, minimised, maximised/restored and closed.
             .child(titlebar::title_bar(window))
             .child(
