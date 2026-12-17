@@ -187,7 +187,12 @@ impl Skie {
                         .child(tile(
                             "Images",
                             s.images.len().to_string(),
-                            fmt::bytes(s.images.iter().map(|i| i.size.max(0) as u64).sum()),
+                            fmt::bytes(
+                                s.images
+                                    .iter()
+                                    .map(|i| u64::try_from(i.size).unwrap_or(0))
+                                    .sum(),
+                            ),
                         ))
                         .child(tile("Pods", s.pods.len().to_string(), String::new()))
                         .child(tile("Volumes", s.volumes.len().to_string(), String::new()))
@@ -269,9 +274,9 @@ impl Skie {
                             .join(", ");
                         let id = c.id.clone();
                         let name = c.name().to_owned();
-                        let toggle =
+                        let toggle = {
+                            let id = id.clone();
                             if c.is_running() {
-                                let id = id.clone();
                                 button(format!("stop-{}", c.id), "Stop", Kind::Subtle, busy)
                                     .on_click(run(
                                         cx,
@@ -280,7 +285,6 @@ impl Skie {
                                         move |cl| cl.stop_container(&id),
                                     ))
                             } else {
-                                let id = id.clone();
                                 button(format!("start-{}", c.id), "Start", Kind::Subtle, busy)
                                     .on_click(run(
                                         cx,
@@ -288,7 +292,8 @@ impl Skie {
                                         key.clone(),
                                         move |cl| cl.start_container(&id),
                                     ))
-                            };
+                            }
+                        };
                         let restart = {
                             let id = id.clone();
                             button(format!("restart-{}", c.id), "Restart", Kind::Subtle, busy)
@@ -353,7 +358,7 @@ impl Skie {
                                     .child(delete)
                                     .children(self.ext_menu(
                                         "dashboard/container",
-                                        serde_json::to_value(c).unwrap_or_default(),
+                                        &serde_json::to_value(c).unwrap_or_default(),
                                         &c.id,
                                         cx,
                                     )),
@@ -541,13 +546,15 @@ impl Skie {
                 )
             }
             DetailTab::Logs => self.container_logs(cx),
-            DetailTab::Terminal => match &self.detail.terminal {
-                Some(term) => div().flex_1().min_h_0().child(term.clone()),
-                None => empty(
-                    "Terminal unavailable",
-                    "Start the container to open a shell inside it.",
-                ),
-            },
+            DetailTab::Terminal => self.detail.terminal.as_ref().map_or_else(
+                || {
+                    empty(
+                        "Terminal unavailable",
+                        "Start the container to open a shell inside it.",
+                    )
+                },
+                |term| div().flex_1().min_h_0().child(term.clone()),
+            ),
             DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
                 Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
                     "inspect",
@@ -570,7 +577,7 @@ impl Skie {
                 .child(delete)
                 .children(self.ext_menu(
                     "dashboard/container",
-                    serde_json::to_value(c).unwrap_or_default(),
+                    &serde_json::to_value(c).unwrap_or_default(),
                     "detail",
                     cx,
                 )),
@@ -786,7 +793,10 @@ impl Skie {
                             .child(text_cell(cols[0].1, fmt::short_image(&repo).to_owned()))
                             .child(text_cell(cols[1].1, tag))
                             .child(text_cell(cols[2].1, i.short_id().to_owned()))
-                            .child(text_cell(cols[3].1, fmt::bytes(i.size.max(0) as u64)))
+                            .child(text_cell(
+                                cols[3].1,
+                                fmt::bytes(u64::try_from(i.size).unwrap_or(0)),
+                            ))
                             .child(text_cell(cols[4].1, fmt::ago(i.created)))
                             .child(text_cell(
                                 cols[5].1,
@@ -839,7 +849,7 @@ impl Skie {
                                     )
                                     .children(self.ext_menu(
                                         "dashboard/image",
-                                        serde_json::to_value(i).unwrap_or_default(),
+                                        &serde_json::to_value(i).unwrap_or_default(),
                                         &i.id,
                                         cx,
                                     )),

@@ -48,6 +48,12 @@ pub struct BuildOutcome {
 
 impl BuildSpec {
     /// The Containerfile's path relative to the context, validating that it exists inside it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context or the Containerfile cannot be resolved on disk, the
+    /// Containerfile lies outside the context, or (with no explicit file) neither `Containerfile`
+    /// nor `Dockerfile` exists in the context.
     pub fn resolve_containerfile(&self) -> io::Result<String> {
         let context = self.context.canonicalize().map_err(|e| {
             io::Error::new(
@@ -129,6 +135,12 @@ impl BuildSpec {
 impl Client {
     /// Builds an image from `spec`, calling `on_output` with each chunk of build log text
     /// (including its trailing newline). Blocking; run it on a background thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Containerfile cannot be resolved, the context cannot be packed into
+    /// a tar (including an unreadable ignore file), the build stream fails or answers with a
+    /// non-2xx status, or the build log reports an error (as [`Error::Api`]).
     pub fn build_image(
         &self,
         spec: &BuildSpec,
@@ -167,13 +179,12 @@ impl Client {
         );
         lines.finish(&mut handle);
         result?;
-        match error {
-            Some(message) => Err(Error::Api {
+        error.map_or(Ok(BuildOutcome { image_id }), |message| {
+            Err(Error::Api {
                 status: 500,
                 message,
-            }),
-            None => Ok(BuildOutcome { image_id }),
-        }
+            })
+        })
     }
 }
 
@@ -296,6 +307,11 @@ pub struct IgnoreRules {
 
 impl IgnoreRules {
     /// Reads `.containerignore` or `.dockerignore` from `context` (the former wins), if present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an ignore file exists but cannot be read (a missing file is not an
+    /// error).
     pub fn load(context: &Path) -> io::Result<Self> {
         for name in [".containerignore", ".dockerignore"] {
             match std::fs::read_to_string(context.join(name)) {
@@ -313,10 +329,9 @@ impl IgnoreRules {
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .filter_map(|line| {
-                let (negated, pat) = match line.strip_prefix('!') {
-                    Some(rest) => (true, rest.trim()),
-                    None => (false, line),
-                };
+                let (negated, pat) = line
+                    .strip_prefix('!')
+                    .map_or((false, line), |rest| (true, rest.trim()));
                 let pat = pat.trim_start_matches("./").trim_matches('/');
                 let segments: Vec<String> = pat
                     .split('/')

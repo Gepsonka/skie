@@ -1,5 +1,7 @@
-//! Crash logging. Panics are **always** written to a local file (`~/.skie/crashes/`); nothing
-//! leaves the machine. The `crash_reports` opt-in only marks a report as eligible for upload by a
+//! Crash logging.
+//!
+//! Panics are **always** written to a local file (`~/.skie/crashes/`); nothing leaves the
+//! machine. The `crash_reports` opt-in only marks a report as eligible for upload by a
 //! future uploader, which does not exist yet (this is a stub by design).
 
 use std::{

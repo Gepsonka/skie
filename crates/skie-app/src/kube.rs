@@ -269,7 +269,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn fetch_tab(&mut self, cx: &mut Context<'_, Self>) {
+    fn fetch_tab(&mut self, cx: &Context<'_, Self>) {
         let Some(ctx) = self.context.clone() else {
             return;
         };
@@ -313,13 +313,13 @@ impl KubeView {
     /// Runs kubectl work on the background executor; `done` only runs if the context hasn't
     /// changed in the meantime.
     fn spawn_kube<T: Send + 'static>(
-        &mut self,
-        cx: &mut Context<'_, Self>,
+        &self,
+        cx: &Context<'_, Self>,
         work: impl FnOnce(Kubectl<DynRunner>) -> skie_kube::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<'_, Self>) + 'static,
     ) {
         let epoch = self.epoch;
-        let runner = self.runner(cx);
+        let runner = Self::runner(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -336,7 +336,7 @@ impl KubeView {
         .detach();
     }
 
-    fn make_default(&mut self, name: String, cx: &mut Context<'_, Self>) {
+    fn make_default(&self, name: String, cx: &Context<'_, Self>) {
         let ctx = name.clone();
         self.spawn_kube(
             cx,
@@ -529,10 +529,10 @@ impl KubeView {
                             .text_xs()
                             .text_color(theme::text_faint())
                             .truncate()
-                            .child(match &c.namespace {
-                                Some(ns) => format!("user {} · namespace {ns}", c.user),
-                                None => format!("user {}", c.user),
-                            }),
+                            .child(c.namespace.as_ref().map_or_else(
+                                || format!("user {}", c.user),
+                                |ns| format!("user {} · namespace {ns}", c.user),
+                            )),
                     ),
             )
             .child(
@@ -778,10 +778,10 @@ impl KubeView {
                 &self.yaml_scroll,
             ))),
         };
-        let target_label = match &self.deploy.namespace {
-            Some(ns) => format!("Deploy to {ctx} / {ns}"),
-            None => "Choose a namespace to deploy".to_owned(),
-        };
+        let target_label = self.deploy.namespace.as_ref().map_or_else(
+            || "Choose a namespace to deploy".to_owned(),
+            |ns| format!("Deploy to {ctx} / {ns}"),
+        );
         let deploy_label = if self.deploy.armed {
             format!("Confirm: apply to {ctx}")
         } else {
@@ -881,7 +881,7 @@ fn health(h: Health) -> gpui::Rgba {
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Renders loading / error / empty states around a resource list.
@@ -916,10 +916,10 @@ impl Render for KubeView {
                 gone.local
             )));
         }
-        let subtitle = match &self.context {
-            Some(c) => format!("Connected to {c}"),
-            None => "No context selected".to_owned(),
-        };
+        let subtitle = self.context.as_ref().map_or_else(
+            || "No context selected".to_owned(),
+            |c| format!("Connected to {c}"),
+        );
         let actions = div()
             .flex()
             .gap_2()
@@ -940,7 +940,7 @@ impl Render for KubeView {
                 })),
             );
 
-        let body = if !self.kubectl_installed(cx) {
+        let body = if !Self::kubectl_installed(cx) {
             empty(
                 "kubectl was not found",
                 "Install kubectl (https://kubernetes.io/docs/tasks/tools/) to browse clusters.",
@@ -958,13 +958,15 @@ impl Render for KubeView {
                     .child(w.clone())
             }))
         } else {
-            let right = match self.context.clone() {
-                Some(ctx) => self.workspace(&ctx, cx),
-                None => empty(
-                    "Choose a context",
-                    "Skie only connects to a cluster after you pick one. Nothing has been contacted yet.",
-                ),
-            };
+            let right = self.context.as_ref().map_or_else(
+                || {
+                    empty(
+                        "Choose a context",
+                        "Skie only connects to a cluster after you pick one. Nothing has been contacted yet.",
+                    )
+                },
+                |ctx| self.workspace(ctx, cx),
+            );
             let mut col = div()
                 .flex()
                 .flex_col()

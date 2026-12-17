@@ -150,6 +150,11 @@ pub struct EventStream {
 
 impl Client {
     /// Opens the event stream (all objects, from now on).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, the request cannot be written, the
+    /// response headers are malformed or cut short, or Podman answers with a non-2xx status.
     pub fn events(&self) -> Result<EventStream> {
         EventStream::open(
             self.socket(),
@@ -227,6 +232,11 @@ impl EventStream {
     }
 
     /// Blocks up to `IDLE_TICK` for the next event. `Err` means the stream is over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error once the stream is over: Podman closed it or ended the chunked body, the
+    /// connection failed, or the event data is malformed.
     pub fn next_event(&mut self) -> Result<Next> {
         let mut buf = [0_u8; 8192];
         loop {

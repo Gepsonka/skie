@@ -83,6 +83,10 @@ pub const fn suggested_local(remote: u16) -> u16 {
 }
 
 /// `preferred` if it is free on 127.0.0.1, else any free port the OS hands out.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if neither `preferred` nor an OS-assigned port can be bound.
 pub fn free_port(preferred: u16) -> Result<u16> {
     let try_bind =
         |p: u16| TcpListener::bind(("127.0.0.1", p)).map(|l| l.local_addr().map(|a| a.port()));
@@ -96,6 +100,11 @@ pub fn free_port(preferred: u16) -> Result<u16> {
 }
 
 /// The arguments for forwarding `local` to `remote` of one object.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if `kind` cannot be port-forwarded (only pods, services and deployments
+/// can), `name` is not a valid object name, or `target` has no namespace.
 pub fn args(
     target: &Target,
     kind: ResourceKind,
@@ -128,10 +137,12 @@ pub fn args(
 
 /// Starts `kubectl port-forward` with `bin` and waits until it reports it is forwarding.
 /// Blocking (up to `READY_TIMEOUT`): call it from a background thread.
-#[allow(
-    clippy::expect_used,
-    reason = "stdout and stderr were configured as piped when the command was built"
-)]
+///
+/// # Errors
+///
+/// Fails if the arguments are invalid (see [`args`]), no local port is free, `bin` cannot be
+/// started, or kubectl does not report forwarding within `READY_TIMEOUT` (the error then carries
+/// its stderr).
 pub fn spawn(
     bin: &Path,
     id: u64,
@@ -155,8 +166,14 @@ pub fn spawn(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Error::Io)?;
-    let stdout = child.stdout.take().expect("piped");
-    let stderr = child.stderr.take().expect("piped");
+    // Both were configured as piped above, so this only guards against the impossible.
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::Invalid(
+            "kubectl port-forward has no output pipes".into(),
+        ));
+    };
 
     // Report the first "Forwarding from…" line; keep draining so kubectl never blocks on a
     // full pipe (it logs every connection).

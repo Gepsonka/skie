@@ -4,8 +4,10 @@
 //! Detection is read-only (it probes sockets with `GET /version`); enabling the compat socket
 //! needs root on macOS, so we show the commands rather than running them.
 
+use std::{fmt::Write as _, path::Path};
+
 use gpui::{
-    ClickEvent, ClipboardItem, Context, Entity, FontWeight, IntoElement, Render, Window, div,
+    ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement, Render, Window, div,
     prelude::*,
 };
 use skie_podman::docker_compat::{self, Compat, EngineKind, Os, Status};
@@ -32,6 +34,159 @@ impl DockerView {
         };
         this.detect(cx);
         this
+    }
+
+    fn compat_body(compat: &Compat, podman_socket: Option<&Path>, cx: &Context<'_, Self>) -> Div {
+        let status = compat.status();
+        let (color, headline, detail) = describe(&status);
+
+        let status_card = card()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().size_2().rounded_full().bg(color))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(headline)),
+            )
+            .child(div().text_sm().text_color(theme::text_dim()).child(detail))
+            .children(compat.docker_host.as_ref().map(|h| {
+                kv(
+                    "DOCKER_HOST",
+                    match h {
+                        docker_compat::DockerHost::Unix(p) => {
+                            format!("unix://{}", p.display())
+                        }
+                        docker_compat::DockerHost::Remote(r) => r.clone(),
+                    },
+                )
+            }))
+            .children(podman_socket.map(|p| kv("Podman socket", p.display().to_string())));
+
+        let engines = compat.docker_engines();
+        let engines_card = card()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Docker engines"),
+            )
+            .child(if engines.is_empty() {
+                div()
+                    .text_sm()
+                    .text_color(theme::text_dim())
+                    .child("No Docker daemon found. Skie can target one here later.")
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(engines.iter().map(|e| {
+                        kv(
+                            e.label,
+                            format!(
+                                "Docker {} (API {}) · {}",
+                                e.version,
+                                e.api_version,
+                                e.socket.display()
+                            ),
+                        )
+                    }))
+            });
+
+        let sockets_card = card()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Sockets checked"),
+            )
+            .children(compat.sockets.iter().map(|s| {
+                let (c, what) = match s.engine.as_ref().map(|e| e.kind) {
+                    Some(EngineKind::Podman) => (theme::green(), "Podman"),
+                    Some(EngineKind::Docker) => (theme::accent_text(), "Docker"),
+                    Some(EngineKind::Unknown) => (theme::amber(), "Unknown engine"),
+                    None if s.exists => (theme::red(), "Not answering"),
+                    None if s.link_target.is_some() => (theme::red(), "Dangling link"),
+                    None => (theme::gray(), "Not present"),
+                };
+                let mut path = s.path.display().to_string();
+                if let Some(t) = &s.link_target {
+                    let _ = write!(path, " → {}", t.display());
+                }
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(gpui::px(120.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(c)
+                            .child(what),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(format!("{} · {path}", s.label)),
+                    )
+            }));
+
+        let mut guide = div().flex().flex_col().gap_3();
+        for (gi, g) in docker_compat::guidance(&status, Os::current(), podman_socket)
+            .into_iter()
+            .enumerate()
+        {
+            let mut block = card()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(g.title))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::text_dim())
+                        .child(g.detail),
+                );
+            for (ci, cmd) in g.commands.into_iter().enumerate() {
+                let copy = cmd.clone();
+                block = block.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .bg(theme::sidebar())
+                        .font_family(MONO)
+                        .text_xs()
+                        .child(div().flex_1().min_w_0().child(cmd))
+                        .child(
+                            button(format!("copy-{gi}-{ci}"), "Copy", Kind::Subtle, false)
+                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                })),
+                        ),
+                );
+            }
+            guide = guide.child(block);
+        }
+
+        div().size_full().min_h_0().child(
+            div()
+                .id("docker-body")
+                .flex()
+                .flex_col()
+                .gap_3()
+                .size_full()
+                .overflow_y_scroll()
+                .child(status_card)
+                .child(guide)
+                .child(engines_card)
+                .child(sockets_card),
+        )
     }
 
     fn detect(&mut self, cx: &mut Context<'_, Self>) {
@@ -110,171 +265,15 @@ impl Render for DockerView {
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.detect(cx)));
 
-        let body = match &self.compat {
-            None => div()
-                .text_sm()
-                .text_color(theme::text_dim())
-                .child("Checking sockets…"),
-            Some(compat) => {
-                let status = compat.status();
-                let (color, headline, detail) = describe(&status);
-
-                let status_card = card()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().size_2().rounded_full().bg(color))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(headline)),
-                    )
-                    .child(div().text_sm().text_color(theme::text_dim()).child(detail))
-                    .children(compat.docker_host.as_ref().map(|h| {
-                        kv(
-                            "DOCKER_HOST",
-                            match h {
-                                docker_compat::DockerHost::Unix(p) => {
-                                    format!("unix://{}", p.display())
-                                }
-                                docker_compat::DockerHost::Remote(r) => r.clone(),
-                            },
-                        )
-                    }))
-                    .children(
-                        podman_socket
-                            .as_ref()
-                            .map(|p| kv("Podman socket", p.display().to_string())),
-                    );
-
-                let engines = compat.docker_engines();
-                let engines_card = card()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Docker engines"),
-                    )
-                    .child(if engines.is_empty() {
-                        div()
-                            .text_sm()
-                            .text_color(theme::text_dim())
-                            .child("No Docker daemon found. Skie can target one here later.")
-                    } else {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(engines.iter().map(|e| {
-                                kv(
-                                    e.label,
-                                    format!(
-                                        "Docker {} (API {}) · {}",
-                                        e.version,
-                                        e.api_version,
-                                        e.socket.display()
-                                    ),
-                                )
-                            }))
-                    });
-
-                let sockets_card = card()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Sockets checked"),
-                    )
-                    .children(compat.sockets.iter().map(|s| {
-                        let (c, what) = match s.engine.as_ref().map(|e| e.kind) {
-                            Some(EngineKind::Podman) => (theme::green(), "Podman"),
-                            Some(EngineKind::Docker) => (theme::accent_text(), "Docker"),
-                            Some(EngineKind::Unknown) => (theme::amber(), "Unknown engine"),
-                            None if s.exists => (theme::red(), "Not answering"),
-                            None if s.link_target.is_some() => (theme::red(), "Dangling link"),
-                            None => (theme::gray(), "Not present"),
-                        };
-                        let mut path = s.path.display().to_string();
-                        if let Some(t) = &s.link_target {
-                            path.push_str(&format!(" → {}", t.display()));
-                        }
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .w(gpui::px(120.))
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(c)
-                                    .child(what),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(theme::text_dim())
-                                    .child(format!("{} · {path}", s.label)),
-                            )
-                    }));
-
-                let mut guide = div().flex().flex_col().gap_3();
-                for (gi, g) in
-                    docker_compat::guidance(&status, Os::current(), podman_socket.as_deref())
-                        .into_iter()
-                        .enumerate()
-                {
-                    let mut block = card()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(g.title))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme::text_dim())
-                                .child(g.detail),
-                        );
-                    for (ci, cmd) in g.commands.into_iter().enumerate() {
-                        let copy = cmd.clone();
-                        block = block.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(theme::sidebar())
-                                .font_family(MONO)
-                                .text_xs()
-                                .child(div().flex_1().min_w_0().child(cmd))
-                                .child(
-                                    button(format!("copy-{gi}-{ci}"), "Copy", Kind::Subtle, false)
-                                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy.clone(),
-                                            ));
-                                        })),
-                                ),
-                        );
-                    }
-                    guide = guide.child(block);
-                }
-
-                div().size_full().min_h_0().child(
-                    div()
-                        .id("docker-body")
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .size_full()
-                        .overflow_y_scroll()
-                        .child(status_card)
-                        .child(guide)
-                        .child(engines_card)
-                        .child(sockets_card),
-                )
-            }
-        };
+        let body = self.compat.as_ref().map_or_else(
+            || {
+                div()
+                    .text_sm()
+                    .text_color(theme::text_dim())
+                    .child("Checking sockets…")
+            },
+            |compat| Self::compat_body(compat, podman_socket.as_deref(), cx),
+        );
 
         page(
             "Docker Compatibility",

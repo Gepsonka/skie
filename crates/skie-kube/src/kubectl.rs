@@ -29,6 +29,10 @@ pub struct Target {
 }
 
 impl Target {
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if `context` is blank or contains a newline/NUL, or if `namespace` is
+    /// not a valid DNS-1123 label.
     pub fn new(context: impl Into<String>, namespace: Option<String>) -> Result<Self> {
         let context = context.into();
         check_context(&context)?;
@@ -94,6 +98,10 @@ pub(crate) fn check_name(name: &str) -> Result<()> {
 
 /// Executes `kubectl <args>` (optionally feeding `stdin`) and returns stdout.
 pub trait Runner: Send + Sync {
+    /// # Errors
+    ///
+    /// Fails if kubectl cannot be found or started, or exits with a non-zero status
+    /// ([`Error::Command`], carrying its tidied stderr).
     fn run(&self, args: &[String], stdin: Option<&str>) -> Result<String>;
 }
 
@@ -233,28 +241,63 @@ impl<R: Runner> Kubectl<R> {
         self.get(&t, resource, false)
     }
 
+    /// The cluster's namespaces.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the context name is invalid, kubectl fails (not found, cannot start, non-zero
+    /// exit), or its JSON output cannot be parsed.
     pub fn namespaces(&self, context: &str) -> Result<Vec<Namespace>> {
         resources::parse_namespaces(&self.get_cluster(context, "namespaces")?)
     }
 
+    /// The cluster's nodes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the context name is invalid, kubectl fails (not found, cannot start, non-zero
+    /// exit), or its JSON output cannot be parsed.
     pub fn nodes(&self, context: &str) -> Result<Vec<Node>> {
         resources::parse_nodes(&self.get_cluster(context, "nodes")?)
     }
 
+    /// The pods in the target's namespace, or in all namespaces if it has none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if kubectl fails (not found, cannot start, non-zero exit) or its JSON output cannot
+    /// be parsed.
     pub fn pods(&self, target: &Target) -> Result<Vec<Pod>> {
         resources::parse_pods(&self.get(target, "pods", true)?)
     }
 
+    /// The deployments in the target's namespace, or in all namespaces if it has none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if kubectl fails (not found, cannot start, non-zero exit) or its JSON output cannot
+    /// be parsed.
     pub fn deployments(&self, target: &Target) -> Result<Vec<Deployment>> {
         resources::parse_deployments(&self.get(target, "deployments", true)?)
     }
 
+    /// The services in the target's namespace, or in all namespaces if it has none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if kubectl fails (not found, cannot start, non-zero exit) or its JSON output cannot
+    /// be parsed.
     pub fn services(&self, target: &Target) -> Result<Vec<Service>> {
         resources::parse_services(&self.get(target, "services", true)?)
     }
 
     /// `kubectl apply -f -` of `yaml` into the target's namespace. A namespace is mandatory, and
     /// `dry_run` asks the API server to validate without persisting anything.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the target has no namespace or `yaml` is blank; otherwise fails if
+    /// kubectl fails (not found, cannot start, or the apply is rejected).
     pub fn apply(&self, target: &Target, yaml: &str, dry_run: bool) -> Result<String> {
         let ns = target
             .namespace
@@ -279,7 +322,7 @@ impl<R: Runner> Kubectl<R> {
 
     /// `--context`, plus `--namespace` for kinds that live in one. A namespaced kind without a
     /// namespace is an error rather than an implicit `default`.
-    fn scoped(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<Vec<String>> {
+    fn scoped(target: &Target, kind: ResourceKind, name: &str) -> Result<Vec<String>> {
         check_name(name)?;
         let mut args = vec![format!("--context={}", target.context)];
         if kind.namespaced() {
@@ -295,8 +338,14 @@ impl<R: Runner> Kubectl<R> {
     }
 
     /// The object as YAML (`kubectl get <kind> <name> -o yaml`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if `name` is not a valid object name or a namespaced kind has no
+    /// namespace in `target`; otherwise fails if kubectl fails (not found, cannot start,
+    /// non-zero exit, e.g. the object does not exist).
     pub fn yaml(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
-        let mut args = self.scoped(target, kind, name)?;
+        let mut args = Self::scoped(target, kind, name)?;
         args.extend([
             "get".into(),
             kind.kubectl().into(),
@@ -309,16 +358,27 @@ impl<R: Runner> Kubectl<R> {
     }
 
     /// `kubectl describe`, including recent events.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if `name` is not a valid object name or a namespaced kind has no
+    /// namespace in `target`; otherwise fails if kubectl fails (not found, cannot start,
+    /// non-zero exit, e.g. the object does not exist).
     pub fn describe(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
-        let mut args = self.scoped(target, kind, name)?;
+        let mut args = Self::scoped(target, kind, name)?;
         args.extend(["describe".into(), kind.kubectl().into(), name.into()]);
         args.push(REQUEST_TIMEOUT.into());
         self.runner.run(&args, None)
     }
 
     /// The last `tail` log lines of a pod (all of its containers, with prefixes when several).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if `pod` is not a valid name or `target` has no namespace; otherwise
+    /// fails if kubectl fails (not found, cannot start, non-zero exit).
     pub fn logs(&self, target: &Target, pod: &str, tail: u32) -> Result<String> {
-        let mut args = self.scoped(target, ResourceKind::Pod, pod)?;
+        let mut args = Self::scoped(target, ResourceKind::Pod, pod)?;
         args.extend([
             "logs".into(),
             pod.into(),
@@ -332,24 +392,36 @@ impl<R: Runner> Kubectl<R> {
     }
 
     /// Deletes one object. Cluster-scoped kinds need no namespace; everything else does.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for nodes (never deleted), an invalid name, or a namespaced kind
+    /// without a namespace; otherwise fails if kubectl fails (not found, cannot start, non-zero
+    /// exit).
     pub fn delete(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
         if kind == ResourceKind::Node {
             return Err(Error::Invalid("Skie does not delete nodes".into()));
         }
-        let mut args = self.scoped(target, kind, name)?;
+        let mut args = Self::scoped(target, kind, name)?;
         args.extend(["delete".into(), kind.kubectl().into(), name.into()]);
         args.push(REQUEST_TIMEOUT.into());
         self.runner.run(&args, None)
     }
 
     /// Sets a deployment's replica count.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if `replicas` exceeds the safety cap, the name is invalid, or `target`
+    /// has no namespace; otherwise fails if kubectl fails (not found, cannot start, non-zero
+    /// exit).
     pub fn scale(&self, target: &Target, deployment: &str, replicas: u32) -> Result<String> {
         if replicas > MAX_REPLICAS {
             return Err(Error::Invalid(format!(
                 "refusing to scale to more than {MAX_REPLICAS} replicas"
             )));
         }
-        let mut args = self.scoped(target, ResourceKind::Deployment, deployment)?;
+        let mut args = Self::scoped(target, ResourceKind::Deployment, deployment)?;
         args.extend([
             "scale".into(),
             format!("deployment/{deployment}"),
@@ -360,8 +432,13 @@ impl<R: Runner> Kubectl<R> {
     }
 
     /// `kubectl rollout restart`: recreates a deployment's pods one by one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the name is invalid or `target` has no namespace; otherwise fails
+    /// if kubectl fails (not found, cannot start, non-zero exit).
     pub fn restart(&self, target: &Target, deployment: &str) -> Result<String> {
-        let mut args = self.scoped(target, ResourceKind::Deployment, deployment)?;
+        let mut args = Self::scoped(target, ResourceKind::Deployment, deployment)?;
         args.extend([
             "rollout".into(),
             "restart".into(),
@@ -371,6 +448,12 @@ impl<R: Runner> Kubectl<R> {
         self.runner.run(&args, None)
     }
 
+    /// Creates namespace `name` in `context`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the context or namespace name is invalid; otherwise fails if
+    /// kubectl fails (not found, cannot start, non-zero exit, e.g. it already exists).
     pub fn create_namespace(&self, context: &str, name: &str) -> Result<String> {
         check_context(context)?;
         check_namespace(name)?;
@@ -384,6 +467,12 @@ impl<R: Runner> Kubectl<R> {
         self.runner.run(&args, None)
     }
 
+    /// Deletes namespace `name` (and everything in it) from `context`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the context or namespace name is invalid; otherwise fails if
+    /// kubectl fails (not found, cannot start, non-zero exit, e.g. it does not exist).
     pub fn delete_namespace(&self, context: &str, name: &str) -> Result<String> {
         check_context(context)?;
         check_namespace(name)?;
@@ -399,6 +488,11 @@ impl<R: Runner> Kubectl<R> {
 
     /// Makes `context` kubectl's default (`kubectl config use-context`), i.e. rewrites the
     /// kubeconfig's `current-context`. Only ever called from an explicit user action.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the context name is invalid; otherwise fails if kubectl fails (not
+    /// found, cannot start, non-zero exit, e.g. the context does not exist).
     pub fn use_context(&self, context: &str) -> Result<()> {
         check_context(context)?;
         let args = ["config".to_owned(), "use-context".into(), context.into()];
@@ -517,13 +611,11 @@ The connection to the server 127.0.0.1:1 was refused\n";
 
         let out = k.apply(&t, "kind: Pod\n", false).unwrap();
         assert_eq!(out, "pod/web created\n");
-        {
-            let calls = fake.calls.lock().unwrap();
-            assert_eq!(calls[0].1.as_deref(), Some("kind: Pod\n"));
-            assert_eq!(calls[0].0[0], "--context=kind-dev");
-            assert_eq!(calls[0].0[1], "--namespace=web");
-            assert!(!calls[0].0.iter().any(|a| a.starts_with("--dry-run")));
-        }
+        let (args, stdin) = fake.calls.lock().unwrap()[0].clone();
+        assert_eq!(stdin.as_deref(), Some("kind: Pod\n"));
+        assert_eq!(args[0], "--context=kind-dev");
+        assert_eq!(args[1], "--namespace=web");
+        assert!(!args.iter().any(|a| a.starts_with("--dry-run")));
         k.apply(&t, "kind: Pod\n", true).unwrap();
         assert!(last_args(&fake).contains(&"--dry-run=server".to_owned()));
     }

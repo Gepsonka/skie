@@ -29,6 +29,10 @@ pub struct Layer {
 impl Layer {
     /// 0.0–1.0 when the byte total is known (or the layer is finished).
     #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a progress ratio; losing precision beyond 2^52 bytes is invisible"
+    )]
     pub fn fraction(&self) -> Option<f64> {
         match self.state {
             LayerState::Done | LayerState::Downloaded => Some(1.0),
@@ -207,6 +211,10 @@ impl TransferProgress {
 
     /// Overall completion, 0.0–1.0, weighting layers by size when sizes are known.
     #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a progress ratio; losing precision beyond 2^52 bytes or layers is invisible"
+    )]
     pub fn fraction(&self) -> Option<f64> {
         if self.layers.is_empty() {
             return None;

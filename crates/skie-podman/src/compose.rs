@@ -106,17 +106,18 @@ pub fn group_projects(containers: &[Container]) -> Vec<ComposeProject> {
     let mut projects: Vec<ComposeProject> = Vec::new();
     for c in containers {
         let Some(name) = project_of(c) else { continue };
-        let idx = if let Some(i) = projects.iter().position(|p| p.name == name) {
-            i
-        } else {
-            projects.push(ComposeProject {
-                name: name.to_owned(),
-                working_dir: None,
-                config_files: Vec::new(),
-                containers: Vec::new(),
+        let idx = projects
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap_or_else(|| {
+                projects.push(ComposeProject {
+                    name: name.to_owned(),
+                    working_dir: None,
+                    config_files: Vec::new(),
+                    containers: Vec::new(),
+                });
+                projects.len() - 1
             });
-            projects.len() - 1
-        };
         let p = &mut projects[idx];
         if p.working_dir.is_none() {
             p.working_dir = c
@@ -197,18 +198,18 @@ const PROVIDERS: [&str; 2] = ["docker-compose", "podman-compose"];
 #[must_use]
 pub fn detect_cli() -> Option<ComposeCli> {
     let provider = PROVIDERS.iter().find_map(|name| find_executable(name))?;
-    Some(match machine::find_podman() {
-        Some(podman) => ComposeCli {
-            program: podman,
-            prefix: vec!["compose".into()],
-            direct: false,
-        },
-        None => ComposeCli {
+    Some(machine::find_podman().map_or_else(
+        || ComposeCli {
             program: provider,
             prefix: Vec::new(),
             direct: true,
         },
-    })
+        |podman| ComposeCli {
+            program: podman,
+            prefix: vec!["compose".into()],
+            direct: false,
+        },
+    ))
 }
 
 /// Arguments after the program/prefix: `-p <name> -f <file>... up -d`.
@@ -224,6 +225,11 @@ pub fn compose_args(project: &ComposeProject, action: ComposeAction) -> Vec<Stri
 }
 
 /// Runs `up` or `down` for a project. Blocks until the command finishes (`up` may pull images).
+///
+/// # Errors
+///
+/// Returns an error if the compose program cannot be started, or [`Error::Command`] with its
+/// cleaned-up stderr if it exits with a failure status.
 pub fn run_compose(
     cli: &ComposeCli,
     socket: &Path,
@@ -302,6 +308,11 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 
 impl Client {
     /// Starts every container of the project that is not running.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from starting a stopped container; containers before it stay
+    /// started.
     pub fn start_project(&self, project: &ComposeProject) -> Result<()> {
         for c in project.containers.iter().filter(|c| !c.is_running()) {
             self.start_container(&c.id)?;
@@ -309,6 +320,12 @@ impl Client {
         Ok(())
     }
 
+    /// Stops every running container of the project.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from stopping a running container; containers before it stay
+    /// stopped.
     pub fn stop_project(&self, project: &ComposeProject) -> Result<()> {
         for c in project.containers.iter().filter(|c| c.is_running()) {
             self.stop_container(&c.id)?;
@@ -316,6 +333,12 @@ impl Client {
         Ok(())
     }
 
+    /// Restarts running containers of the project and starts stopped ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from restarting or starting a container; the containers before it
+    /// have already been handled.
     pub fn restart_project(&self, project: &ComposeProject) -> Result<()> {
         for c in &project.containers {
             if c.is_running() {
@@ -329,6 +352,11 @@ impl Client {
 
     /// Force-removes every container of the project (networks and volumes are left alone;
     /// use `down` for a full teardown).
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from removing a container; the containers before it are already
+    /// gone.
     pub fn remove_project(&self, project: &ComposeProject) -> Result<()> {
         for c in &project.containers {
             self.remove_container(&c.id, true)?;

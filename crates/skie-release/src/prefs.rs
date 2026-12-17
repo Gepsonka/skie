@@ -45,10 +45,20 @@ impl Prefs {
             .unwrap_or_default()
     }
 
+    /// Writes the preferences to their default location.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::save_to`].
     pub fn save(&self) -> std::io::Result<()> {
         self.save_to(&Self::path())
     }
 
+    /// Writes the preferences as pretty JSON to `path`, creating its directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory cannot be created or the file cannot be written.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

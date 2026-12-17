@@ -906,7 +906,7 @@ async fn an_unnamed_pod_is_rejected(cx: &mut TestAppContext) {
     let (h, mut vcx) = open_skie(cx, &fake);
     go(&h, &mut vcx, Route::PodCreate);
     h.skie
-        .update_in(&mut vcx, super::app::Skie::submit_pod_create);
+        .update_in(&mut vcx, |s, window, cx| s.submit_pod_create(window, cx));
     vcx.run_until_parked();
     assert!(!fake.saw("POST /libpod/pods/create"));
 }

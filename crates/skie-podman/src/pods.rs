@@ -62,6 +62,11 @@ impl KubePlayReport {
 
 impl Client {
     /// Creates a pod (with its infra container) and returns the new pod id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman rejects the spec with a
+    /// non-2xx status, or the response carries no pod `Id`.
     pub fn create_pod(&self, spec: &PodSpec) -> Result<String> {
         let body = serde_json::to_vec(&spec.to_json())?;
         let resp = self.send("POST", "/libpod/pods/create", Some(&body))?;
@@ -73,6 +78,12 @@ impl Client {
             .ok_or_else(|| Error::Protocol("pod create response had no Id".into()))
     }
 
+    /// Restarts a pod.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn restart_pod(&self, id: &str) -> Result<()> {
         self.send(
             "POST",
@@ -83,12 +94,22 @@ impl Client {
     }
 
     /// Pretty-printed `podman pod inspect` JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the inspect response is not valid JSON.
     pub fn inspect_pod(&self, id: &str) -> Result<String> {
         let value: Value = self.get_json(&format!("/libpod/pods/{}/json", url_encode(id)))?;
         Ok(serde_json::to_string_pretty(&value)?)
     }
 
     /// Kubernetes YAML for a pod (or container) by name or id, optionally with a Service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn generate_kube(&self, name: &str, service: bool) -> Result<String> {
         let resp = self.send(
             "GET",
@@ -103,6 +124,11 @@ impl Client {
 
     /// Creates the pods/containers/volumes described by Kubernetes YAML. May pull images, so
     /// the timeout is generous.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn play_kube(&self, yaml: &str, start: bool) -> Result<KubePlayReport> {
         let resp = self.send_typed(
             "POST",
@@ -118,6 +144,12 @@ impl Client {
     /// renamed out of the way, a replacement with the same name is created in the pod, and only
     /// then is the original removed (its volumes are kept). If creating the replacement fails the
     /// original is renamed back. Returns `(new_container_id, was_running)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the container cannot be inspected or its inspect data lacks a name or
+    /// image, or if renaming, creating the replacement or removing the original fails. If creating
+    /// the replacement fails, the original gets its name back before the error is returned.
     #[allow(
         clippy::indexing_slicing,
         reason = "`serde_json::Value` indexing yields `Null` instead of panicking"

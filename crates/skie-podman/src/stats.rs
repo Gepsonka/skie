@@ -62,6 +62,12 @@ struct Report {
     stats: Vec<RawStats>,
 }
 
+/// Parses a `/libpod/containers/stats` response body.
+///
+/// # Errors
+///
+/// Returns an error if `body` is not a stats report, or [`crate::Error::Api`] if the report carries an
+/// `Error`.
 pub fn parse_report(body: &[u8]) -> Result<Vec<RawStats>> {
     let report: Report = serde_json::from_slice(body)?;
     if let Some(err) = report.error.filter(|e| !e.is_null()) {
@@ -79,6 +85,11 @@ pub fn parse_report(body: &[u8]) -> Result<Vec<RawStats>> {
 
 impl Client {
     /// A single stats snapshot for the given containers, or for every running one when empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the report is malformed or carries an `Error` (e.g. a container is not running).
     pub fn container_stats(&self, ids: &[&str]) -> Result<Vec<RawStats>> {
         let mut target = String::from("/libpod/containers/stats?stream=false");
         for id in ids {
@@ -123,6 +134,10 @@ impl From<&RawStats> for Sample {
 /// CPU usage between two samples, in percent of one core. `None` when the interval is empty or
 /// the counter went backwards (the container restarted).
 #[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a percentage for display; nanosecond deltas beyond 2^52 (52 days) lose only sub-ns precision"
+)]
 pub fn cpu_percent(prev: &Sample, cur: &Sample) -> Option<f64> {
     let wall = cur
         .system_nano
@@ -133,6 +148,10 @@ pub fn cpu_percent(prev: &Sample, cur: &Sample) -> Option<f64> {
 }
 
 /// Bytes per second of a monotonically increasing counter.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a rate for display; precision lost beyond 2^52 bytes or ns is invisible"
+)]
 pub fn rate(prev: &Sample, cur: &Sample, field: fn(&Sample) -> u64) -> Option<f64> {
     let wall = cur
         .system_nano
@@ -157,6 +176,10 @@ pub struct Point {
 
 impl Point {
     #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a percentage for display; precision lost beyond 2^52 bytes is invisible"
+    )]
     pub fn mem_percent(&self) -> f64 {
         if self.mem_limit == 0 {
             0.0
@@ -259,6 +282,7 @@ pub struct Totals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const REPORT: &str = r#"{"Error":null,"Stats":[{
         "AvgCPU":0.2,"ContainerID":"abc","Name":"web","PerCPU":null,"CPU":0.2,
@@ -298,10 +322,14 @@ mod tests {
         assert!(err.to_string().contains("no such container"));
     }
 
+    fn nanos(secs: f64) -> u64 {
+        u64::try_from(Duration::from_secs_f64(secs).as_nanos()).unwrap()
+    }
+
     fn sample(system_s: f64, cpu_s: f64) -> Sample {
         Sample {
-            system_nano: (system_s * 1e9) as u64,
-            cpu_nano: (cpu_s * 1e9) as u64,
+            system_nano: nanos(system_s),
+            cpu_nano: nanos(cpu_s),
             ..Default::default()
         }
     }
@@ -340,8 +368,9 @@ mod tests {
         let mut h = History::default();
         assert!(h.push(sample(0.0, 0.0)).is_none());
         assert!(h.latest().is_none());
-        for i in 1..=(HISTORY_LEN as u64 + 10) {
-            let p = h.push(sample(i as f64, i as f64 * 0.25)).unwrap();
+        for i in 1..=(HISTORY_LEN + 10) {
+            let i = f64::from(u32::try_from(i).unwrap());
+            let p = h.push(sample(i, i * 0.25)).unwrap();
             assert!((p.cpu_percent - 25.0).abs() < 1e-9);
         }
         assert_eq!(h.points.len(), HISTORY_LEN);
@@ -351,8 +380,8 @@ mod tests {
     fn tracker_drops_stopped_containers_and_sums_totals() {
         let raw = |id: &str, t: f64, cpu: f64, mem: u64| RawStats {
             id: id.into(),
-            system_nano: (t * 1e9) as u64,
-            cpu_nano: (cpu * 1e9) as u64,
+            system_nano: nanos(t),
+            cpu_nano: nanos(cpu),
             mem_usage: mem,
             ..Default::default()
         };

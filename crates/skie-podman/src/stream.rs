@@ -10,6 +10,7 @@
 //! makes a blocked `read` return immediately.
 
 use std::{
+    fmt::Write as _,
     io::{self, BufRead as _, BufReader, Read, Write as _},
     net::Shutdown,
     path::Path,
@@ -78,13 +79,16 @@ pub fn build_request(
 ) -> Vec<u8> {
     let mut head = format!("{method} {target} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\n");
     for (k, v) in headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
+        let _ = write!(head, "{k}: {v}\r\n");
     }
     match body {
-        Some(b) => head.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-            b.len()
-        )),
+        Some(b) => {
+            let _ = write!(
+                head,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                b.len()
+            );
+        }
         None if matches!(method, "POST" | "PUT") => head.push_str("Content-Length: 0\r\n\r\n"),
         None => head.push_str("\r\n"),
     }
@@ -241,9 +245,11 @@ pub fn cancel_handle(stream: &Conn) -> Result<CancelHandle> {
     Ok(CancelHandle(Arc::new(stream.try_clone()?)))
 }
 
-/// Splits Podman's multiplexed stdout/stderr stream (`[stream,0,0,0,len_be32]payload` frames)
-/// back into payloads, tolerating frames split across reads. A stream whose first bytes don't
-/// look like a frame header (containers with a TTY) is passed through untouched.
+/// Splits Podman's multiplexed stdout/stderr stream back into payloads.
+///
+/// Frames look like `[stream,0,0,0,len_be32]payload` and may be split across reads. A stream
+/// whose first bytes don't look like a frame header (containers with a TTY) is passed through
+/// untouched.
 #[derive(Debug, Default)]
 pub struct Demuxer {
     mode: Option<Mode>,
@@ -357,6 +363,11 @@ impl LogStream {
 
     /// Blocks until more log output is available. `Ok(None)` means the stream ended
     /// (including after cancellation).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading the connection fails for a reason other than the peer or a
+    /// cancellation closing it.
     pub fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         let mut raw = [0_u8; 16 * 1024];
         while !self.finished {
@@ -406,7 +417,7 @@ mod tests {
 
     fn frame(stream: u8, payload: &[u8]) -> Vec<u8> {
         let mut f = vec![stream, 0, 0, 0];
-        f.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        f.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
         f.extend_from_slice(payload);
         f
     }

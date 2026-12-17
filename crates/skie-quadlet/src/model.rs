@@ -146,6 +146,10 @@ impl Quadlet {
 }
 
 /// Parses `podman quadlet list --format json`, sorted by name.
+///
+/// # Errors
+///
+/// [`Error::Json`] if non-blank input is not a JSON array of quadlets.
 pub fn parse_list(json: &str) -> Result<Vec<Quadlet>> {
     let text = json.trim();
     if text.is_empty() {
@@ -157,6 +161,12 @@ pub fn parse_list(json: &str) -> Result<Vec<Quadlet>> {
 }
 
 /// Validates a quadlet file name such as `web.container`.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if the extension is not a quadlet kind, or the base name is empty, too
+/// long, starts with `-` or `.`, or contains characters other than ASCII alphanumerics and
+/// `-_.@`.
 pub fn validate_name(name: &str) -> Result<Kind> {
     let kind = Kind::from_file_name(name).ok_or_else(|| {
         Error::Invalid(format!(

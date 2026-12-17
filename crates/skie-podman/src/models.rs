@@ -96,32 +96,35 @@ impl Container {
 #[must_use]
 pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let (date, time) = s.split_once(['T', 't', ' '])?;
-    let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let (clock, offset) = match time.find(['Z', 'z', '+', '-']) {
-        Some(i) => (&time[..i], &time[i..]),
-        None => (time, "Z"),
-    };
-    let mut t = clock.split(':');
-    let h: i64 = t.next()?.parse().ok()?;
-    let min: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next()?.split('.').next()?.parse().ok()?;
+    let mut date_parts = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, month, day) = (
+        date_parts.next()??,
+        date_parts.next()??,
+        date_parts.next()??,
+    );
+    let (clock, offset) = time
+        .find(['Z', 'z', '+', '-'])
+        .map_or((time, "Z"), |i| (&time[..i], &time[i..]));
+    let mut clock_parts = clock.split(':');
+    let hour: i64 = clock_parts.next()?.parse().ok()?;
+    let min: i64 = clock_parts.next()?.parse().ok()?;
+    let sec: i64 = clock_parts.next()?.split('.').next()?.parse().ok()?;
     let offset_secs = match offset.as_bytes().first()? {
         b'Z' | b'z' => 0,
         sign => {
             let (oh, om) = offset[1..].split_once(':')?;
-            let v = oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60;
-            if *sign == b'-' { -v } else { v }
+            let magnitude = oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60;
+            if *sign == b'-' { -magnitude } else { magnitude }
         }
     };
     // Days since 1970-01-01 (Howard Hinnant's civil-from-days algorithm, inverted).
-    let y = if m <= 2 { y - 1 } else { y };
+    let y = if month <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + h * 3600 + min * 60 + sec - offset_secs)
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs)
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -209,6 +212,10 @@ pub struct Subnet {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "`network_interface` mirrors Podman's JSON key and is read by skie-app"
+)]
 pub struct Network {
     pub name: String,
     pub id: String,

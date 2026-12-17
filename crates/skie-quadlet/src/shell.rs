@@ -17,6 +17,10 @@ pub struct Output {
 
 impl Output {
     /// stdout on success, else the most useful error text.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] with stderr (or stdout, if stderr is blank) when the script failed.
     pub fn into_result(self) -> Result<String> {
         if self.ok {
             Ok(self.stdout)
@@ -33,6 +37,11 @@ impl Output {
 
 /// Runs a POSIX shell script, optionally feeding it `stdin`.
 pub trait Shell: Send + Sync {
+    /// Runs `script`. A script that runs but exits non-zero is still `Ok`, with `ok: false`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the shell cannot be started ([`Error::Spawn`], or [`Error::PodmanNotFound`] for a machine).
     fn sh(&self, script: &str, stdin: Option<&str>) -> Result<Output>;
 }
 

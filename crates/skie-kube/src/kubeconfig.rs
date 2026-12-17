@@ -33,6 +33,11 @@ pub struct Kubeconfig {
 }
 
 impl Kubeconfig {
+    /// Parses kubeconfig YAML into its contexts.
+    ///
+    /// # Errors
+    ///
+    /// Returns serde's message if `yaml` is not valid YAML or does not have the kubeconfig shape.
     pub fn parse(yaml: &str) -> std::result::Result<Self, String> {
         let raw: RawConfig = serde_yaml_ng::from_str(yaml).map_err(|e| e.to_string())?;
         let contexts = raw

@@ -245,6 +245,10 @@ const STOPPED: &str = "extension host stopped";
 
 impl ExtensionHost {
     /// Spawns the host thread and loads every extension found directly under `dir`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the operating system cannot spawn the host thread.
     #[allow(
         clippy::expect_used,
         reason = "the host cannot work without its thread"
@@ -337,11 +341,21 @@ impl ExtensionHost {
         self.ask(Request::List).unwrap_or_default()
     }
 
+    /// Runs a command with no arguments; see [`Self::execute_with`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::execute_with`].
     pub fn execute(&self, extension: &str, command: &str) -> Result<(), String> {
         self.execute_with(extension, command, Vec::new())
     }
 
     /// Runs a command with arguments (e.g. the container a menu item was invoked on).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the extension is unknown, disabled or not running, has not registered
+    /// `command`, or the command throws or reports a failure; or if the host thread has stopped.
     pub fn execute_with(
         &self,
         extension: &str,
@@ -357,6 +371,10 @@ impl ExtensionHost {
     }
 
     /// Enables or disables an extension, persisting the choice.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the extension is unknown, the choice cannot be saved, or the host thread has stopped.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         self.ask_result(|reply| Request::SetEnabled {
             id: id.into(),
@@ -367,6 +385,11 @@ impl ExtensionHost {
 
     /// Copies the extension in `src` into the extensions directory and activates it.
     /// Returns the extension id.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `src` is not a valid extension, the same extension is installed in another
+    /// folder, copying fails, or the host thread has stopped.
     pub fn install_folder(&self, src: &Path) -> Result<String, String> {
         self.ask_result(|reply| Request::InstallFolder {
             src: src.to_path_buf(),
@@ -376,6 +399,11 @@ impl ExtensionHost {
 
     /// Pulls `reference` through the container engine, unpacks the `/extension` tree of the image
     /// and installs it. Blocks while pulling (call from a background thread).
+    ///
+    /// # Errors
+    ///
+    /// Fails if Podman is not connected, the pull or save fails, the image has no valid
+    /// `/extension` tree, or installing it fails (see [`Self::install_folder`]).
     pub fn install_oci(&self, reference: &str) -> Result<String, String> {
         let client = (self.engine)().ok_or("Podman is not connected")?;
         client.pull_image(reference).map_err(|e| e.to_string())?;
@@ -394,6 +422,11 @@ impl ExtensionHost {
     }
 
     /// Deactivates the extension and deletes its folder.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the extension is unknown, its folder cannot be deleted (it is then reloaded),
+    /// the store cannot be saved, or the host thread has stopped.
     pub fn uninstall(&self, id: &str) -> Result<(), String> {
         self.ask_result(|reply| Request::Uninstall {
             id: id.into(),
@@ -402,6 +435,10 @@ impl ExtensionHost {
     }
 
     /// Sets a configuration value (validated against the schema, persisted). `null` resets it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the value does not match the key's schema, cannot be saved, or the host thread has stopped.
     pub fn set_config(&self, key: &str, value: Value) -> Result<(), String> {
         self.ask_result(|reply| Request::SetConfig {
             key: key.into(),
@@ -411,6 +448,11 @@ impl ExtensionHost {
     }
 
     /// Starts or stops a provider (`action`: `start` or `stop`).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the extension is unknown or not running, the provider has no lifecycle,
+    /// `action` is neither `start` nor `stop`, the extension's handler fails, or the host thread has stopped.
     pub fn provider_lifecycle(
         &self,
         extension: &str,
@@ -597,11 +639,8 @@ impl HostState {
         self.pump();
         let (code, state) = match activated {
             Ok(code) => {
-                let state = match lock(&shared.failure).clone() {
-                    Some(e) => ExtState::Failed(e),
-                    None => ExtState::Active,
-                };
-                (code, state)
+                let failure = lock(&shared.failure).clone();
+                (code, failure.map_or(ExtState::Active, ExtState::Failed))
             }
             Err(e) => (Code::None, ExtState::Failed(e)),
         };
@@ -785,6 +824,7 @@ impl HostState {
                         })
                     })
                     .collect();
+                drop(registered);
                 let configuration = contributes
                     .configuration
                     .iter()
@@ -813,7 +853,8 @@ impl HostState {
                         })
                     })
                     .collect();
-                let state = match (&l.state, lock(&l.shared.failure).clone()) {
+                let failure = lock(&l.shared.failure).clone();
+                let state = match (&l.state, failure) {
                     (ExtState::Active, Some(e)) => ExtState::Failed(e),
                     (s, _) => s.clone(),
                 };
@@ -867,7 +908,8 @@ impl HostState {
             Code::None => unreachable!("checked by active()"),
         };
         self.pump();
-        if let Some(msg) = lock(&ext.shared.failure).take() {
+        let failure = lock(&ext.shared.failure).take();
+        if let Some(msg) = failure {
             return Err(msg);
         }
         result
@@ -899,7 +941,8 @@ impl HostState {
             Code::None => unreachable!("checked by active()"),
         };
         self.pump();
-        if let Some(msg) = lock(&ext.shared.failure).take() {
+        let failure = lock(&ext.shared.failure).take();
+        if let Some(msg) = failure {
             return Err(msg);
         }
         result
@@ -955,7 +998,7 @@ impl HostState {
         Ok(())
     }
 
-    fn set_config(&mut self, key: &str, value: Value) -> Result<(), String> {
+    fn set_config(&self, key: &str, value: Value) -> Result<(), String> {
         lock(&self.store).set(key, value)?;
         self.notify_config(key);
         Ok(())

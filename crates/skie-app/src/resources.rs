@@ -234,7 +234,7 @@ impl Skie {
     /// The task is dropped (cancelled) on the next navigation.
     pub(crate) fn load<T: Send + 'static>(
         &mut self,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
         work: impl FnOnce(Client) -> skie_podman::Result<T> + Send + 'static,
         store: impl FnOnce(&mut Resources, Result<T, String>) + 'static,
     ) {
@@ -273,9 +273,9 @@ impl Skie {
     /// An engine operation with a result: marks `key` busy, runs `work` in the background,
     /// reports failures as a toast, refreshes the snapshot, and calls `done` on success.
     pub(crate) fn res_op<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
-        &mut self,
+        &self,
         key: impl Into<String>,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
         work: impl FnOnce(Client) -> Result<T, E> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<'_, Self>) + 'static,
@@ -316,7 +316,7 @@ impl Skie {
         .detach();
     }
 
-    pub(crate) fn toast_error(&mut self, msg: impl Into<String>, cx: &mut Context<'_, Self>) {
+    pub(crate) fn toast_error(&self, msg: impl Into<String>, cx: &mut Context<'_, Self>) {
         let msg = msg.into();
         self.engine.update(cx, |e, cx| {
             e.last_error = Some(msg);
@@ -333,7 +333,7 @@ impl Skie {
     }
 
     /// (Re)generates Kubernetes YAML for the pod being viewed.
-    pub fn load_kube(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn load_kube(&mut self, cx: &Context<'_, Self>) {
         let Route::Pod(id) = self.route.clone() else {
             return;
         };
@@ -353,9 +353,9 @@ impl Skie {
     }
 
     /// Asks where to save `text` and writes it there.
-    pub fn save_text(&mut self, suggested: String, text: String, cx: &mut Context<'_, Self>) {
+    pub fn save_text(&mut self, suggested: &str, text: String, cx: &Context<'_, Self>) {
         let dir = skie_podman::home_dir().unwrap_or_else(std::env::temp_dir);
-        let picked = cx.prompt_for_new_path(&dir, Some(&suggested));
+        let picked = cx.prompt_for_new_path(&dir, Some(suggested));
         let task = cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else {
                 return;
@@ -380,7 +380,7 @@ impl Skie {
     }
 
     /// Lets the user pick a YAML file and loads it into the Play Kube editor.
-    pub fn pick_kube_file(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn pick_kube_file(&mut self, window: &Window, cx: &Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -481,7 +481,6 @@ impl Skie {
         reason = "a view builder: every argument is a distinct piece of page state held by reference"
     )]
     pub fn text_panel(
-        &self,
         cx: &Context<'_, Self>,
         id: &'static str,
         data: &Option<Result<String, String>>,
@@ -520,7 +519,7 @@ impl Skie {
                     .child(
                         button(format!("{id}-save"), "Save…", Kind::Subtle, !ready).on_click(
                             cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.save_text(file_name.clone(), save_text.clone(), cx);
+                                this.save_text(&file_name, save_text.clone(), cx);
                             }),
                         ),
                     ),

@@ -96,17 +96,24 @@ impl ConfigProperty {
     }
 
     /// Checks `value` against this property's type, enum and range.
+    ///
+    /// # Errors
+    ///
+    /// Describes the first violation: wrong JSON type, a non-integral `integer`, a value not in
+    /// the `enum`, or a number outside `minimum`/`maximum`.
     pub fn validate(&self, value: &Value) -> Result<(), String> {
         let kind = self.kind_name();
         match (kind, value) {
-            ("boolean", Value::Bool(_)) | ("string", Value::String(_)) => {}
-            ("number", Value::Number(_)) => {}
+            ("boolean", Value::Bool(_))
+            | ("string", Value::String(_))
+            | ("number", Value::Number(_))
+            // No declared type: anything goes.
+            | ("", _) => {}
             ("integer", Value::Number(n)) => {
                 if n.as_i64().is_none() && n.as_f64().is_none_or(|f| f.fract() != 0.0) {
                     return Err(format!("{value} is not an integer"));
                 }
             }
-            ("", _) => {}
             (kind, v) => return Err(format!("expected a {kind}, got {v}")),
         }
         if !self.choices.is_empty() && !self.choices.contains(value) {
@@ -149,6 +156,12 @@ pub enum Kind {
 }
 
 impl Manifest {
+    /// Reads and checks `dir/package.json`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read or parsed, has no `name`, or declares neither or both
+    /// of `main` and `wasm`.
     pub fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("package.json");
         let text =

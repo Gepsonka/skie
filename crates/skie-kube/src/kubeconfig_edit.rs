@@ -63,6 +63,11 @@ fn dump(doc: Mapping) -> Result<String> {
 
 /// Takes a single-cluster kubeconfig (what k3s writes: everything called `default`) and renames
 /// its cluster, user and context to `name`, pointing the cluster at `server`.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if `yaml` is not a YAML mapping or does not have exactly one cluster, user
+/// and context.
 #[allow(
     clippy::indexing_slicing,
     reason = "the index comes from a `position` search over the same list just above"
@@ -107,6 +112,10 @@ pub fn retarget(yaml: &str, name: &str, server: &str) -> Result<String> {
 
 /// Merges the clusters, users and contexts of `add` into `existing`. Same-named entries are
 /// replaced. `current-context` is only set (to `add`'s) when `existing` has none.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if either input is not valid YAML or not a mapping.
 pub fn merge(existing: &str, add: &str) -> Result<String> {
     let mut base = parse(existing)?;
     let incoming = parse(add)?;
@@ -132,6 +141,10 @@ pub fn merge(existing: &str, add: &str) -> Result<String> {
 
 /// Removes the context called `name` plus the cluster and user it referenced (when no other
 /// context still uses them). Clears `current-context` if it pointed at it.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if `existing` is not valid YAML or not a mapping.
 pub fn remove(existing: &str, name: &str) -> Result<String> {
     let mut doc = parse(existing)?;
     let (mut cluster, mut user) = (None, None);
@@ -185,6 +198,11 @@ pub fn has_context(existing: &str, name: &str) -> bool {
 
 /// Writes `contents` to `path` atomically (temp file + rename, mode 0600), after copying any
 /// existing file to `<path>.skie-backup` once.
+///
+/// # Errors
+///
+/// [`Error::Io`] if the directory cannot be created, or the backup, temp file, permissions or
+/// rename fail.
 pub fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;

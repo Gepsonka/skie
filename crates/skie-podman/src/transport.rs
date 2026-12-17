@@ -16,6 +16,10 @@ pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Conn};
 use std::path::{Path, PathBuf};
 
 /// Opens a connection to the engine endpoint (a socket path, or a `\\.\pipe\...` name on Windows).
+///
+/// # Errors
+///
+/// Returns an error if nothing listens at `path` or the connection is refused.
 #[cfg(unix)]
 pub fn connect(path: &Path) -> io::Result<Conn> {
     Conn::connect(path)
@@ -61,9 +65,10 @@ pub fn remove_test_endpoint(path: &Path) {
     let _ = path;
 }
 
-/// Turns a `CONTAINER_HOST` / `DOCKER_HOST` style endpoint into a path the transport can open:
-/// `unix:///run/podman/podman.sock`, `npipe:////./pipe/podman-machine-default` (which becomes
-/// `\\.\pipe\podman-machine-default`) or a bare path.
+/// Turns a `CONTAINER_HOST` / `DOCKER_HOST` style endpoint into a path the transport can open.
+///
+/// Accepts `unix:///run/podman/podman.sock`, `npipe:////./pipe/podman-machine-default` (which
+/// becomes `\\.\pipe\podman-machine-default`) or a bare path.
 #[must_use]
 pub fn parse_endpoint(endpoint: &str) -> Option<PathBuf> {
     let endpoint = endpoint.trim();
@@ -197,7 +202,7 @@ mod win {
 
     fn last_error() -> io::Error {
         // SAFETY: plain thread-local error read, no pointers involved.
-        io::Error::from_raw_os_error(unsafe { GetLastError() } as i32)
+        io::Error::from_raw_os_error(unsafe { GetLastError() }.cast_signed())
     }
 
     /// State shared by every clone of a connection.
@@ -270,7 +275,10 @@ mod win {
                 "cannot set a zero duration timeout",
             )),
             // INFINITE is u32::MAX, so clamp just below it.
-            Some(d) => Ok(d.as_millis().clamp(1, u128::from(INFINITE - 1)) as u64),
+            Some(d) => Ok(
+                u64::try_from(d.as_millis().clamp(1, u128::from(INFINITE - 1)))
+                    .unwrap_or_else(|_| u64::from(INFINITE - 1)),
+            ),
         }
     }
 
@@ -289,6 +297,11 @@ mod win {
             }
         }
 
+        /// Sets the timeout for reads; `None` waits forever.
+        ///
+        /// # Errors
+        ///
+        /// Returns `InvalidInput` for a zero duration, as `UnixStream` does.
         pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
             self.inner
                 .read_timeout_ms
@@ -296,6 +309,11 @@ mod win {
             Ok(())
         }
 
+        /// Sets the timeout for writes; `None` waits forever.
+        ///
+        /// # Errors
+        ///
+        /// Returns `InvalidInput` for a zero duration, as `UnixStream` does.
         pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
             self.inner
                 .write_timeout_ms
@@ -304,10 +322,28 @@ mod win {
         }
 
         /// Accepted for parity with `UnixStream`; pipe connections are always blocking here.
+        ///
+        /// # Errors
+        ///
+        /// Never fails; the `Result` mirrors `UnixStream::set_nonblocking`.
+        #[expect(
+            clippy::unnecessary_wraps,
+            clippy::unused_self,
+            reason = "same signature as the `UnixStream`/`UnixListener` method, so callers stay platform-agnostic"
+        )]
         pub const fn set_nonblocking(&self, _nonblocking: bool) -> io::Result<()> {
             Ok(())
         }
 
+        /// Another handle to the same connection.
+        ///
+        /// # Errors
+        ///
+        /// Never fails; the `Result` mirrors `UnixStream::try_clone`.
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "same signature as the `UnixStream`/`UnixListener` method, so callers stay platform-agnostic"
+        )]
         pub fn try_clone(&self) -> io::Result<Self> {
             Ok(Self {
                 inner: Arc::clone(&self.inner),
@@ -316,6 +352,14 @@ mod win {
 
         /// Unblocks any thread using this connection (readers see end of stream), then closes the
         /// pipe so the peer sees EOF right away, as `UnixStream::shutdown` does for a socket.
+        ///
+        /// # Errors
+        ///
+        /// Never fails; the `Result` mirrors `UnixStream::shutdown`.
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "same signature as the `UnixStream`/`UnixListener` method, so callers stay platform-agnostic"
+        )]
         pub fn shutdown(&self, _how: Shutdown) -> io::Result<()> {
             let inner = &*self.inner;
             {
@@ -376,7 +420,7 @@ mod win {
                     // SAFETY: plain thread-local error read, no pointers involved.
                     let err = unsafe { GetLastError() };
                     if err != ERROR_IO_PENDING {
-                        return Err(io::Error::from_raw_os_error(err as i32));
+                        return Err(io::Error::from_raw_os_error(err.cast_signed()));
                     }
                     // `shutdown` may have run between our check and the call above.
                     if inner.closed.load(Ordering::SeqCst) {
@@ -386,7 +430,7 @@ mod win {
                     let wait = if timeout_ms == NO_TIMEOUT {
                         INFINITE
                     } else {
-                        timeout_ms as u32
+                        u32::try_from(timeout_ms).unwrap_or(INFINITE - 1)
                     };
                     let mut timed_out = false;
                     // SAFETY: the handle is open (operations in flight keep it so); the OVERLAPPED, if any, outlives the call.
@@ -409,10 +453,10 @@ mod win {
                             } else if timed_out {
                                 Err(io::ErrorKind::TimedOut.into())
                             } else {
-                                Err(io::Error::from_raw_os_error(err as i32))
+                                Err(io::Error::from_raw_os_error(err.cast_signed()))
                             };
                         }
-                        return Err(io::Error::from_raw_os_error(err as i32));
+                        return Err(io::Error::from_raw_os_error(err.cast_signed()));
                     }
                     return Ok(Some(n as usize));
                 }
@@ -441,7 +485,7 @@ mod win {
                 return Ok(0);
             }
             let handle = self.inner.handle;
-            let len = buf.len().min(u32::MAX as usize) as u32;
+            let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
             let ptr = buf.as_mut_ptr();
             let timeout = self.inner.read_timeout_ms.load(Ordering::Relaxed);
             // SAFETY: the buffer outlives the call (`run` waits for completion before returning) and `ov` is valid.
@@ -453,8 +497,8 @@ mod win {
                 Err(e)
                     if matches!(
                         e.raw_os_error(),
-                        Some(c) if c == ERROR_BROKEN_PIPE as i32
-                            || c == ERROR_PIPE_NOT_CONNECTED as i32
+                        Some(c) if c == ERROR_BROKEN_PIPE.cast_signed()
+                            || c == ERROR_PIPE_NOT_CONNECTED.cast_signed()
                     ) =>
                 {
                     Ok(0)
@@ -483,7 +527,7 @@ mod win {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             let handle = self.inner.handle;
-            let len = buf.len().min(u32::MAX as usize) as u32;
+            let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
             let ptr = buf.as_ptr();
             let timeout = self.inner.write_timeout_ms.load(Ordering::Relaxed);
             // SAFETY: the buffer outlives the call (`run` waits for completion before returning) and `ov` is valid.
@@ -515,6 +559,11 @@ mod win {
     }
 
     /// Connects to a named pipe such as `\\.\pipe\podman-machine-default`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error if the pipe does not exist or cannot be opened, including when every
+    /// instance is still busy after about 20 retries.
     pub fn connect(path: &Path) -> io::Result<Conn> {
         let name = wide(path);
         let mut busy_retries = 0;
@@ -543,7 +592,7 @@ mod win {
                 unsafe { WaitNamedPipeW(name.as_ptr(), 500) };
                 continue;
             }
-            return Err(io::Error::from_raw_os_error(err as i32));
+            return Err(io::Error::from_raw_os_error(err.cast_signed()));
         }
     }
 
@@ -586,6 +635,12 @@ mod win {
     }
 
     impl Listener {
+        /// Creates the named pipe `path` and starts listening on it.
+        ///
+        /// # Errors
+        ///
+        /// Returns the OS error if the pipe cannot be created, e.g. because another server
+        /// already owns that name.
         pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
             let name = wide(path.as_ref());
             let first = create_instance(&name, true)?;
@@ -597,12 +652,25 @@ mod win {
         }
 
         /// In non-blocking mode `accept` returns `WouldBlock` instead of waiting for a client.
+        ///
+        /// # Errors
+        ///
+        /// Never fails; the `Result` mirrors `UnixListener::set_nonblocking`.
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "same signature as the `UnixStream`/`UnixListener` method, so callers stay platform-agnostic"
+        )]
         pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
             self.nonblocking.store(nonblocking, Ordering::Relaxed);
             Ok(())
         }
 
         /// Waits for a client. The second tuple field only mirrors `UnixListener::accept`.
+        ///
+        /// # Errors
+        ///
+        /// Returns `WouldBlock` in non-blocking mode when no client is waiting, or the OS error if
+        /// connecting the client or creating the next pipe instance fails.
         pub fn accept(&self) -> io::Result<(Conn, PipeAddr)> {
             let nonblocking = self.nonblocking.load(Ordering::Relaxed);
             let conn = {
@@ -622,7 +690,7 @@ mod win {
             match connected {
                 Ok(_) => {}
                 // The client got in before we started waiting: that is a success.
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED.cast_signed()) => {}
                 Err(e) => {
                     if e.kind() == io::ErrorKind::TimedOut {
                         // Nobody is there yet: keep the still-listening instance for next time.

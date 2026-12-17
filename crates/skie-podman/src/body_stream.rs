@@ -5,6 +5,7 @@
 //! This module is intentionally self-contained so it does not depend on `http.rs` internals.
 
 use std::{
+    fmt::Write as _,
     fs::File,
     io::{self, Read as _, Write as _},
     path::Path,
@@ -99,13 +100,16 @@ fn send_request(conn: &mut transport::Conn, req: &mut StreamRequest<'_>) -> io::
         req.method, req.target
     );
     for (name, value) in req.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = write!(head, "{name}: {value}\r\n");
     }
     match &req.payload {
         Payload::Empty => head.push_str("Content-Length: 0\r\n\r\n"),
-        Payload::Tar(_, len) => head.push_str(&format!(
-            "Content-Type: application/x-tar\r\nContent-Length: {len}\r\n\r\n"
-        )),
+        Payload::Tar(_, len) => {
+            let _ = write!(
+                head,
+                "Content-Type: application/x-tar\r\nContent-Length: {len}\r\n\r\n"
+            );
+        }
     }
     conn.write_all(head.as_bytes())?;
     if let Payload::Tar(file, len) = &mut req.payload {

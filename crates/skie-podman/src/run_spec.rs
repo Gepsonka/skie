@@ -63,7 +63,7 @@ pub struct RunSpec {
 }
 
 /// CFS period used to express a fractional CPU limit as a quota.
-const CPU_PERIOD: u64 = 100_000;
+const CPU_PERIOD: u32 = 100_000;
 
 impl RunSpec {
     #[must_use]
@@ -171,7 +171,11 @@ impl RunSpec {
             limits.insert("memory".into(), json!({"limit": bytes}));
         }
         if let Some(cpus) = self.cpus {
-            let quota = (cpus * CPU_PERIOD as f64).round() as i64;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a rounded CPU quota; `as` saturates, and no real CPU count comes near i64::MAX"
+            )]
+            let quota = (cpus * f64::from(CPU_PERIOD)).round() as i64;
             limits.insert("cpu".into(), json!({"quota": quota, "period": CPU_PERIOD}));
         }
         if !limits.is_empty() {

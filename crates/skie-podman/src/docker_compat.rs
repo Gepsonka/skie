@@ -160,16 +160,13 @@ impl Compat {
         }
         let socket = self.effective_socket();
         let probe = self.sockets.iter().find(|p| p.path == socket);
-        match probe {
-            Some(p) => match p.kind() {
-                Some(EngineKind::Podman) => Status::PodmanCompat { socket },
-                Some(EngineKind::Docker) => Status::Docker { socket },
-                Some(EngineKind::Unknown) => Status::Other { socket },
-                None if p.exists || p.link_target.is_some() => Status::Stale { socket },
-                None => Status::Disabled,
-            },
+        probe.map_or(Status::Disabled, |p| match p.kind() {
+            Some(EngineKind::Podman) => Status::PodmanCompat { socket },
+            Some(EngineKind::Docker) => Status::Docker { socket },
+            Some(EngineKind::Unknown) => Status::Other { socket },
+            None if p.exists || p.link_target.is_some() => Status::Stale { socket },
             None => Status::Disabled,
-        }
+        })
     }
 
     /// Real Docker daemons found on any candidate socket (de-duplicated by resolved path).
@@ -222,15 +219,14 @@ pub fn parse_docker_host(raw: &str) -> Option<DockerHost> {
         return None;
     }
     if raw.starts_with("npipe:") {
-        return Some(match crate::transport::parse_endpoint(raw) {
-            Some(path) => DockerHost::Unix(path),
-            None => DockerHost::Remote(raw.to_owned()),
-        });
+        return Some(
+            crate::transport::parse_endpoint(raw)
+                .map_or_else(|| DockerHost::Remote(raw.to_owned()), DockerHost::Unix),
+        );
     }
     match raw.strip_prefix("unix://") {
         Some(path) if path.starts_with('/') => Some(DockerHost::Unix(PathBuf::from(path))),
-        Some(_) => Some(DockerHost::Remote(raw.to_owned())),
-        None => Some(DockerHost::Remote(raw.to_owned())),
+        _ => Some(DockerHost::Remote(raw.to_owned())),
     }
 }
 
@@ -543,19 +539,19 @@ mod tests {
         }
     }
 
-    fn info(kind: EngineKind) -> Option<EngineInfo> {
-        Some(EngineInfo {
+    fn info(kind: EngineKind) -> EngineInfo {
+        EngineInfo {
             kind,
             version: "1".into(),
             api_version: "1.41".into(),
-        })
+        }
     }
 
     #[test]
     fn status_podman_compat_via_default_socket() {
         let c = detect_with(
             &env(None),
-            fake(vec![(DEFAULT_SOCKET, info(EngineKind::Podman), true)]),
+            fake(vec![(DEFAULT_SOCKET, Some(info(EngineKind::Podman)), true)]),
         );
         assert_eq!(
             c.status(),
@@ -571,10 +567,10 @@ mod tests {
         let c = detect_with(
             &env(None),
             fake(vec![
-                (DEFAULT_SOCKET, info(EngineKind::Docker), true),
+                (DEFAULT_SOCKET, Some(info(EngineKind::Docker)), true),
                 (
                     "/Users/me/.colima/default/docker.sock",
-                    info(EngineKind::Docker),
+                    Some(info(EngineKind::Docker)),
                     true,
                 ),
             ]),
@@ -598,10 +594,10 @@ mod tests {
             fake(vec![
                 (
                     "/run/user/1000/podman/podman.sock",
-                    info(EngineKind::Podman),
+                    Some(info(EngineKind::Podman)),
                     true,
                 ),
-                (DEFAULT_SOCKET, info(EngineKind::Docker), true),
+                (DEFAULT_SOCKET, Some(info(EngineKind::Docker)), true),
             ]),
         );
         assert_eq!(
@@ -634,7 +630,11 @@ mod tests {
 
         let other = detect_with(
             &env(None),
-            fake(vec![(DEFAULT_SOCKET, info(EngineKind::Unknown), true)]),
+            fake(vec![(
+                DEFAULT_SOCKET,
+                Some(info(EngineKind::Unknown)),
+                true,
+            )]),
         );
         assert_eq!(
             other.status(),

@@ -95,6 +95,11 @@ pub fn parse_mounts(input: &str, home: Option<&str>) -> Result<Vec<Mount>, Strin
 }
 
 /// `512m`, `2g`, `1.5g`, `65536` (bytes) -> bytes. Empty means no limit.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is finite and positive; `as` saturates and drops the fraction of a byte"
+)]
 pub fn parse_memory(input: &str) -> Result<Option<u64>, String> {
     let s = input.trim().to_lowercase();
     if s.is_empty() {

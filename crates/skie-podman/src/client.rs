@@ -33,49 +33,115 @@ impl Client {
         &self.socket
     }
 
+    /// Checks that the engine answers on the socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn ping(&self) -> Result<()> {
         self.send("GET", "/libpod/_ping", None).map(|_| ())
     }
 
+    /// Engine and host information (`podman info`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn info(&self) -> Result<Info> {
         self.get_json("/libpod/info")
     }
 
+    /// All containers, running or not.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn containers(&self) -> Result<Vec<Container>> {
         self.get_json("/libpod/containers/json?all=true")
     }
 
+    /// All local images.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn images(&self) -> Result<Vec<Image>> {
         self.get_json("/libpod/images/json")
     }
 
+    /// All pods.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn pods(&self) -> Result<Vec<Pod>> {
         self.get_json("/libpod/pods/json")
     }
 
+    /// All volumes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn volumes(&self) -> Result<Vec<Volume>> {
         self.get_json("/libpod/volumes/json")
     }
 
+    /// All networks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn networks(&self) -> Result<Vec<Network>> {
         self.get_json("/libpod/networks/json")
     }
 
+    /// Starts a container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn start_container(&self, id: &str) -> Result<()> {
         self.send("POST", &format!("/libpod/containers/{id}/start"), None)
             .map(|_| ())
     }
 
+    /// Stops a container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn stop_container(&self, id: &str) -> Result<()> {
         self.send("POST", &format!("/libpod/containers/{id}/stop"), None)
             .map(|_| ())
     }
 
+    /// Restarts a container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn restart_container(&self, id: &str) -> Result<()> {
         self.send("POST", &format!("/libpod/containers/{id}/restart"), None)
             .map(|_| ())
     }
 
+    /// Removes a container; `force` removes it even while running.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn remove_container(&self, id: &str, force: bool) -> Result<()> {
         self.send(
             "DELETE",
@@ -85,6 +151,12 @@ impl Client {
         .map(|_| ())
     }
 
+    /// Removes an image (`force` as in `podman rmi --force`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn remove_image(&self, id: &str, force: bool) -> Result<()> {
         self.send(
             "DELETE",
@@ -94,6 +166,12 @@ impl Client {
         .map(|_| ())
     }
 
+    /// Removes a volume (`force` as in `podman volume rm --force`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn remove_volume(&self, name: &str, force: bool) -> Result<()> {
         self.send(
             "DELETE",
@@ -103,6 +181,12 @@ impl Client {
         .map(|_| ())
     }
 
+    /// Removes a network (`force` as in `podman network rm --force`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn remove_network(&self, name: &str, force: bool) -> Result<()> {
         self.send(
             "DELETE",
@@ -112,22 +196,45 @@ impl Client {
         .map(|_| ())
     }
 
+    /// Starts a pod.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn start_pod(&self, id: &str) -> Result<()> {
         self.send("POST", &format!("/libpod/pods/{id}/start"), None)
             .map(|_| ())
     }
 
+    /// Stops a pod.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn stop_pod(&self, id: &str) -> Result<()> {
         self.send("POST", &format!("/libpod/pods/{id}/stop"), None)
             .map(|_| ())
     }
 
+    /// Removes a pod (`force` as in `podman pod rm --force`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn remove_pod(&self, id: &str, force: bool) -> Result<()> {
         self.send("DELETE", &format!("/libpod/pods/{id}?force={force}"), None)
             .map(|_| ())
     }
 
     /// Last `tail` log lines of a container (stdout and stderr interleaved).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
     pub fn container_logs(&self, id: &str, tail: u32) -> Result<String> {
         let resp = self.send(
             "GET",
@@ -138,12 +245,22 @@ impl Client {
     }
 
     /// Pretty-printed `podman inspect` JSON for a container.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the inspect response is not valid JSON.
     pub fn inspect_container(&self, id: &str) -> Result<String> {
         let value: serde_json::Value = self.get_json(&format!("/libpod/containers/{id}/json"))?;
         Ok(serde_json::to_string_pretty(&value)?)
     }
 
     /// Pulls an image, blocking until the pull finishes (can take minutes).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the pull reports an in-band error (as [`Error::Api`]).
     pub fn pull_image(&self, reference: &str) -> Result<()> {
         let reference = qualify_image_ref(reference);
         let resp = self.send_with_timeout(
@@ -172,6 +289,12 @@ impl Client {
     }
 
     /// Creates a container from `spec`, optionally starting it. Returns the new container id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman rejects the spec with a
+    /// non-2xx status, the create response carries no `Id`, or (with `start`) starting the new
+    /// container fails.
     pub fn run_container(&self, spec: &RunSpec, start: bool) -> Result<String> {
         let body = serde_json::to_vec(&spec.to_json())?;
         let resp = self.send("POST", "/libpod/containers/create", Some(&body))?;

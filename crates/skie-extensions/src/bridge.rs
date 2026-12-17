@@ -110,7 +110,9 @@ impl Bridge {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| format!("unknown provider {id}"))?;
-        Ok(f(p))
+        let out = f(p);
+        drop(providers);
+        Ok(out)
     }
 
     pub fn dispatch(&self, name: &str, args: &Value) -> Result<Value, String> {

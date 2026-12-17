@@ -105,6 +105,8 @@ print_stdout = "warn"
 multiple_crate_versions = "allow"
 # - GPUI futures run on the UI thread and are `!Send` by design; there is nothing to fix.
 future_not_send = "allow"
+# Not opted in from `restriction`: `module_name_repetitions` (naming taste; `registry::RegistryAuth`
+# reads better at call sites than `registry::Auth`).
 
 # gpui 0.2 pulls xattr 0.2 (via zed-async-tar), which reads `libc::ENOATTR`; libc 0.2.190 removed
 # that alias on Linux, and wasmtime needs libc >= 0.2.190. vendor/xattr is xattr 0.2.3 with the one

@@ -51,6 +51,12 @@ impl Client {
     ///
     /// Uses the Docker-compatible endpoint because it is the one that carries byte counts.
     /// In-band failures (`{"error": …}`) become an [`Error::Api`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, the stream breaks or stays idle past the timeout, or the pull reports an in-band
+    /// error.
     pub fn pull_image_with_progress(
         &self,
         reference: &str,
@@ -60,6 +66,12 @@ impl Client {
     }
 
     /// Like [`Client::pull_image_with_progress`], authenticating with stored registry credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, the stream breaks or stays idle past the timeout, or the pull reports an in-band
+    /// error.
     pub fn pull_image_with_progress_auth(
         &self,
         reference: &str,
@@ -79,6 +91,12 @@ impl Client {
     }
 
     /// Pushes `source` to a registry, reporting progress as it streams.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, the stream breaks or stays idle past the timeout, or the push reports an in-band
+    /// error.
     pub fn push_image(
         &self,
         source: &str,
@@ -95,6 +113,11 @@ impl Client {
     }
 
     /// Adds `repo:tag` as another name for `source` (an id or an existing reference).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status. (e.g. `source` does not exist).
     pub fn tag_image(&self, source: &str, repo: &str, tag: &str) -> Result<()> {
         self.send_with_timeout(
             "POST",
@@ -173,6 +196,12 @@ pub fn tag_path(source: &str, repo: &str, tag: &str) -> String {
 ///
 /// A colon belongs to the tag only when it comes after the last `/` (so `localhost:5000/app`
 /// has no tag). Digest references (`@sha256:…`) are rejected: they cannot be tag targets.
+///
+/// # Errors
+///
+/// Returns a user-facing message if the reference is empty, contains a digest, whitespace or a
+/// leading/trailing `/`, has an empty repository or tag, or has upper-case letters in the
+/// repository.
 pub fn split_image_name(reference: &str) -> std::result::Result<(String, String), String> {
     let r = reference.trim();
     if r.is_empty() {
@@ -185,10 +214,9 @@ pub fn split_image_name(reference: &str) -> std::result::Result<(String, String)
         return Err(format!("“{r}” is not a valid image name"));
     }
     let last_slash = r.rfind('/').map_or(0, |i| i + 1);
-    let (repo, tag) = match r[last_slash..].rfind(':') {
-        Some(i) => (&r[..last_slash + i], &r[last_slash + i + 1..]),
-        None => (r, "latest"),
-    };
+    let (repo, tag) = r[last_slash..].rfind(':').map_or((r, "latest"), |i| {
+        (&r[..last_slash + i], &r[last_slash + i + 1..])
+    });
     if repo.is_empty() || tag.is_empty() {
         return Err(format!("“{r}” is not a valid image name"));
     }
