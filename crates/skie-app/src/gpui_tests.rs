@@ -1888,23 +1888,17 @@ async fn the_machines_page_drives_the_podman_cli(cx: &mut TestAppContext) {
     // Each action gets its own machine so one running operation never disables another's button.
     // Stop the running machine.
     click(&mut vcx, "machine-toggle-skie-t-a");
-    wait_until(cx, "machine stop", |_| {
-        fake_cli::saw("machine stop", "skie-t-a")
-    });
+    fake_cli::wait_for_call(cx, "machine stop", "skie-t-a");
     // Start a stopped one.
     click(&mut vcx, "machine-toggle-skie-t-b");
-    wait_until(cx, "machine start", |_| {
-        fake_cli::saw("machine start", "skie-t-b")
-    });
+    fake_cli::wait_for_call(cx, "machine start", "skie-t-b");
     // Make another the default connection ("Set default" is offered only on non-defaults).
     assert!(
         vcx.debug_bounds("machine-default-skie-t-a").is_none(),
         "the default machine has no Set default button"
     );
     click(&mut vcx, "machine-default-skie-t-c");
-    wait_until(cx, "the default connection to change", |_| {
-        fake_cli::saw("system connection default", "skie-t-c")
-    });
+    fake_cli::wait_for_call(cx, "system connection default", "skie-t-c");
     // Removing needs a second, explicit click.
     click(&mut vcx, "machine-remove-skie-t-d");
     wait_for_element(cx, &mut vcx, "machine-confirm-skie-t-d");
@@ -1913,9 +1907,7 @@ async fn the_machines_page_drives_the_podman_cli(cx: &mut TestAppContext) {
         "the first click only asks"
     );
     click(&mut vcx, "machine-confirm-skie-t-d");
-    wait_until(cx, "machine rm", |_| {
-        fake_cli::saw("machine rm", "skie-t-d")
-    });
+    fake_cli::wait_for_call(cx, "machine rm", "skie-t-d");
     assert!(fake_cli::saw("machine rm --force", "skie-t-d"));
 
     fake_cli::set_machines("[]");
@@ -1949,9 +1941,7 @@ async fn creating_a_machine_validates_the_form_then_runs_machine_init(cx: &mut T
     view.update_in(&mut vcx, |v, window, cx| {
         v.fill_and_submit("skie-t-new", 2, 2048, 20, window, cx);
     });
-    wait_until(cx, "machine init", |_| {
-        fake_cli::saw("machine init", "skie-t-new")
-    });
+    fake_cli::wait_for_call(cx, "machine init", "skie-t-new");
     let init = fake_cli::calls()
         .into_iter()
         .find(|c| c.starts_with("machine init") && c.contains("skie-t-new"))
