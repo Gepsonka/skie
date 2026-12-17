@@ -106,18 +106,50 @@ Repository secrets used by the macOS job (all optional; map 1:1 to the variables
 The Linux and Windows pipelines, and the universal macOS build, have not been exercised on real
 runners from this repository yet; treat the first tagged dry run as the test.
 
+## Automatic updates
+
+With **Settings › Updates › Install updates automatically** on (`auto_update` in
+`~/.skie/privacy.json`, or `SKIE_AUTO_UPDATE=1`), Skie downloads a newer release in the background,
+verifies it and offers **Restart to update**. Updates that need no password (macOS app bundle,
+AppImage) are also installed when Skie quits. `crates/skie-release/src/autoupdate.rs` holds the logic:
+
+| Installed as | Update installed by |
+| --- | --- |
+| macOS `Skie.app` | swapping the bundle with the one from the new `.dmg` (same Team ID required when signed) |
+| Windows MSI (`Program Files\Skie`) | `msiexec /i … /passive` after Skie exits (UAC prompt), then restart |
+| AppImage (`$APPIMAGE`) | replacing the file |
+| `.deb` / `.rpm` | `pkexec dpkg -i` / `pkexec rpm -U` (password prompt) |
+| anything else (`cargo run`, a copied binary) | nothing: only the notice is shown |
+
+**Trust.** The release workflow signs `SHA256SUMS.txt` with an Ed25519 key and publishes
+`SHA256SUMS.txt.sig`. Skie installs an update only if that signature verifies against the public key
+compiled in from `crates/skie-release/update-key.pub` *and* the installer's SHA-256 is the signed one.
+Until a key is set up, builds refuse to install anything (the notice still works). One-time setup:
+
+```bash
+openssl genpkey -algorithm ed25519 -out skie-update.pem         # keep this file secret and backed up
+openssl pkey -in skie-update.pem -pubout -outform DER | tail -c 32 | base64 >> crates/skie-release/update-key.pub
+gh secret set SKIE_UPDATE_SIGNING_KEY < skie-update.pem          # the release workflow signs with it
+```
+
+Commit `update-key.pub`. The publish job refuses to release if the key file and the secret don't
+match, so a release can never ship checksums that installed copies would reject. Changing the key
+later strands every installed copy on its current version, so treat the private key like a signing
+certificate.
+
 ## Updates and crash logs (opt-in)
 
 `crates/skie-release` provides both, gated by `~/.skie/privacy.json` (everything off by default;
 `SKIE_CHECK_UPDATES=1` / `SKIE_CRASH_REPORTS=1` override for testing):
 
 ```json
-{ "check_updates": false, "crash_reports": false }
+{ "check_updates": false, "auto_update": false, "crash_reports": false }
 ```
 
 - **Update check** (`check_updates`): one `GET https://api.github.com/repos/<repo>/releases/latest`
   at startup (via `curl`; no TLS stack linked). If a newer non-draft, non-prerelease tag exists, a
-  toast shows the version and release URL. Nothing is downloaded or installed. The repository
+  toast shows the version and release URL. Nothing is downloaded or installed unless
+  `auto_update` is also on (see "Automatic updates"). The repository
   defaults to `Gepsonka/skie`, where the release workflow publishes; override with
   `SKIE_UPDATE_REPO=owner/name`.
 - **Crash logs**: panics are *always* written to `~/.skie/crashes/panic-<time>-<pid>.log` (version,

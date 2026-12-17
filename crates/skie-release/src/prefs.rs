@@ -1,7 +1,7 @@
 //! Privacy preferences, stored as `~/.skie/privacy.json`. Everything defaults to **off**.
 //!
 //! Environment overrides (handy for CI and testing): `SKIE_CHECK_UPDATES=1|0`,
-//! `SKIE_CRASH_REPORTS=1|0`.
+//! `SKIE_AUTO_UPDATE=1|0`, `SKIE_CRASH_REPORTS=1|0`.
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 pub struct Prefs {
     /// Ask GitHub's releases API whether a newer Skie exists (once at startup, then daily).
     pub check_updates: bool,
+    /// When a newer release is found, download it in the background, verify its signature and
+    /// offer "Restart to update" (see [`crate::autoupdate`]). Needs `check_updates`.
+    pub auto_update: bool,
     /// Offer crash reports for upload. Reports are *always* written locally; this only
     /// controls whether a (future) uploader may be used. Currently a stub: nothing is sent.
     pub crash_reports: bool,
@@ -28,6 +31,9 @@ impl Prefs {
         let mut prefs = Self::load_from(&Self::path());
         if let Some(v) = env_flag("SKIE_CHECK_UPDATES") {
             prefs.check_updates = v;
+        }
+        if let Some(v) = env_flag("SKIE_AUTO_UPDATE") {
+            prefs.auto_update = v;
         }
         if let Some(v) = env_flag("SKIE_CRASH_REPORTS") {
             prefs.crash_reports = v;
@@ -78,6 +84,7 @@ mod tests {
             Prefs::default(),
             Prefs {
                 check_updates: false,
+                auto_update: false,
                 crash_reports: false
             }
         );
@@ -85,6 +92,7 @@ mod tests {
         let path = dir.join("privacy.json");
         let prefs = Prefs {
             check_updates: true,
+            auto_update: true,
             crash_reports: false,
         };
         prefs.save_to(&path).unwrap();
@@ -97,6 +105,6 @@ mod tests {
     #[test]
     fn partial_files_fill_defaults() {
         let parsed: Prefs = serde_json::from_str(r#"{"check_updates": true}"#).unwrap();
-        assert!(parsed.check_updates && !parsed.crash_reports);
+        assert!(parsed.check_updates && !parsed.auto_update && !parsed.crash_reports);
     }
 }

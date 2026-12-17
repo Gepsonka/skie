@@ -9,7 +9,8 @@ name: Release
 # Pull requests that touch packaging, and manual runs (workflow_dispatch), are dry runs: they
 # build and upload every installer as a workflow artifact and create no release.
 # Signing/notarization secrets are optional: without them macOS artifacts are ad-hoc signed,
-# the .pkg and the .msi are unsigned. See packaging/README.md for the secret names.
+# the .pkg and the .msi are unsigned. SKIE_UPDATE_SIGNING_KEY signs SHA256SUMS.txt for automatic
+# updates. See packaging/README.md for the secret names.
 
 on:
   push:
@@ -219,6 +220,10 @@ jobs:
     permissions:
       contents: write   # create the release and upload assets
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: crates/skie-release/update-key.pub
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -226,6 +231,35 @@ jobs:
       - name: Checksums
         working-directory: artifacts
         run: sha256sum -- * > SHA256SUMS.txt
+      - name: Sign the checksums for automatic updates
+        env:
+          SKIE_UPDATE_SIGNING_KEY: ${{ secrets.SKIE_UPDATE_SIGNING_KEY }}
+        run: |
+          # The app installs an update only if SHA256SUMS.txt carries a valid Ed25519 signature
+          # from the key whose public half is compiled in (crates/skie-release/update-key.pub).
+          pub="$(grep -v '^#' crates/skie-release/update-key.pub | tr -d '[:space:]' || true)"
+          if [ -z "$SKIE_UPDATE_SIGNING_KEY" ]; then
+            if [ -n "$pub" ]; then
+              echo "::error::update-key.pub has a key but the SKIE_UPDATE_SIGNING_KEY secret is missing"
+              exit 1
+            fi
+            echo "::warning::no SKIE_UPDATE_SIGNING_KEY: this release cannot be installed by automatic updates"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SKIE_UPDATE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in artifacts/SHA256SUMS.txt -out "$RUNNER_TEMP/sig.bin"
+          base64 -w0 "$RUNNER_TEMP/sig.bin" > artifacts/SHA256SUMS.txt.sig
+          # Prove the signature verifies with the public key the app ships, before publishing.
+          if [ -z "$pub" ]; then
+            echo "::error::SKIE_UPDATE_SIGNING_KEY is set but crates/skie-release/update-key.pub has no key"
+            exit 1
+          fi
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$pub" | base64 -d; } \
+            > "$RUNNER_TEMP/pub.der"
+          openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -rawin \
+            -in artifacts/SHA256SUMS.txt -sigfile "$RUNNER_TEMP/sig.bin"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
