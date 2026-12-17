@@ -6,15 +6,26 @@ name: Release
 #   Windows  Skie-<v>-x86_64.msi
 # The tag must match the version in Cargo.toml ([workspace.package]); a tag with a hyphen
 # (v0.2.0-rc.1) makes a prerelease. Pushing the tag is the only trigger that publishes anything.
-# Run the workflow by hand (workflow_dispatch) for a dry run: it builds and uploads every
-# installer as a workflow artifact and creates no release.
+# Pull requests that touch packaging, and manual runs (workflow_dispatch), are dry runs: they
+# build and upload every installer as a workflow artifact and create no release.
 # Signing/notarization secrets are optional: without them macOS artifacts are ad-hoc signed,
 # the .pkg and the .msi are unsigned. See packaging/README.md for the secret names.
 
 on:
   push:
     tags: ["v*"]
+  # Packaging changes are proven by building every installer in the pull request (no release).
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/**"
+      - "crates/skie-app/wix/**"
+      - "crates/skie-app/build.rs"
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
