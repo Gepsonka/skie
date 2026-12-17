@@ -272,6 +272,8 @@ pub struct SettingsView {
     no_proxy: Entity<InputState>,
     /// Why the last background change (login item) didn't apply, if it didn't.
     background_note: Option<String>,
+    /// How this copy of Skie updates itself (worked out once, in the background).
+    update_method: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -316,6 +318,22 @@ impl SettingsView {
             })
             .collect();
 
+        // Detecting the install kind may ask dpkg/rpm, so keep it off the UI thread.
+        cx.spawn(async move |this, cx| {
+            let method = cx
+                .background_executor()
+                .spawn(async {
+                    skie_release::autoupdate::describe(&skie_release::autoupdate::detect())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.update_method = Some(method);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+
         Self {
             engine,
             podman,
@@ -324,6 +342,7 @@ impl SettingsView {
             https,
             no_proxy,
             background_note: None,
+            update_method: None,
             _subs: subs,
         }
     }
@@ -473,6 +492,61 @@ fn field(label: &str, input: &Entity<InputState>, note: Option<(String, gpui::Rg
         .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
 }
 
+impl SettingsView {
+    /// The "Updates" card: the opt-in update check and automatic updates.
+    fn updates_section(&self, cx: &Context<'_, Self>) -> Div {
+        // Update preferences live in ~/.skie/privacy.json (skie_release::Prefs), not settings.json.
+        let prefs = skie_release::Prefs::load();
+        let pref_toggle = |id: &'static str,
+                           label: &str,
+                           hint: &str,
+                           on: bool,
+                           set: fn(&mut skie_release::Prefs, bool)| {
+            toggle(
+                id,
+                label,
+                hint,
+                on,
+                cx.listener(move |_, checked: &bool, _, cx| {
+                    let mut prefs = skie_release::Prefs::load();
+                    set(&mut prefs, *checked);
+                    if let Err(e) = prefs.save() {
+                        eprintln!("skie: saving update preferences: {e}");
+                    }
+                    cx.notify();
+                }),
+            )
+        };
+        section(
+            "Updates",
+            "Skie asks GitHub for a newer release when it starts. Nothing is sent about you.",
+        )
+        .child(pref_toggle(
+            "upd-check",
+            "Check for updates",
+            "Shows a notice when a newer version is released.",
+            prefs.check_updates,
+            |p, v| p.check_updates = v,
+        ))
+        .child(pref_toggle(
+            "upd-auto",
+            "Install updates automatically",
+            "Downloads the new version in the background, checks it is signed by the Skie release key, and installs it when you restart or quit.",
+            prefs.auto_update,
+            |p, v| {
+                p.auto_update = v;
+                // Installing updates implies looking for them.
+                p.check_updates |= v;
+            },
+        ))
+        .children(
+            self.update_method
+                .clone()
+                .map(|m| div().text_xs().text_color(theme::text_dim()).child(m)),
+        )
+    }
+}
+
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let s = get(cx).clone();
@@ -585,6 +659,8 @@ impl Render for SettingsView {
                     .map(|n| div().text_xs().text_color(theme::red()).child(n)),
             );
 
+        let updates = self.updates_section(cx);
+
         let podman_note = match (s.podman_path_override(), machine::find_podman()) {
             (Some(want), Some(found)) if found == want => {
                 Some((format!("Using {}", found.display()), theme::green()))
@@ -634,6 +710,7 @@ impl Render for SettingsView {
                     .child(appearance),
             )
             .child(background)
+            .child(updates)
             .child(
                 section(
                     "Podman engine",

@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
 use skie_podman::{CancelHandle, LogOptions};
-use skie_release::{Prefs, UpdateInfo};
+use skie_release::{Prefs, UpdateInfo, autoupdate};
 use skie_terminal::{Palette as TermPalette, TerminalView};
 
 use crate::{
@@ -198,6 +198,10 @@ pub struct Skie {
     pub run: Option<RunForm>,
     /// A newer release found by the opt-in update check (shown as a dismissable toast).
     pub update: Option<UpdateInfo>,
+    /// That release, downloaded and verified by automatic updates and ready to install.
+    pub update_ready: Option<autoupdate::Prepared>,
+    /// Why automatic updating did not get as far as `update_ready`, shown in the update toast.
+    pub update_note: Option<String>,
     pub settings: Entity<SettingsView>,
     pub palette: Option<Palette>,
     /// Keeps keyboard focus inside the window so shortcuts work when no input is focused.
@@ -233,6 +237,20 @@ impl Skie {
         let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
         let search_input = registries.read(cx).search.clone();
         let subs = vec![
+            // A downloaded update that needs no password prompt is installed when Skie quits.
+            cx.on_app_quit(|this: &mut Self, _| {
+                let ready = this
+                    .update_ready
+                    .take()
+                    .filter(|p| p.kind.installs_silently());
+                async move {
+                    if let Some(update) = ready
+                        && let Err(e) = autoupdate::install(&update, false)
+                    {
+                        eprintln!("skie: {e}");
+                    }
+                }
+            }),
             // Follow the OS light/dark switch live while the preference is "System".
             cx.observe_window_appearance(window, |_, window, cx| {
                 settings::apply_appearance(window, cx);
@@ -293,6 +311,8 @@ impl Skie {
             },
             run: None,
             update: None,
+            update_ready: None,
+            update_note: None,
             settings: settings_view,
             palette: None,
             focus,
@@ -313,10 +333,12 @@ impl Skie {
         this
     }
 
-    /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists.
-    /// It only shows a notice; Skie never downloads or installs updates itself.
+    /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists and
+    /// shows a notice. With automatic updates on, it also downloads and verifies the release in
+    /// the background (see `skie_release::autoupdate`) and offers "Restart to update".
     fn check_for_update(cx: &Context<'_, Self>) {
-        if !Prefs::load().check_updates {
+        let prefs = Prefs::load();
+        if !prefs.check_updates {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -324,13 +346,66 @@ impl Skie {
                 .background_executor()
                 .spawn(async { skie_release::check_for_update(env!("CARGO_PKG_VERSION")) })
                 .await;
-            if let Ok(Some(info)) = found {
-                this.update(cx, |this, cx| {
-                    this.update = Some(info);
-                    cx.notify();
-                })
-                .ok();
+            let Ok(found) = found else { return };
+            if found.is_none() {
+                // Up to date: anything left in the download folder is from finished updates.
+                cx.background_executor()
+                    .spawn(async { autoupdate::clean_downloads(None) })
+                    .await;
             }
+            let Some(info) = found else { return };
+            let fetch = prefs.auto_update.then(|| info.clone());
+            this.update(cx, |this, cx| {
+                this.update = Some(info);
+                cx.notify();
+            })
+            .ok();
+            let Some(info) = fetch else { return };
+            let prepared = cx
+                .background_executor()
+                .spawn(async move {
+                    let kind = autoupdate::detect();
+                    autoupdate::clean_downloads(Some(&info.version));
+                    autoupdate::prepare(&info, &kind, &autoupdate::download_dir())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match prepared {
+                    Ok(ready) => this.update_ready = Some(ready),
+                    Err(e) => this.update_note = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Restart to update": installs the verified download, then quits so the new version can
+    /// start (on Windows the installer runs once Skie has exited).
+    fn install_update(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(ready) = self.update_ready.clone() else {
+            return;
+        };
+        self.update_note = Some(format!("Installing Skie {}…", ready.version));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { autoupdate::install(&ready, true) })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    // Already installed: nothing is left to do when the app quits.
+                    this.update_ready = None;
+                    cx.quit();
+                }
+                Err(e) => {
+                    this.update_note = Some(e.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -841,18 +916,38 @@ impl Skie {
                 )
             });
         let update = self.update.clone().map(|info| {
-            toast(
-                theme::accent(),
-                format!("Skie {} is available: {}", info.version, info.url),
-            )
-            .child(
-                ui::button("dismiss-update", "Dismiss", Kind::Subtle, false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
+            let ready = self.update_ready.is_some();
+            let text = if ready {
+                format!("Skie {} is downloaded and verified.", info.version)
+            } else {
+                format!("Skie {} is available: {}", info.version, info.url)
+            };
+            let text = match &self.update_note {
+                Some(note) => format!("{text} {note}"),
+                None => text,
+            };
+            toast(theme::accent(), text)
+                .when(ready, |t| {
+                    t.child(
+                        ui::button("install-update", "Restart to update", Kind::Primary, false)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.install_update(cx);
+                            })),
+                    )
+                })
+                .child(
+                    ui::button(
+                        "dismiss-update",
+                        if ready { "Later" } else { "Dismiss" },
+                        Kind::Subtle,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        // A ready download stays ready: it is installed when Skie quits.
                         this.update = None;
                         cx.notify();
-                    },
-                )),
-            )
+                    })),
+                )
         });
         div()
             .absolute()
