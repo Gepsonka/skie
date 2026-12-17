@@ -32,7 +32,7 @@ serde_json = "1"
 tar = "0.4"
 tempfile = "3"
 thiserror = "2"
-windows-sys = "0.61"
+windows-sys = "0.101"
 
 skie-podman = { path = "crates/skie-podman" }
 skie-kube = { path = "crates/skie-kube" }
