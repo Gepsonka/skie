@@ -83,9 +83,10 @@ the MSI with Authenticode; `signtool` is found in the Windows SDK if it is not o
 - `.github/workflows/release.yml`: on a `v*` tag, checks the tag against the Cargo.toml version,
   then builds the universal macOS DMG and `.pkg`, Linux `.deb`/`.rpm`/AppImage (x86_64 and aarch64)
   and the Windows `.msi`, checks each package's contents, and creates a GitHub release with all of
-  them and `SHA256SUMS.txt` (a prerelease when the version has a hyphen, e.g. `0.2.0-rc.1`). Run it by
-  hand (Actions › Release › Run workflow, or `gh workflow run release.yml --ref <branch>`) for a dry
-  run that uploads the installers as workflow artifacts and creates no release.
+  them and `SHA256SUMS.txt` (a prerelease when the version has a hyphen, e.g. `0.2.0-rc.1`). Pull
+  requests that touch packaging run it as a dry run, as does a manual run (Actions › Release › Run
+  workflow, or `gh workflow run release.yml --ref <branch>`): every installer is built and uploaded
+  as a workflow artifact, and no release is created.
 
 To release: bump `version` in `[workspace.package]`, commit, then `git tag v<version> && git push origin v<version>`.
 
