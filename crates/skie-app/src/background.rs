@@ -970,7 +970,10 @@ mod tests {
     }
 
     /// The real platform menu: extension entries become native items, check items where asked.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    ///
+    /// Windows only: on macOS `muda` can build an `NSMenu` only on the main thread, and the test
+    /// harness runs every test on a worker thread. The menu code itself is shared by both.
+    #[cfg(target_os = "windows")]
     #[test]
     fn the_native_menu_carries_extension_entries() {
         use tray_icon::menu::MenuItemKind;
