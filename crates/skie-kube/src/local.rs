@@ -1,6 +1,8 @@
-//! Setting up Skie's local Kubernetes cluster end to end: the enable sequence, and keeping the
-//! `skie` context in the user's kubeconfig. Shared by the desktop app and the terminal UI, so it
-//! knows nothing about either: progress and the machine restart are passed in.
+//! Setting up Skie's local Kubernetes cluster end to end.
+//!
+//! The enable sequence, and keeping the `skie` context in the user's kubeconfig. Shared by the
+//! desktop app and the terminal UI, so it knows nothing about either: progress and the machine
+//! restart are passed in.
 
 use std::{
     path::{Path, PathBuf},
@@ -29,6 +31,10 @@ pub enum Enabled {
 }
 
 /// The enable sequence, with the machine restart and progress reporting injected.
+///
+/// # Errors
+///
+/// When a prerequisite is missing, a step's command fails, or the kubeconfig can't be written.
 pub fn enable<P: Podman, S: Shell>(
     cluster: &Cluster<P, S>,
     restart_approved: bool,
@@ -73,14 +79,21 @@ pub fn enable<P: Podman, S: Shell>(
 }
 
 /// Stops and starts the named Podman machine (running containers stop).
+///
+/// # Errors
+///
+/// When Podman fails to stop or start the machine.
 pub fn restart_machine(name: &str) -> Result<()> {
     machine::stop_machine(name)
         .and_then(|()| machine::start_machine(name))
         .map_err(|error| crate::Error::Invalid(error.to_string()))
 }
 
-/// Where the cluster's scripts can run, and the running machine's name (`None` on Linux, where
-/// Podman is local): the default running machine, else any running one.
+/// Where the cluster's scripts can run, and the running machine's name.
+///
+/// The name is `None` on Linux, where Podman is local; otherwise it is the default running
+/// machine, else any running one.
+#[must_use]
 pub fn backend_for(machines: &[Machine]) -> Option<(Backend, Option<String>)> {
     let running = machines
         .iter()
@@ -91,12 +104,20 @@ pub fn backend_for(machines: &[Machine]) -> Option<(Backend, Option<String>)> {
 }
 
 /// Merges the cluster's kubeconfig into the file at `path` (created if absent).
+///
+/// # Errors
+///
+/// When either kubeconfig can't be parsed or the file can't be written.
 pub fn add_context(cluster_yaml: &str, path: &Path) -> Result<()> {
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     kubeconfig_edit::write_atomic(path, &kubeconfig_edit::merge(&existing, cluster_yaml)?)
 }
 
 /// Removes the `skie` context from the file at `path`, if it is there.
+///
+/// # Errors
+///
+/// When the kubeconfig can't be parsed or the file can't be written.
 pub fn remove_context(path: &Path) -> Result<()> {
     let Ok(existing) = std::fs::read_to_string(path) else {
         return Ok(());
