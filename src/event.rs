@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{self, Event};
 
 use crate::engine::Msg;
+use crate::update::UpdateReport;
 
 /// How long the reader waits for input before checking whether it should step aside.
 const POLL: Duration = Duration::from_millis(25);
@@ -23,6 +24,8 @@ pub enum AppEvent {
     Terminal(io::Result<Event>),
     /// A report from the engine threads.
     Engine(Msg),
+    /// A report from the update thread.
+    Update(UpdateReport),
 }
 
 /// Lets the main loop take the keyboard away from the reader thread, for example while an

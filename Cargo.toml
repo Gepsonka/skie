@@ -11,14 +11,24 @@ categories = ["command-line-utilities"]
 publish = false
 
 [dependencies]
+base64 = "0.22"
 color-eyre = "0.6"
+# 3, not 2: ed25519-dalek 2 pulls curve25519-dalek 4.x (RUSTSEC-2026-0620, no patched 4.x).
+# Only verification is used, so no default features (no RNG, no signing key zeroizing).
+ed25519-dalek = { version = "3", default-features = false }
 ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
 # The engine client is shared with the GUI. A sibling checkout keeps both in lockstep (and
 # carries the Windows named-pipe transport that is not on skie's main yet); CI checks it out
 # next to this repo.
 skie-podman = { path = "../skie/crates/skie-podman" }
 skie-kube = { path = "../skie/crates/skie-kube" }
 skie-quadlet = { path = "../skie/crates/skie-quadlet" }
+
+[dev-dependencies]
+tempfile = "3"
 
 # ---- Lints -----------------------------------------------------------------------------------
 # CI (and `cargo lint`) runs clippy with `-D warnings`, so every `warn` below is a hard failure

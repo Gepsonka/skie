@@ -37,6 +37,7 @@ native Linux sockets).
 | `p` (Images)                     | Pull an image (type a reference, `Enter`) |
 | `L` (Images)                     | Load the image into the local Kubernetes cluster |
 | `?`                              | Key reference for the current page      |
+| `U`                              | Check for a newer skie-tui; press again to install it (see [Updates](#updates)) |
 | `q`, `Esc`, `Ctrl-C`             | Quit                                    |
 
 In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspect, `j`/`k`,
@@ -69,7 +70,9 @@ live from Podman's event stream, with a 30 s fallback refresh.
 | `ui`         | Pure rendering from state to widgets, tested on `TestBackend`.             |
 | `event`      | Merges terminal input and engine reports into one stream.                  |
 | `page`       | The top-level pages shown in the tab bar.                                  |
-| `main.rs`    | Error reporting, thread and terminal setup only.                           |
+| `update`     | Release check, signature/checksum verification and self-replacement.      |
+| `cli`        | The command line (`update`, `update-checks`, `--version`).                 |
+| `main.rs`    | Error reporting, thread and terminal setup, and the update subcommands.    |
 
 Everything but `main.rs` is testable without a TTY or an engine.
 
@@ -95,6 +98,57 @@ The lint policy lives in `[lints]` in `Cargo.toml` and `clippy.toml`:
 - Every lint that is switched off says why in `Cargo.toml`.
 - CI runs the same gate with warnings as errors on Linux and macOS. Windows builds locally and
   joins CI once skie's `main` has the named-pipe transport.
+
+## Updates
+
+Releases are built by `.github/workflows/release.yml` when a `v*` tag matching the version in
+`Cargo.toml` is pushed: one archive per platform, `skie-tui-<version>-<target>.tar.gz` (`.zip`
+on Windows) for `x86_64`/`aarch64-unknown-linux-gnu`, `x86_64`/`aarch64-apple-darwin` and
+`x86_64-pc-windows-msvc`, plus `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`. Pull
+requests that touch the workflow (and manual runs) build every archive without releasing. The
+skie checkout it builds against is `main`, or the `SKIE_REF` repository variable. Windows is
+built on a best-effort basis until skie's `main` has the named-pipe transport: if that build
+fails, the release goes out without the `.zip` and the run says so.
+
+**Checking** is off by default. Press `U` to check once, or turn on the check at startup:
+
+```sh
+skie-tui update-checks on     # saved as {"check_updates": true} in ~/.skie/tui.json
+SKIE_TUI_CHECK_UPDATES=1 skie-tui   # or 0: overrides the file for one run
+```
+
+A check is one `GET https://api.github.com/repos/Gepsonka/skie-tui/releases/latest` through `curl`
+(no TLS library is linked; `SKIE_TUI_UPDATE_REPO=owner/name` points it elsewhere). Drafts and
+prereleases are ignored. A newer release shows as a note in the top-right corner, and nothing is
+downloaded until you ask.
+
+**Installing**: press `U` again (or run `skie-tui update` outside the UI; `skie-tui update
+--check` only reports). skie-tui downloads `SHA256SUMS.txt`, its signature and the archive for
+the target it was built for, checks the Ed25519 signature against the public key compiled in from
+`update-key.pub`, checks the archive's SHA-256 against the signed list, unpacks it with the system
+`tar` and replaces its own executable: renamed over on Linux and macOS; on Windows the running
+`skie-tui.exe` is renamed to `skie-tui.exe.old` (deleted at the next start) and the new one moved
+in. The new version runs from the next start. It refuses, and says why, when:
+
+- the build has no public key in `update-key.pub` (it then only reports new releases);
+- the executable belongs to a package manager (dpkg, rpm, pacman, Homebrew, Nix, snap, Scoop,
+  winget, Chocolatey) or to `cargo install`, or is a development build under `target/`;
+- the executable or its folder is not writable by you.
+
+**One-time key setup** (the repository owner, once; never commit the private key):
+
+```sh
+openssl genpkey -algorithm ed25519 -out skie-tui-update.pem      # keep it secret and backed up
+openssl pkey -in skie-tui-update.pem -pubout -outform DER | tail -c 32 | base64 >> update-key.pub
+gh secret set SKIE_TUI_UPDATE_SIGNING_KEY --repo Gepsonka/skie-tui < skie-tui-update.pem
+```
+
+Commit `update-key.pub`. The publish job signs with the secret (`openssl pkeyutl -sign -rawin`,
+base64 of the raw signature) and verifies the result against `update-key.pub` before creating the
+release, so it refuses to publish if the two do not match, or if the key file has a key and the
+secret is missing. Without either, releases still go out but installed copies only report them.
+Changing the key later strands every installed copy on its version, so treat the private key like
+a code-signing certificate.
 
 ## Kubernetes
 

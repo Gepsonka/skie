@@ -20,6 +20,7 @@ pub const GLOBAL: &[Entry] = &[
     entry("Tab / Shift-Tab, h / l", "next / previous page"),
     entry("1 - 7", "jump to a page"),
     entry("?", "this help"),
+    entry("U", "check for a newer skie-tui; again to install it"),
     entry(
         "q, Esc, Ctrl-C",
         "quit (Esc and q go back from a detail view or form)",
