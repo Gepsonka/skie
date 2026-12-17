@@ -482,6 +482,9 @@ impl MachinesView {
                 )
         };
 
+        if theme::is_neon() {
+            return neon_machine_card(m, color, label, actions);
+        }
         card().child(
             div()
                 .flex()
@@ -522,6 +525,77 @@ impl MachinesView {
                 .child(actions),
         )
     }
+}
+
+/// Pastel neon's machine card, as in the design: a status dot (glowing while running) and the
+/// name in monospace, a row of pills (state, default, rootless or rootful, VM type), the resources
+/// as three small tiles, then the actions.
+fn neon_machine_card(m: &Machine, color: gpui::Rgba, label: &str, actions: Div) -> Div {
+    let tile = |title: &str, value: String| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .px(px(14.))
+            .py_3()
+            .rounded(px(12.))
+            .bg(theme::bg())
+            .border_2()
+            .border_color(theme::divider())
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_dim())
+                    .child(title.to_uppercase()),
+            )
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value),
+            )
+    };
+    card()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(crate::ui::status_dot(color, m.running))
+                .child(
+                    div()
+                        .font_family(crate::ui::MONO)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(m.name.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(badge(label, color))
+                .children(m.default.then(|| badge("Default", theme::accent_text())))
+                .child(if m.rootful {
+                    badge("Rootful", theme::peach())
+                } else {
+                    badge("Rootless", theme::info())
+                })
+                .children((!m.vm_type.is_empty()).then(|| badge(m.vm_type.clone(), theme::gray()))),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(tile("CPUs", m.cpus.to_string()))
+                .child(tile("Memory", fmt::bytes(m.memory)))
+                .child(tile("Disk", fmt::bytes(m.disk_size))),
+        )
+        .child(actions.flex_wrap())
 }
 
 enum Op {

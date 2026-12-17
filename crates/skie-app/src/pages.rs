@@ -141,7 +141,9 @@ impl Skie {
         }
         let s = &engine.snapshot;
         let running = s.containers.iter().filter(|c| c.is_running()).count();
-        let tile = |label: &str, value: String, hint: String| {
+        let neon = theme::is_neon();
+        // Pastel neon colours each count in its own neon, with a semibold label.
+        let tile = |label: &str, value: String, hint: String, color: gpui::Rgba| {
             card()
                 .flex_1()
                 .min_w(rems(8.))
@@ -149,12 +151,14 @@ impl Skie {
                     div()
                         .text_xs()
                         .text_color(theme::text_dim())
+                        .when(neon, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child(label.to_uppercase()),
                 )
                 .child(
                     div()
                         .text_3xl()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .when(neon, |d| d.text_color(color))
                         .child(value),
                 )
                 .child(div().text_xs().text_color(theme::text_faint()).child(hint))
@@ -184,6 +188,7 @@ impl Skie {
                             "Containers",
                             s.containers.len().to_string(),
                             format!("{running} running"),
+                            theme::green(),
                         ))
                         .child(tile(
                             "Images",
@@ -194,19 +199,39 @@ impl Skie {
                                     .map(|i| u64::try_from(i.size).unwrap_or(0))
                                     .sum(),
                             ),
+                            theme::accent_text(),
                         ))
-                        .child(tile("Pods", s.pods.len().to_string(), String::new()))
-                        .child(tile("Volumes", s.volumes.len().to_string(), String::new()))
+                        .child(tile(
+                            "Pods",
+                            s.pods.len().to_string(),
+                            String::new(),
+                            theme::info(),
+                        ))
+                        .child(tile(
+                            "Volumes",
+                            s.volumes.len().to_string(),
+                            String::new(),
+                            theme::peach(),
+                        ))
                         .child(tile(
                             "Networks",
                             s.networks.len().to_string(),
                             String::new(),
+                            theme::amber(),
                         )),
                 )
                 .child(self.dashboard_usage(engine, cx))
                 .child(
                     card()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Engine"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Engine"))
+                                // Pastel neon marks the running engine with a glowing mint dot.
+                                .when(neon, |d| d.child(crate::ui::status_dot(theme::green(), true))),
+                        )
                         .child(row("Host", host.hostname.clone()))
                         .child(row("System", format!("{} / {}", host.os, host.arch)))
                         .child(row("Kernel", host.kernel.clone()))
@@ -815,6 +840,8 @@ impl Skie {
                                             Kind::Primary,
                                             false,
                                         )
+                                        // The table cell clips, so a glow would show as a box.
+                                        .shadow(Vec::new())
                                         .on_click(
                                             cx.listener(move |this, _: &ClickEvent, window, cx| {
                                                 this.go(Route::Run(run_ref.clone()), window, cx);
