@@ -335,6 +335,8 @@ impl Skie {
                                     Kind::Primary,
                                     busy,
                                 )
+                                // The table cell clips, so a glow would show as a box.
+                                .shadow(Vec::new())
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, _, cx| {
                                         let (key, name) = (key.clone(), name.clone());

@@ -9,7 +9,7 @@ use std::sync::{
 use futures::{StreamExt as _, channel::mpsc::unbounded};
 use gpui::{
     ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, Render, ScrollHandle,
-    ScrollStrategy, Subscription, Task, Window, div, prelude::*, rems,
+    ScrollStrategy, Subscription, Task, Window, div, prelude::*, px, rems,
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
@@ -736,40 +736,87 @@ impl Skie {
         };
         let active_page = self.active_page();
 
-        let items = Page::ALL.into_iter().map(|p| {
-            let active = active_page == p;
-            let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
-            div()
-                .id(eid(format!("nav-{}", p.label())))
-                .debug_selector(|| format!("nav-{}", p.label()))
-                .flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .text_sm()
-                .clickable()
-                .text_color(if active {
+        let neon = theme::is_neon();
+        let items =
+            Page::ALL.into_iter().map(|p| {
+                let active = active_page == p;
+                let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
+                let color = if active {
                     theme::text()
                 } else {
                     theme::text_dim()
-                })
-                .when(active, |d| {
-                    d.bg(theme::surface_hover()).font_weight(FontWeight::MEDIUM)
-                })
-                .hover(|s| s.bg(theme::surface_hover()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                };
+                let item = div()
+                    .id(eid(format!("nav-{}", p.label())))
+                    .debug_selector(|| format!("nav-{}", p.label()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(color);
+                // Pastel neon outlines the active page in lavender and lets it glow; every item keeps
+                // a 2px border (transparent when inactive) so nothing shifts as the selection moves.
+                let item = if neon {
+                    item.rounded(px(10.))
+                        .border_2()
+                        .border_color(if active {
+                            theme::accent()
+                        } else {
+                            gpui::rgba(0)
+                        })
+                        .clickable_outlined()
+                        .when(active, |d| {
+                            d.bg(theme::row_hover())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .shadow(ui::glow(theme::accent()))
+                        })
+                        .hover(|s| s.bg(theme::row_hover()))
+                } else {
+                    item.clickable()
+                        .when(active, |d| {
+                            d.bg(theme::surface_hover()).font_weight(FontWeight::MEDIUM)
+                        })
+                        .hover(|s| s.bg(theme::surface_hover()))
+                };
+                item.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.go(Route::Page(p), window, cx);
                 }))
-                .child(p.label())
-                .children(count(p).filter(|_| show_count).map(|n| {
+                .child(
                     div()
-                        .text_xs()
-                        .text_color(theme::text_faint())
-                        .child(n.to_string())
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .children(crate::assets::page_icon(p.slug()).map(|path| {
+                            gpui::svg().path(path).size_4().flex_none().text_color(
+                                if active && neon {
+                                    theme::accent()
+                                } else {
+                                    color
+                                },
+                            )
+                        }))
+                        .child(p.label()),
+                )
+                .children(count(p).filter(|_| show_count).map(|n| {
+                    let d = div().text_xs().child(n.to_string());
+                    // Pastel neon: running tasks are a lemon pill with a black count.
+                    if neon && p == Page::Tasks {
+                        d.flex()
+                            .justify_center()
+                            .min_w(px(22.))
+                            .px_1()
+                            .rounded_full()
+                            .bg(theme::amber())
+                            .text_color(theme::on_accent())
+                            .font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        d.text_color(theme::text_faint())
+                    }
                 }))
-        });
+            });
 
         let (dot, status) = connection_status(engine);
         let running_tasks = engine.tasks.running();
@@ -782,7 +829,7 @@ impl Skie {
             .h_full()
             .bg(theme::sidebar())
             .border_r_2()
-            .border_color(theme::border())
+            .border_color(theme::divider())
             .child(
                 div().px_2().py_2().child(
                     div()
@@ -821,6 +868,8 @@ impl Skie {
                     .overflow_y_scroll()
                     .gap_0p5()
                     .px_2()
+                    // Room for the active item's glow, which the scroll area would clip.
+                    .when(neon, Styled::py_2)
                     .children(items),
             )
             .child(
@@ -829,8 +878,8 @@ impl Skie {
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .border_t_2()
-                    .border_color(theme::border())
+                    // Pastel neon puts the status in its own outlined card instead of under a rule.
+                    .when(!neon, |d| d.border_t_2().border_color(theme::border()))
                     .child(self.ext_status_area(cx))
                     .children((running_tasks > 0).then(|| {
                         div().text_xs().text_color(theme::amber()).child(format!(
@@ -838,13 +887,16 @@ impl Skie {
                             if running_tasks == 1 { "" } else { "s" }
                         ))
                     }))
-                    .child(ui::badge(status, dot))
-                    .children(engine.podman_version.clone().map(|v| {
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_faint())
-                            .child(format!("Podman {v}"))
-                    })),
+                    .when(neon, |d| d.child(neon_status_card(engine)))
+                    .when(!neon, |d| {
+                        d.child(ui::badge(status, dot))
+                            .children(engine.podman_version.clone().map(|v| {
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::text_faint())
+                                    .child(format!("Podman {v}"))
+                            }))
+                    }),
             )
     }
 
@@ -962,6 +1014,46 @@ impl Skie {
             .children(task_errors)
             .children(notices)
     }
+}
+
+/// Pastel neon's sidebar status: a rounded, outlined card with a status dot (glowing while the
+/// engine runs) and "`<machine or engine> · <state>`", on one line as in the design.
+fn neon_status_card(engine: &Engine) -> Div {
+    let default_machine = || {
+        engine
+            .machines
+            .iter()
+            .find(|m| m.default)
+            .or_else(|| engine.machines.first())
+            .map_or_else(|| "Podman".to_owned(), |m| m.name.clone())
+    };
+    let (color, lit, text) = match &engine.connection {
+        Connection::Running => (
+            theme::green(),
+            true,
+            format!("{} · running", default_machine()),
+        ),
+        Connection::Connecting => (theme::amber(), false, "Podman · connecting…".to_owned()),
+        Connection::NoPodman => (theme::red(), false, "Podman not installed".to_owned()),
+        Connection::NoMachine => (theme::amber(), false, "No Podman machine".to_owned()),
+        Connection::MachineStopped(name) => (theme::gray(), false, format!("{name} · stopped")),
+        Connection::MachineStarting(name) => (theme::amber(), false, format!("{name} · starting…")),
+        Connection::Unreachable(_) => (theme::red(), false, "Podman · unreachable".to_owned()),
+    };
+    div()
+        .debug_selector(|| "sidebar-status".to_owned())
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .mt_1()
+        .p_3()
+        .rounded(px(12.))
+        .border_2()
+        .border_color(theme::divider())
+        .text_sm()
+        .text_color(theme::text_dim())
+        .child(ui::status_dot(color, lit))
+        .child(div().min_w_0().truncate().child(text))
 }
 
 fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
