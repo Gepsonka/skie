@@ -34,7 +34,8 @@ use crate::{
     quadlets::QuadletsView,
     registries::Registries,
     resources::Resources,
-    settings::{self, SettingsView},
+    settings::{self, SettingsEvent, SettingsView},
+    setup_page::SetupState,
     sort::ListState,
     stats::StatsStore,
     theme, titlebar,
@@ -142,6 +143,8 @@ pub enum Route {
     VolumeCreate,
     Network(String),
     NetworkCreate,
+    /// The first-run checklist (see `setup_page.rs`).
+    Setup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -212,6 +215,8 @@ pub struct Skie {
     pub res: Resources,
     pub registries: Entity<Registries>,
     pub stats: Entity<StatsStore>,
+    /// The setup screen's checks and messages.
+    pub setup: SetupState,
     _subs: Vec<Subscription>,
 }
 
@@ -237,7 +242,17 @@ impl Skie {
             cx.observe_window_appearance(window, |_, window, cx| {
                 settings::apply_appearance(window, cx);
             }),
-            cx.observe(&engine, |_, _, cx| cx.notify()),
+            cx.observe(&engine, |this, _, cx| {
+                this.setup_engine_changed(cx);
+                cx.notify();
+            }),
+            cx.subscribe_in(
+                &settings_view,
+                window,
+                |this, _, ev: &SettingsEvent, window, cx| match ev {
+                    SettingsEvent::RunSetup => this.go(Route::Setup, window, cx),
+                },
+            ),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.observe(&registries, |_, _, cx| cx.notify()),
             cx.observe(&stats, |_, _, cx| cx.notify()),
@@ -263,10 +278,13 @@ impl Skie {
         let wanted = std::env::var("SKIE_PAGE")
             .unwrap_or_default()
             .to_lowercase();
-        let page = Page::ALL
+        let forced = Page::ALL
             .into_iter()
-            .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted))
-            .unwrap_or_else(|| settings::get(cx).startup());
+            .find(|p| !wanted.is_empty() && p.label().to_lowercase().contains(&wanted));
+        let page = forced.unwrap_or_else(|| settings::get(cx).startup());
+        // The first launch opens the setup checklist, unless a dev override asks for something else.
+        let dev_open = std::env::var("SKIE_OPEN").is_ok_and(|v| !v.is_empty());
+        let first_run = !settings::get(cx).setup_done && forced.is_none() && !dev_open;
 
         let kube = cx.new(|cx| KubeView::new(engine.clone(), window, cx));
         let quadlets = cx.new(|cx| QuadletsView::new(engine.clone(), window, cx));
@@ -303,12 +321,16 @@ impl Skie {
             res: Resources::default(),
             registries,
             stats,
+            setup: SetupState::default(),
             _subs: subs,
         };
         settings::apply_appearance(window, cx);
         this.focus.focus(window);
         Self::check_for_update(cx);
         this.sync_stats(cx);
+        if first_run {
+            this.go(Route::Setup, window, cx);
+        }
         this.dev_open(window, cx);
         this
     }
@@ -337,7 +359,7 @@ impl Skie {
 
     /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `run:nginx`, `build`, `image:<ref>`,
     /// `container:<name>[:logs|inspect|terminal]`, `volume:<name>`, `network:<name>`, `pod-create`,
-    /// `play-kube`, `volume-create`, `network-create`.
+    /// `play-kube`, `volume-create`, `network-create`, `setup`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -357,6 +379,7 @@ impl Skie {
             (Some("play-kube"), _) => self.go(Route::PlayKube, window, cx),
             (Some("volume-create"), _) => self.go(Route::VolumeCreate, window, cx),
             (Some("network-create"), _) => self.go(Route::NetworkCreate, window, cx),
+            (Some("setup"), _) => self.go(Route::Setup, window, cx),
             (Some("volume"), Some(name)) => self.go(Route::Volume(name.to_owned()), window, cx),
             (Some("network"), Some(name)) => self.go(Route::Network(name.to_owned()), window, cx),
             (Some("container"), Some(target)) => {
@@ -430,6 +453,9 @@ impl Skie {
             self.watch_container(id, cx);
         }
         self.enter_resource_route(window, cx);
+        if self.route == Route::Setup {
+            self.start_setup_checks(cx);
+        }
         cx.notify();
     }
 
@@ -631,15 +657,17 @@ impl Skie {
             .update(cx, |t, cx| t.start_pull(&engine, reference, cx));
     }
 
-    const fn active_page(&self) -> Page {
-        match &self.route {
+    /// The sidebar entry to highlight; none for the setup screen.
+    const fn active_page(&self) -> Option<Page> {
+        Some(match &self.route {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
             Route::Run(_) | Route::Build | Route::Image(_) => Page::Images,
             Route::Pod(_) | Route::PodCreate | Route::PlayKube => Page::Pods,
             Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
             Route::Network(_) | Route::NetworkCreate => Page::Networks,
-        }
+            Route::Setup => return None,
+        })
     }
 
     fn sidebar(&self, cx: &Context<'_, Self>) -> Div {
@@ -662,7 +690,7 @@ impl Skie {
         let active_page = self.active_page();
 
         let items = Page::ALL.into_iter().map(|p| {
-            let active = active_page == p;
+            let active = active_page == Some(p);
             let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
             div()
                 .id(eid(format!("nav-{}", p.label())))
@@ -940,6 +968,7 @@ impl Render for Skie {
             Route::VolumeCreate => self.volume_create(cx),
             Route::Network(name) => self.network_detail(&name, engine, cx),
             Route::NetworkCreate => self.network_create(cx),
+            Route::Setup => self.setup_page(cx),
         };
 
         div()

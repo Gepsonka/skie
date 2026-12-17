@@ -329,6 +329,11 @@ pub fn build_items(engine: &Engine, ext: &Extensions, query: &str) -> Vec<Item> 
     }
     items.push(Item::new(
         "Action",
+        "Run setup again",
+        Command::Go(Route::Setup),
+    ));
+    items.push(Item::new(
+        "Action",
         "Reload extensions",
         Command::ReloadExtensions,
     ));

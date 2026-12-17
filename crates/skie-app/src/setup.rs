@@ -131,13 +131,19 @@ pub enum Fix {
         args: Vec<&'static str>,
     },
     /// Copy an install command for the user to run in a terminal.
-    Copy { label: &'static str, command: String },
+    Copy {
+        label: &'static str,
+        command: String,
+    },
     /// Open the Podman Machines page with the "create" form.
     CreateMachine,
     /// Start the named machine.
     StartMachine(String),
     /// Open a page of Skie.
-    Open { label: &'static str, page: &'static str },
+    Open {
+        label: &'static str,
+        page: &'static str,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,42 +203,39 @@ fn podman_check(p: &impl Probe) -> Check {
         detail,
         fix,
     };
-    match p.which("podman") {
-        None => check(
+    let Some(path) = p.which("podman") else {
+        return check(
             Status::Missing,
             format!(
                 "Skie needs the podman command. Install it from podman.io, or with: {}",
                 install_hint(p.os())
             ),
             Some(Fix::InstallPodman),
-        ),
-        Some(path) => match p.run("podman", &["--version"]) {
-            Some(out) => {
-                let (major, minor) = parse_version(&out);
-                if major < 4 {
-                    check(
-                        Status::Attention,
-                        format!(
-                            "Podman {major}.{minor} at {} is old; Skie is built for Podman 4 or newer.",
-                            path.display()
-                        ),
-                        Some(Fix::InstallPodman),
-                    )
-                } else {
-                    check(
-                        Status::Ready,
-                        format!("Podman {major}.{minor} at {}", path.display()),
-                        None,
-                    )
-                }
-            }
-            None => check(
-                Status::Attention,
-                format!("{} is there but `podman --version` failed.", path.display()),
-                Some(Fix::InstallPodman),
+        );
+    };
+    let Some(out) = p.run("podman", &["--version"]) else {
+        return check(
+            Status::Attention,
+            format!("{} is there but `podman --version` failed.", path.display()),
+            Some(Fix::InstallPodman),
+        );
+    };
+    let (major, minor) = parse_version(&out);
+    if major < 4 {
+        return check(
+            Status::Attention,
+            format!(
+                "Podman {major}.{minor} at {} is old; Skie is built for Podman 4 or newer.",
+                path.display()
             ),
-        },
+            Some(Fix::InstallPodman),
+        );
     }
+    check(
+        Status::Ready,
+        format!("Podman {major}.{minor} at {}", path.display()),
+        None,
+    )
 }
 
 /// On Linux Podman runs natively and Skie talks to the user's API socket; elsewhere it needs a
@@ -252,11 +255,7 @@ fn engine_check(p: &impl Probe, installed: bool) -> Check {
         fix,
     };
     if !installed {
-        return check(
-            Status::Missing,
-            "Needs Podman first.".into(),
-            None,
-        );
+        return check(Status::Missing, "Needs Podman first.".into(), None);
     }
     if linux {
         let socket = p
@@ -394,9 +393,17 @@ fn quadlet_check(p: &impl Probe, version: Option<(u64, u64)>) -> Check {
         p.list_dir(&home.join(".config/containers/systemd"))
             .iter()
             .filter(|f| {
-                [".container", ".pod", ".volume", ".network", ".kube", ".image", ".build"]
-                    .iter()
-                    .any(|ext| f.ends_with(ext))
+                [
+                    ".container",
+                    ".pod",
+                    ".volume",
+                    ".network",
+                    ".kube",
+                    ".image",
+                    ".build",
+                ]
+                .iter()
+                .any(|ext| f.ends_with(ext))
             })
             .count()
     });
@@ -429,13 +436,14 @@ fn compose_check(p: &impl Probe, installed: bool) -> Check {
     let provider = ["docker-compose", "podman-compose"]
         .into_iter()
         .find(|tool| p.which(tool).is_some());
-    match provider {
-        Some(tool) => check(
+    if let Some(tool) = provider {
+        return check(
             Status::Ready,
             format!("`podman compose` uses {tool} for Up and Down."),
             None,
-        ),
-        None => check(
+        );
+    }
+    check(
             Status::Missing,
             "Skie groups Compose projects either way; starting and stopping them with Up and Down needs docker-compose or podman-compose."
                 .into(),
@@ -448,8 +456,7 @@ fn compose_check(p: &impl Probe, installed: bool) -> Check {
                         .into(),
                 },
             }),
-        ),
-    }
+    )
 }
 
 /// Kubernetes is optional: Skie works without it. It looks for kubectl, existing clusters
@@ -468,8 +475,11 @@ fn kubernetes_check(p: &impl Probe, podman: bool) -> Check {
         .filter(|t| p.which(t).is_some())
         .collect();
     let skie_cluster = podman
-        && p.run("podman", &["container", "exists", skie_kube::cluster::CONTAINER])
-            .is_some();
+        && p.run(
+            "podman",
+            &["container", "exists", skie_kube::cluster::CONTAINER],
+        )
+        .is_some();
     let contexts = p.kube_contexts();
     let mut found = Vec::new();
     if skie_cluster {
@@ -520,6 +530,48 @@ fn kubernetes_check(p: &impl Probe, podman: bool) -> Check {
             open,
         ),
     }
+}
+
+/// Whether a fix's command is one Skie may run for the user: only user-level systemd commands
+/// (`systemctl --user ...`), never anything that needs administrator rights.
+#[must_use]
+pub fn is_user_level(program: &str, args: &[&str]) -> bool {
+    program == "systemctl" && args.first() == Some(&"--user")
+}
+
+/// Runs the command of a [`Fix::Run`]. Blocks: call it on a background thread.
+///
+/// # Errors
+///
+/// When the command is not a user-level one (see [`is_user_level`]), cannot be found or started,
+/// or exits unsuccessfully; the message includes what it printed on stderr.
+pub fn run_user_command(program: &str, args: &[&str]) -> Result<(), String> {
+    let shown = format!("{program} {}", args.join(" "));
+    if !is_user_level(program, args) {
+        return Err(format!(
+            "Skie only runs user-level commands, not `{shown}`."
+        ));
+    }
+    let path = SystemProbe
+        .which(program)
+        .ok_or_else(|| format!("`{program}` was not found."))?;
+    let mut cmd = Command::new(path);
+    skie_podman::process::no_console(&mut cmd);
+    let out = cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not run `{shown}`: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr.trim();
+    Err(if stderr.is_empty() {
+        format!("`{shown}` failed ({}).", out.status)
+    } else {
+        format!("`{shown}` failed: {stderr}")
+    })
 }
 
 /// Whether the required checks pass, so Skie can be used.
@@ -617,6 +669,23 @@ mod tests {
     }
 
     #[test]
+    fn only_user_level_commands_run() {
+        assert!(is_user_level(
+            "systemctl",
+            &["--user", "enable", "--now", "podman.socket"]
+        ));
+        assert!(!is_user_level(
+            "systemctl",
+            &["enable", "--now", "podman.socket"]
+        ));
+        assert!(!is_user_level(
+            "sudo",
+            &["systemctl", "--user", "start", "x"]
+        ));
+        assert!(run_user_command("sh", &["-c", "true"]).is_err());
+    }
+
+    #[test]
     fn parses_versions() {
         assert_eq!(parse_version("podman version 5.7.0"), (5, 7));
         assert_eq!(parse_version("podman version 4.4.1-dev"), (4, 4));
@@ -633,7 +702,12 @@ mod tests {
         assert_eq!(by_id(&checks, "engine").status, Status::Missing);
         assert!(!ready(&checks));
         // Optional items never block.
-        assert!(checks.iter().filter(|c| c.optional).all(|c| c.id != "podman" && c.id != "engine"));
+        assert!(
+            checks
+                .iter()
+                .filter(|c| c.optional)
+                .all(|c| c.id != "podman" && c.id != "engine")
+        );
     }
 
     #[test]
@@ -645,7 +719,11 @@ mod tests {
         );
         let checks = run(&fake);
         assert!(ready(&checks), "{checks:#?}");
-        assert!(by_id(&checks, "engine").detail.contains("/run/user/1000/podman/podman.sock"));
+        assert!(
+            by_id(&checks, "engine")
+                .detail
+                .contains("/run/user/1000/podman/podman.sock")
+        );
         let q = by_id(&checks, "quadlets");
         assert_eq!(q.status, Status::Ready);
         assert!(q.detail.contains("1 Quadlet in"));
@@ -674,21 +752,33 @@ mod tests {
 
     #[test]
     fn machines_on_macos_and_windows() {
-        let base = |list: &str| Fake {
-            os: "macos",
-            ..Fake::default()
-        }
-        .with("podman")
-        .out("podman --version", "podman version 5.3.1")
-        .out("podman machine list --format json", list);
+        let base = |list: &str| {
+            Fake {
+                os: "macos",
+                ..Fake::default()
+            }
+            .with("podman")
+            .out("podman --version", "podman version 5.3.1")
+            .out("podman machine list --format json", list)
+        };
         let engine = |f: Fake| by_id(&run(&f), "engine").clone();
 
         let none = engine(base("[]"));
-        assert_eq!((none.status, none.fix), (Status::Missing, Some(Fix::CreateMachine)));
-        let stopped = engine(base(r#"[{"Name":"podman-machine-default*","Default":true,"Running":false}]"#));
+        assert_eq!(
+            (none.status, none.fix),
+            (Status::Missing, Some(Fix::CreateMachine))
+        );
+        let stopped = engine(base(
+            r#"[{"Name":"podman-machine-default*","Default":true,"Running":false}]"#,
+        ));
         assert_eq!(stopped.status, Status::Attention);
-        assert_eq!(stopped.fix, Some(Fix::StartMachine("podman-machine-default".into())));
-        let running = engine(base(r#"[{"Name":"dev","Default":false,"Running":false},{"Name":"main","Default":true,"Running":true}]"#));
+        assert_eq!(
+            stopped.fix,
+            Some(Fix::StartMachine("podman-machine-default".into()))
+        );
+        let running = engine(base(
+            r#"[{"Name":"dev","Default":false,"Running":false},{"Name":"main","Default":true,"Running":true}]"#,
+        ));
         assert_eq!(running.status, Status::Ready);
         assert!(running.detail.contains("main"));
         // Quadlets run inside the machine there.

@@ -38,6 +38,8 @@ mod quadlets;
 mod registries;
 mod resources;
 mod settings;
+mod setup;
+mod setup_page;
 mod sort;
 mod stats;
 mod task_ui;

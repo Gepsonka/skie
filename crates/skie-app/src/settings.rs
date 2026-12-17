@@ -11,8 +11,8 @@ use std::{
 };
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, Render, Subscription,
-    Window, WindowAppearance, div, prelude::*,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, Global, IntoElement, Render,
+    Subscription, Window, WindowAppearance, div, prelude::*,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -97,6 +97,8 @@ pub struct Settings {
     pub start_hidden: bool,
     /// Desktop notifications for finished tasks and engine changes while Skie isn't focused.
     pub notifications: bool,
+    /// The first-run setup screen was seen and left with "Continue".
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +115,7 @@ impl Default for Settings {
             start_at_login: false,
             start_hidden: false,
             notifications: true,
+            setup_done: false,
         }
     }
 }
@@ -374,6 +377,29 @@ impl SettingsView {
         self.background_note = background::settings_changed(cx).err();
         cx.notify();
     }
+}
+
+/// What the Settings page asks of the window around it.
+pub enum SettingsEvent {
+    /// Open the first-run setup screen again.
+    RunSetup,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsView {}
+
+/// The "Run setup again" card.
+fn setup_section(cx: &Context<'_, SettingsView>) -> Div {
+    section(
+        "Setup",
+        "Check Podman, its engine, Quadlets, Compose and Kubernetes again, with a fix for anything missing.",
+    )
+    .child(
+        div().flex().child(
+            ui::button("settings-run-setup", "Run setup again", Kind::Subtle, false).on_click(
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RunSetup)),
+            ),
+        ),
+    )
 }
 
 /// A labelled switch row. `id` doubles as the test selector.
@@ -656,6 +682,7 @@ impl Render for SettingsView {
                     .child(poll),
             )
             .child(section("Startup page", "The page Skie opens on launch.").child(startup))
+            .child(setup_section(cx))
             .child(
                 div()
                     .flex()
@@ -719,6 +746,7 @@ mod tests {
             start_at_login: true,
             start_hidden: true,
             notifications: false,
+            setup_done: true,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"appearance\":\"light\""));
