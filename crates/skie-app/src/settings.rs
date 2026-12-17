@@ -495,7 +495,7 @@ fn field(label: &str, input: &Entity<InputState>, note: Option<(String, gpui::Rg
 
 impl SettingsView {
     /// The "Updates" card: the opt-in update check and automatic updates.
-    fn updates_section(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn updates_section(&self, cx: &Context<'_, Self>) -> Div {
         // Update preferences live in ~/.skie/privacy.json (skie_release::Prefs), not settings.json.
         let prefs = skie_release::Prefs::load();
         let pref_toggle = |id: &'static str,
