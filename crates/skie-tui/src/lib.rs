@@ -1,0 +1,47 @@
+//! Terminal UI for Skie, a Podman and Kubernetes manager.
+//!
+//! The crate is split so that everything except terminal setup is testable without a TTY or a
+//! running engine:
+//!
+//! - [`engine`] talks to Podman on background threads and reports back with messages.
+//! - [`app`] owns the state and reacts to key presses and engine messages.
+//! - [`containers`] holds the Containers page's selection, filter and prompts.
+//! - [`list`] is the selection, filter and prompt state every list page shares; [`containers`],
+//!   [`images`], [`pods`], [`volumes`] and [`networks`] add each page's rows and actions.
+//! - [`fmt`] formats sizes and ages for display.
+//! - [`kube`] is the Kubernetes page's state and [`kube_worker`] the thread that runs `kubectl`.
+//! - [`machines`] is the Podman machines page.
+//! - [`cluster_worker`] runs Skie's own local Kubernetes cluster for the Kubernetes page.
+//! - [`quadlets`] is the Quadlets page's state and [`quadlet_worker`] the thread that runs them.
+//! - [`help`] is the key reference behind `?`.
+//! - [`form`] is the generic form state and [`forms`] the concrete create/run forms.
+//! - [`detail`] holds a container's log and inspect views.
+//! - [`editor`] edits text in the user's own editor.
+//! - [`ui`] turns that state into widgets; it never mutates anything.
+//! - [`event`] merges terminal input and engine reports into one stream.
+//! - [`page`] lists the top-level pages the tab bar switches between.
+
+pub mod app;
+pub mod cluster_worker;
+pub mod containers;
+pub mod detail;
+pub mod editor;
+pub mod engine;
+pub mod event;
+pub mod fmt;
+pub mod form;
+pub mod forms;
+pub mod help;
+pub mod images;
+pub mod kube;
+pub mod kube_worker;
+pub mod list;
+pub mod local_cluster;
+pub mod machines;
+pub mod networks;
+pub mod page;
+pub mod pods;
+pub mod quadlet_worker;
+pub mod quadlets;
+pub mod ui;
+pub mod volumes;

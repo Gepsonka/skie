@@ -1,0 +1,11 @@
+# Stable options only: the toolchain is pinned in rust-toolchain.toml and CI runs
+# `cargo fmt --all --check`.
+edition = "2024"
+max_width = 100
+use_small_heuristics = "Default"
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true
+force_explicit_abi = true
+reorder_imports = true
+reorder_modules = true

@@ -1,0 +1,25 @@
+# Companion to [lints.clippy] in Cargo.toml.
+
+# Tests may unwrap, index and panic freely: a failure there is the point.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+allow-mixed-uninlined-format-args = false
+
+# Thresholds (defaults are looser).
+too-many-arguments-threshold = 7
+type-complexity-threshold = 250
+cognitive-complexity-threshold = 20
+too-many-lines-threshold = 120
+max-struct-bools = 3
+max-fn-params-bools = 2
+trivial-copy-size-limit = 16
+pass-by-value-size-limit = 128
+enum-variant-size-threshold = 200
+single-char-binding-names-threshold = 4
+excessive-nesting-threshold = 5
+avoid-breaking-exported-api = false
+msrv = "1.90"

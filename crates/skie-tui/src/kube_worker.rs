@@ -1,0 +1,548 @@
+//! The Kubernetes side of the engine bridge: a thread that runs `kubectl`.
+//!
+//! `kubectl` can take seconds (or time out), so it never shares a thread with the Podman worker.
+//! Nothing here talks to a cluster until a [`KubeCommand`] asks it to, and every command names
+//! its context explicitly, so kubectl's implicit "current context" is never used.
+
+use std::env;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+use skie_kube::kubeconfig::{Kubeconfig, config_paths};
+use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
+use skie_kube::{Kubectl, ResourceKind, Runner, Target};
+
+use crate::engine::{Msg, Reporter};
+
+/// Log lines fetched for a pod.
+const LOG_TAIL: u32 = 500;
+
+/// One list request: which cluster, which namespace (`None` is all of them), which kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KubeQuery {
+    /// The kubeconfig context to talk to.
+    pub context: String,
+    /// The namespace to list, or every namespace.
+    pub namespace: Option<String>,
+    /// What to list.
+    pub kind: ResourceKind,
+}
+
+/// One object a command acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KubeObject {
+    /// What kind it is.
+    pub kind: ResourceKind,
+    /// The namespace it lives in (`None` for nodes and namespaces).
+    pub namespace: Option<String>,
+    /// Its name.
+    pub name: String,
+}
+
+/// Which text to fetch for an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextView {
+    /// `kubectl get -o yaml`.
+    Yaml,
+    /// `kubectl describe`, with events.
+    Describe,
+    /// A pod's recent logs.
+    Logs,
+}
+
+/// A request to the Kubernetes thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KubeCommand {
+    /// Read the kubeconfig (a disk read; no cluster is contacted).
+    LoadConfig,
+    /// List a context's namespaces, which also proves the cluster answers.
+    Connect {
+        /// The context to talk to.
+        context: String,
+    },
+    /// List objects.
+    List(KubeQuery),
+    /// Fetch text about one object; answered with a [`Msg::Inspect`] for `key`.
+    Text {
+        /// The context to talk to.
+        context: String,
+        /// The object.
+        object: KubeObject,
+        /// Which text.
+        view: TextView,
+        /// Identifies the answer; the viewer waiting for it uses the same key.
+        key: String,
+    },
+    /// Delete an object, then re-list `refresh`.
+    Delete {
+        /// The list to refresh afterwards.
+        refresh: KubeQuery,
+        /// What to delete.
+        object: KubeObject,
+    },
+    /// Scale a deployment, then re-list `refresh`.
+    Scale {
+        /// The list to refresh afterwards.
+        refresh: KubeQuery,
+        /// The deployment.
+        object: KubeObject,
+        /// The new replica count.
+        replicas: u32,
+    },
+    /// Rolling-restart a deployment, then re-list `refresh`.
+    Restart {
+        /// The list to refresh afterwards.
+        refresh: KubeQuery,
+        /// The deployment.
+        object: KubeObject,
+    },
+    /// Stop the thread.
+    Shutdown,
+}
+
+/// What a list request returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KubeItems {
+    /// Pods.
+    Pods(Vec<Pod>),
+    /// Deployments.
+    Deployments(Vec<Deployment>),
+    /// Services.
+    Services(Vec<Service>),
+    /// Nodes.
+    Nodes(Vec<Node>),
+    /// Namespaces.
+    Namespaces(Vec<Namespace>),
+}
+
+impl KubeItems {
+    /// How many objects there are.
+    pub const fn len(&self) -> usize {
+        match self {
+            Self::Pods(items) => items.len(),
+            Self::Deployments(items) => items.len(),
+            Self::Services(items) => items.len(),
+            Self::Nodes(items) => items.len(),
+            Self::Namespaces(items) => items.len(),
+        }
+    }
+
+    /// Whether there are none.
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Start the Kubernetes thread; it reports through `send` and stops on [`KubeCommand::Shutdown`]
+/// or when the returned sender is dropped.
+pub fn spawn(send: Arc<Reporter>) -> Sender<KubeCommand> {
+    let (commands, inbox) = mpsc::channel();
+    thread::spawn(move || run(&inbox, send.as_ref(), &Kubectl::new()));
+    commands
+}
+
+fn run<R: Runner>(inbox: &Receiver<KubeCommand>, send: &dyn Fn(Msg) -> bool, kubectl: &Kubectl<R>) {
+    while let Ok(command) = inbox.recv() {
+        if command == KubeCommand::Shutdown || !handle(kubectl, send, command) {
+            return;
+        }
+    }
+}
+
+/// Run one command and report. `false` means the UI is gone.
+fn handle<R: Runner>(
+    kubectl: &Kubectl<R>,
+    send: &dyn Fn(Msg) -> bool,
+    command: KubeCommand,
+) -> bool {
+    match command {
+        KubeCommand::Shutdown => false,
+        KubeCommand::LoadConfig => {
+            let paths = config_paths(env::var_os("KUBECONFIG").as_deref(), home_dir().as_deref());
+            let (config, warnings) = Kubeconfig::load_files(&paths);
+            send(Msg::KubeConfig {
+                contexts: config.contexts,
+                current: config.current_context,
+                warnings,
+                kubectl_installed: Kubectl::is_installed(),
+            })
+        }
+        KubeCommand::Connect { context } => {
+            let result = kubectl
+                .namespaces(&context)
+                .map_err(|error| error.to_string());
+            send(Msg::KubeNamespaces { context, result })
+        }
+        KubeCommand::List(query) => list_and_report(kubectl, send, query),
+        KubeCommand::Text {
+            context,
+            object,
+            view,
+            key,
+        } => {
+            let result = text(kubectl, &context, &object, view).map_err(|error| error.to_string());
+            send(Msg::Inspect {
+                resource: crate::engine::Resource::Kube,
+                id: key,
+                result,
+            })
+        }
+        KubeCommand::Delete { refresh, object } => {
+            let outcome = target(&refresh.context, &object)
+                .and_then(|target| kubectl.delete(&target, object.kind, &object.name));
+            act(
+                kubectl, send, &refresh, &object, "delete", "Deleted", outcome,
+            )
+        }
+        KubeCommand::Scale {
+            refresh,
+            object,
+            replicas,
+        } => {
+            let outcome = target(&refresh.context, &object)
+                .and_then(|target| kubectl.scale(&target, &object.name, replicas));
+            let verb = format!("Scaled to {replicas}:");
+            act(kubectl, send, &refresh, &object, "scale", &verb, outcome)
+        }
+        KubeCommand::Restart { refresh, object } => {
+            let outcome = target(&refresh.context, &object)
+                .and_then(|target| kubectl.restart(&target, &object.name));
+            act(
+                kubectl,
+                send,
+                &refresh,
+                &object,
+                "restart",
+                "Restarted",
+                outcome,
+            )
+        }
+    }
+}
+
+/// The user's home directory: `$HOME`, else `%USERPROFILE%` (Windows does not set `HOME`, which
+/// is all that `Kubeconfig::load` looks at).
+fn home_dir() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+fn target(context: &str, object: &KubeObject) -> skie_kube::Result<Target> {
+    Target::new(context, object.namespace.clone())
+}
+
+/// Report an action's outcome as a notice, then refresh the list it came from.
+fn act<R: Runner>(
+    kubectl: &Kubectl<R>,
+    send: &dyn Fn(Msg) -> bool,
+    refresh: &KubeQuery,
+    object: &KubeObject,
+    failed: &str,
+    done: &str,
+    outcome: skie_kube::Result<String>,
+) -> bool {
+    let notice = match outcome {
+        Ok(_) => Ok(format!(
+            "{done} {} {}",
+            object.kind.label().to_lowercase(),
+            object.name
+        )),
+        Err(error) => Err(format!(
+            "Could not {failed} {} {}: {error}",
+            object.kind.label().to_lowercase(),
+            object.name
+        )),
+    };
+    send(Msg::Done(notice)) && list_and_report(kubectl, send, refresh.clone())
+}
+
+fn list_and_report<R: Runner>(
+    kubectl: &Kubectl<R>,
+    send: &dyn Fn(Msg) -> bool,
+    query: KubeQuery,
+) -> bool {
+    let result = list(kubectl, &query).map_err(|error| error.to_string());
+    send(Msg::KubeItems { query, result })
+}
+
+fn list<R: Runner>(kubectl: &Kubectl<R>, query: &KubeQuery) -> skie_kube::Result<KubeItems> {
+    let target = Target::new(query.context.clone(), query.namespace.clone())?;
+    Ok(match query.kind {
+        ResourceKind::Pod => KubeItems::Pods(kubectl.pods(&target)?),
+        ResourceKind::Deployment => KubeItems::Deployments(kubectl.deployments(&target)?),
+        ResourceKind::Service => KubeItems::Services(kubectl.services(&target)?),
+        ResourceKind::Node => KubeItems::Nodes(kubectl.nodes(&query.context)?),
+        ResourceKind::Namespace => KubeItems::Namespaces(kubectl.namespaces(&query.context)?),
+    })
+}
+
+fn text<R: Runner>(
+    kubectl: &Kubectl<R>,
+    context: &str,
+    object: &KubeObject,
+    view: TextView,
+) -> skie_kube::Result<String> {
+    let target = target(context, object)?;
+    match view {
+        TextView::Yaml => kubectl.yaml(&target, object.kind, &object.name),
+        TextView::Describe => kubectl.describe(&target, object.kind, &object.name),
+        TextView::Logs => kubectl.logs(&target, &object.name, LOG_TAIL),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use skie_kube::{Kubectl, ResourceKind, Runner};
+
+    use super::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView, handle};
+    use crate::engine::{Msg, Resource};
+
+    /// Records the arguments kubectl was called with and answers from a script.
+    struct Fake {
+        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        reply: Result<String, String>,
+    }
+
+    impl Fake {
+        fn replying(reply: &str) -> Self {
+            Self {
+                calls: Arc::default(),
+                reply: Ok(reply.to_owned()),
+            }
+        }
+
+        fn failing(message: &str) -> Self {
+            Self {
+                calls: Arc::default(),
+                reply: Err(message.to_owned()),
+            }
+        }
+    }
+
+    impl Runner for Fake {
+        fn run(&self, args: &[String], _stdin: Option<&str>) -> skie_kube::Result<String> {
+            self.calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(args.to_vec());
+            self.reply
+                .clone()
+                .map_err(|stderr| skie_kube::Error::Command {
+                    command: args.join(" "),
+                    stderr,
+                })
+        }
+    }
+
+    fn collect(kubectl: &Kubectl<Fake>, command: KubeCommand) -> Vec<Msg> {
+        let sent = Mutex::new(Vec::new());
+        let alive = handle(
+            kubectl,
+            &|msg| {
+                sent.lock().expect("lock").push(msg);
+                true
+            },
+            command,
+        );
+        assert!(alive, "the reporter stays open");
+        sent.into_inner().expect("lock")
+    }
+
+    fn query(kind: ResourceKind) -> KubeQuery {
+        KubeQuery {
+            context: "dev".to_owned(),
+            namespace: Some("apps".to_owned()),
+            kind,
+        }
+    }
+
+    fn pod_object() -> KubeObject {
+        KubeObject {
+            kind: ResourceKind::Pod,
+            namespace: Some("apps".to_owned()),
+            name: "web-1".to_owned(),
+        }
+    }
+
+    const PODS: &str = r#"{"items":[{"metadata":{"name":"web-1","namespace":"apps","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"n1"},"status":{"phase":"Running","containerStatuses":[{"ready":true,"restartCount":2}]}}]}"#;
+
+    #[test]
+    fn connecting_lists_namespaces_for_the_named_context_only() {
+        let fake = Fake::replying(
+            r#"{"items":[{"metadata":{"name":"default"},"status":{"phase":"Active"}}]}"#,
+        );
+        let calls = Arc::clone(&fake.calls);
+        let kubectl = Kubectl::with_runner(fake);
+        let sent = collect(
+            &kubectl,
+            KubeCommand::Connect {
+                context: "dev".to_owned(),
+            },
+        );
+        let [Msg::KubeNamespaces { context, result }] = sent.as_slice() else {
+            panic!("expected one namespaces message: {sent:?}");
+        };
+        assert_eq!(context, "dev", "tagged with its context");
+        assert_eq!(result.as_ref().map(Vec::len), Ok(1), "one namespace");
+        let calls = calls.lock().expect("lock").clone();
+        assert!(
+            calls
+                .iter()
+                .all(|args| args.first().map(String::as_str) == Some("--context=dev")),
+            "every call pins the context: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn listing_pods_reports_them_with_the_query_they_answer() {
+        let kubectl = Kubectl::with_runner(Fake::replying(PODS));
+        let sent = collect(&kubectl, KubeCommand::List(query(ResourceKind::Pod)));
+        let [
+            Msg::KubeItems {
+                query: answered,
+                result,
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected one items message: {sent:?}");
+        };
+        assert_eq!(*answered, query(ResourceKind::Pod), "echoes the query");
+        let Ok(KubeItems::Pods(pods)) = result else {
+            panic!("expected pods: {result:?}");
+        };
+        assert_eq!(
+            (pods[0].name.as_str(), pods[0].restarts),
+            ("web-1", 2),
+            "parsed"
+        );
+    }
+
+    #[test]
+    fn a_failing_kubectl_becomes_an_error_message_not_a_panic() {
+        let kubectl = Kubectl::with_runner(Fake::failing("connection refused"));
+        let sent = collect(&kubectl, KubeCommand::List(query(ResourceKind::Pod)));
+        let [
+            Msg::KubeItems {
+                result: Err(message),
+                ..
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected an error: {sent:?}");
+        };
+        assert!(message.contains("connection refused"), "{message}");
+    }
+
+    #[test]
+    fn text_requests_answer_through_the_inspect_message_with_their_key() {
+        let kubectl = Kubectl::with_runner(Fake::replying("kind: Pod\n"));
+        let sent = collect(
+            &kubectl,
+            KubeCommand::Text {
+                context: "dev".to_owned(),
+                object: pod_object(),
+                view: TextView::Yaml,
+                key: "yaml:apps/web-1".to_owned(),
+            },
+        );
+        let [
+            Msg::Inspect {
+                resource,
+                id,
+                result,
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected an inspect message: {sent:?}");
+        };
+        assert_eq!(*resource, Resource::Kube, "kube text");
+        assert_eq!(id, "yaml:apps/web-1", "keyed");
+        assert_eq!(result.as_deref(), Ok("kind: Pod\n"), "the text");
+    }
+
+    #[test]
+    fn deleting_reports_a_notice_then_refreshes_the_list() {
+        let kubectl = Kubectl::with_runner(Fake::replying(PODS));
+        let sent = collect(
+            &kubectl,
+            KubeCommand::Delete {
+                refresh: query(ResourceKind::Pod),
+                object: pod_object(),
+            },
+        );
+        assert!(
+            matches!(sent.first(), Some(Msg::Done(Ok(text))) if text == "Deleted pod web-1"),
+            "{sent:?}"
+        );
+        assert!(
+            matches!(sent.get(1), Some(Msg::KubeItems { .. })),
+            "then the list: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_action_is_reported_and_the_list_is_refreshed_anyway() {
+        let kubectl = Kubectl::with_runner(Fake::failing("forbidden"));
+        let sent = collect(
+            &kubectl,
+            KubeCommand::Restart {
+                refresh: query(ResourceKind::Deployment),
+                object: KubeObject {
+                    kind: ResourceKind::Deployment,
+                    namespace: Some("apps".to_owned()),
+                    name: "web".to_owned(),
+                },
+            },
+        );
+        assert!(
+            matches!(sent.first(), Some(Msg::Done(Err(text))) if text.contains("Could not restart deployment web") && text.contains("forbidden")),
+            "{sent:?}"
+        );
+        assert_eq!(
+            sent.len(),
+            2,
+            "the list follows so the screen shows the truth"
+        );
+    }
+
+    #[test]
+    fn scaling_rejects_absurd_counts_without_asking_the_cluster() {
+        let fake = Fake::replying("");
+        let calls = Arc::clone(&fake.calls);
+        let kubectl = Kubectl::with_runner(fake);
+        let sent = collect(
+            &kubectl,
+            KubeCommand::Scale {
+                refresh: query(ResourceKind::Deployment),
+                object: KubeObject {
+                    kind: ResourceKind::Deployment,
+                    namespace: Some("apps".to_owned()),
+                    name: "web".to_owned(),
+                },
+                replicas: 1_000_000,
+            },
+        );
+        assert!(matches!(sent.first(), Some(Msg::Done(Err(_)))), "{sent:?}");
+        let calls = calls.lock().expect("lock").len();
+        assert!(
+            calls <= 1,
+            "only the refresh may have reached kubectl, got {calls} calls"
+        );
+    }
+
+    #[test]
+    fn shutdown_ends_the_loop() {
+        let kubectl = Kubectl::with_runner(Fake::replying(""));
+        assert!(
+            !handle(&kubectl, &|_| true, KubeCommand::Shutdown),
+            "false means stop"
+        );
+    }
+}

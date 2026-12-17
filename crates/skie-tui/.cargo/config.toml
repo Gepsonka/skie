@@ -1,0 +1,5 @@
+[alias]
+# The exact lint gate CI runs; use it before pushing. Not `--locked`: the lockfile depends on the
+# sibling skie checkout (see Cargo.toml), which differs between machines.
+lint = "clippy --workspace --all-targets --all-features -- -D warnings"
+check-all = "check --workspace --all-targets --all-features"
