@@ -26,6 +26,7 @@ pub struct NetworkSpec {
 }
 
 impl NetworkSpec {
+    #[must_use]
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         m.insert("name".into(), json!(self.name));
@@ -67,6 +68,12 @@ pub struct PrunedNetwork {
 }
 
 impl Client {
+    /// Creates a network from `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn create_network(&self, spec: &NetworkSpec) -> Result<Network> {
         let body = serde_json::to_vec(&spec.to_json())?;
         let resp = self.send("POST", "/libpod/networks/create", Some(&body))?;
@@ -74,17 +81,32 @@ impl Client {
     }
 
     /// Pretty-printed `podman network inspect` JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the inspect response is not valid JSON.
     pub fn inspect_network(&self, name: &str) -> Result<String> {
         let value: Value = self.get_json(&format!("/libpod/networks/{}/json", url_encode(name)))?;
         Ok(serde_json::to_string_pretty(&value)?)
     }
 
     /// Removes every network no container uses (the default network is never removed).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn prune_networks(&self) -> Result<Vec<PrunedNetwork>> {
         self.prune_networks_where(None)
     }
 
     /// Like [`Client::prune_networks`], optionally limited to networks carrying `label`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn prune_networks_where(&self, label: Option<&str>) -> Result<Vec<PrunedNetwork>> {
         let resp = self.send(
             "POST",
@@ -106,6 +128,11 @@ impl Client {
     }
 
     /// Containers (running or not) attached to the network.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn containers_on_network(&self, name: &str) -> Result<Vec<Container>> {
         let filters = json!({ "network": [name] }).to_string();
         self.get_json(&format!(
@@ -116,6 +143,7 @@ impl Client {
 }
 
 /// Loose CIDR check (`10.89.0.0/24`, `fd00::/64`) so typos are caught before the round trip.
+#[must_use]
 pub fn is_cidr(s: &str) -> bool {
     let Some((addr, prefix)) = s.split_once('/') else {
         return false;

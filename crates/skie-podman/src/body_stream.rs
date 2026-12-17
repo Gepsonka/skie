@@ -5,6 +5,7 @@
 //! This module is intentionally self-contained so it does not depend on `http.rs` internals.
 
 use std::{
+    fmt::Write as _,
     fs::File,
     io::{self, Read as _, Write as _},
     path::Path,
@@ -17,13 +18,13 @@ use crate::{
 };
 
 /// The request body of a streaming call.
-pub(crate) enum Payload {
+pub enum Payload {
     Empty,
     /// A `application/x-tar` body read from the start of a file (`len` bytes).
     Tar(File, u64),
 }
 
-pub(crate) struct StreamRequest<'a> {
+pub struct StreamRequest<'a> {
     pub method: &'a str,
     /// Request target including the API version prefix and query string.
     pub target: &'a str,
@@ -35,7 +36,7 @@ pub(crate) struct StreamRequest<'a> {
 
 /// Sends the request and feeds the *decoded* body of a 2xx response to `on_body` as it arrives.
 /// A non-2xx response is read to the end and returned as [`Error::Api`].
-pub(crate) fn stream(
+pub fn stream(
     socket: &Path,
     mut req: StreamRequest<'_>,
     on_body: &mut dyn FnMut(&[u8]),
@@ -99,13 +100,16 @@ fn send_request(conn: &mut transport::Conn, req: &mut StreamRequest<'_>) -> io::
         req.method, req.target
     );
     for (name, value) in req.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = write!(head, "{name}: {value}\r\n");
     }
     match &req.payload {
         Payload::Empty => head.push_str("Content-Length: 0\r\n\r\n"),
-        Payload::Tar(_, len) => head.push_str(&format!(
-            "Content-Type: application/x-tar\r\nContent-Length: {len}\r\n\r\n"
-        )),
+        Payload::Tar(_, len) => {
+            let _ = write!(
+                head,
+                "Content-Type: application/x-tar\r\nContent-Length: {len}\r\n\r\n"
+            );
+        }
     }
     conn.write_all(head.as_bytes())?;
     if let Payload::Tar(file, len) = &mut req.payload {
@@ -116,7 +120,7 @@ fn send_request(conn: &mut transport::Conn, req: &mut StreamRequest<'_>) -> io::
 
 /// Parses the status line + headers, then decodes the body according to its framing.
 #[derive(Default)]
-pub(crate) struct ResponseReader {
+pub struct ResponseReader {
     head: Vec<u8>,
     pub status: Option<u16>,
     body: Option<BodyDecoder>,
@@ -189,7 +193,7 @@ impl ResponseReader {
 }
 
 #[derive(Default)]
-pub(crate) struct ChunkedDecoder {
+pub struct ChunkedDecoder {
     state: ChunkState,
     line: Vec<u8>,
 }

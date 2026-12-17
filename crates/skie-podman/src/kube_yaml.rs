@@ -9,6 +9,11 @@ use crate::{
 impl Client {
     /// Kubernetes YAML for the pod or container `name` (name or id). With `service`, a matching
     /// `Service` document is included for published ports.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, or [`Error::Api`] with Podman's
+    /// message if it answers with a non-2xx status (e.g. no such pod or container).
     pub fn generate_kube_yaml(&self, name: &str, service: bool) -> Result<String> {
         let target = format!(
             "{API_PREFIX}/libpod/generate/kube?names={}&service={service}",

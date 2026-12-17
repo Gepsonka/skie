@@ -57,6 +57,11 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// Every installed quadlet with its current state.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the shell cannot be started, `podman quadlet list` fails, or its JSON cannot be
+    /// parsed.
     pub fn list(&self) -> Result<Vec<Quadlet>> {
         let out = self
             .shell
@@ -66,6 +71,11 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// The quadlet file's text.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad file name; otherwise fails if the shell cannot be started or
+    /// the file cannot be read (e.g. it does not exist).
     pub fn read(&self, name: &str) -> Result<String> {
         self.shell
             .sh(&format!("cat {}", Self::file(name)?), None)?
@@ -74,6 +84,11 @@ impl<S: Shell> Quadlets<S> {
 
     /// Writes (creating or replacing) a quadlet and reloads systemd so it takes effect.
     /// With `create_only`, refuses to overwrite an existing file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad file name; otherwise fails if the shell cannot be started, the
+    /// file exists and `create_only` is set, or writing it or reloading systemd fails.
     pub fn save(&self, name: &str, content: &str, create_only: bool) -> Result<()> {
         let file = Self::file(name)?;
         let guard = if create_only {
@@ -100,6 +115,11 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// Stops the quadlet's unit (best effort), deletes the file and reloads systemd.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad file or unit name; otherwise fails if the shell cannot be
+    /// started, or deleting the file or reloading systemd fails.
     pub fn remove(&self, name: &str, unit: &str) -> Result<()> {
         let file = Self::file(name)?;
         let unit = Self::unit(unit)?;
@@ -114,6 +134,12 @@ impl<S: Shell> Quadlets<S> {
             .map(drop)
     }
 
+    /// Starts, stops or restarts the unit.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad unit name; otherwise fails if the shell cannot be started or
+    /// `systemctl` exits non-zero (e.g. the unit failed to start).
     pub fn act(&self, unit: &str, action: UnitAction) -> Result<()> {
         self.shell
             .sh(
@@ -125,6 +151,10 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// `systemctl status`, which exits non-zero for inactive units; the text is what matters.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad unit name, or if the shell cannot be started.
     pub fn status(&self, unit: &str) -> Result<String> {
         let out = self.shell.sh(
             &format!(
@@ -137,6 +167,10 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// The last `lines` lines of the unit's journal.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad unit name, or if the shell cannot be started.
     pub fn logs(&self, unit: &str, lines: u32) -> Result<String> {
         let out = self.shell.sh(
             &format!(
@@ -157,6 +191,11 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// The systemd unit Podman generates from the quadlet (what actually runs).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the shell cannot be started, or [`Error::Failed`] with the generator's complaint
+    /// when it produced no such unit.
     pub fn generated_unit(&self, unit: &str) -> Result<String> {
         let out = self.dry_run()?;
         extract_unit(&out, unit).ok_or_else(|| {
@@ -170,6 +209,10 @@ impl<S: Shell> Quadlets<S> {
     }
 
     /// Problems Podman's own generator reports for `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for a bad file name, or if the shell cannot be started.
     pub fn diagnostics(&self, name: &str) -> Result<Vec<String>> {
         validate_name(name)?;
         Ok(generator_errors(&self.dry_run()?, name))

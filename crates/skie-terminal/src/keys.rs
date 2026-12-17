@@ -6,6 +6,7 @@ use crate::emulator::Modes;
 
 /// Encodes `ks`, or returns `None` when it should not reach the program (Cmd shortcuts,
 /// bare modifier presses, keys with no terminal meaning).
+#[must_use]
 pub fn encode(ks: &Keystroke, modes: Modes) -> Option<Vec<u8>> {
     let m = ks.modifiers;
     if m.platform || m.function && ks.key_char.is_none() && !is_named_key(&ks.key) {
@@ -166,6 +167,7 @@ fn ss3_key(key: &str) -> Option<char> {
 
 /// Wraps pasted text for the program: bracketed-paste markers when it asked for them, and
 /// bare `\n` turned into `\r` the way a terminal types Enter.
+#[must_use]
 pub fn paste_bytes(text: &str, modes: Modes) -> Vec<u8> {
     let body = text.replace("\r\n", "\r").replace('\n', "\r");
     if modes.bracketed_paste {

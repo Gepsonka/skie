@@ -4,8 +4,17 @@
 // Debug builds keep the console so `eprintln!` diagnostics stay visible during development.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// `gpui::actions!` with `Eq` added to each action: gpui derives only `PartialEq`, which
+/// `clippy::derive_partial_eq_without_eq` rejects.
+macro_rules! actions_eq {
+    ($namespace:path, [$($name:ident),* $(,)?]) => {
+        ::gpui::actions!($namespace, [$(#[derive(Eq)] $name),*]);
+    };
+}
+
 mod a11y;
 mod app;
+mod assets;
 mod background;
 mod compose;
 mod docker;
@@ -44,13 +53,13 @@ mod volumes;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, point, prelude::*, px, size,
+    WindowOptions, point, prelude::*, px, size,
 };
 use gpui_component::Root;
 
 use crate::{app::Skie, background::Core, engine::Engine, extensions::Extensions};
 
-actions!(skie, [Quit]);
+actions_eq!(skie, [Quit]);
 
 /// Opens the main window onto the shared engine and extension host. The engine outlives any one
 /// window, so closing and reopening it loses nothing.
@@ -67,6 +76,8 @@ pub(crate) fn open_main_window(cx: &mut App) {
                 // Centred in the 34px `TitleBar`.
                 traffic_light_position: Some(point(px(9.), px(9.))),
             }),
+            // Linux: no window-manager frame; Skie's title bar is the only one.
+            window_decorations: titlebar::window_decorations(),
             ..Default::default()
         },
         move |window, cx| {
@@ -84,7 +95,7 @@ pub(crate) fn open_main_window(cx: &mut App) {
 fn main() {
     // Panics are always logged locally (~/.skie/crashes); nothing is uploaded.
     skie_release::crash::install(env!("CARGO_PKG_VERSION"));
-    let app = Application::new().with_assets(gpui_component_assets::Assets);
+    let app = Application::new().with_assets(assets::Assets);
     // Clicking the dock icon with no window open brings one back.
     app.on_reopen(background::show_window);
     app.run(|cx: &mut App| {

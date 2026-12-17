@@ -4,7 +4,7 @@
 //! form structs below; rendering is `impl Skie` like the other pages.
 
 use crate::ui::Clickable as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     ClickEvent, Context, Div, Entity, FontWeight, PathPromptOptions, Stateful, Window, div,
@@ -47,7 +47,7 @@ fn field(title: &str, help: &str, input: &Entity<InputState>) -> Div {
         .flex_col()
         .gap_1()
         .child(label(title))
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .child(hint(help))
 }
 
@@ -59,8 +59,8 @@ fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Statef
         .py_1()
         .rounded_md()
         .text_xs()
-        .clickable()
-        .border_1()
+        .clickable_outlined()
+        .border_2()
         .border_color(if selected {
             theme::accent()
         } else {
@@ -71,10 +71,20 @@ fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Statef
         } else {
             theme::surface_hover()
         })
+        // A filled chip needs the label colour that goes with the fill (black on pastel neon).
+        .when(selected, |d| d.text_color(theme::on_accent()))
+        .when(theme::is_neon() && !selected, |d| {
+            d.bg(gpui::rgba(0)).text_color(theme::text_dim())
+        })
+        .when(theme::is_neon(), |d| d.rounded(px(9.)))
         .hover(|s| s.border_color(theme::accent_hover()))
         .child(text.to_owned())
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a fraction clamped to 0..=1 fits f32 (only precision is lost)"
+)]
 fn progress_bar(fraction: Option<f64>, color: gpui::Rgba) -> Div {
     let bar = div()
         .flex_1()
@@ -579,7 +589,7 @@ impl Skie {
         }
     }
 
-    pub fn submit_push(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn submit_push(&self, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.ops_form else { return };
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let destination = read(&form.destination);
@@ -820,7 +830,7 @@ impl BuildForm {
 
 impl Skie {
     /// Opens the native folder chooser and fills in the build context.
-    pub fn pick_build_folder(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn pick_build_folder(window: &Window, cx: &Context<'_, Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -832,7 +842,7 @@ impl Skie {
                 && let Some(path) = paths.into_iter().next()
             {
                 this.update_in(cx, |this, window, cx| {
-                    this.set_build_context(path, window, cx);
+                    this.set_build_context(&path, window, cx);
                 })
                 .ok();
             }
@@ -840,12 +850,7 @@ impl Skie {
         .detach();
     }
 
-    fn set_build_context(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn set_build_context(&self, path: &Path, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.build_form else { return };
         form.context.update(cx, |s, cx| {
             s.set_value(path.display().to_string(), window, cx);
@@ -874,7 +879,7 @@ impl Skie {
         cx.notify();
     }
 
-    pub fn submit_build(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn submit_build(&self, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.build_form else { return };
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let spec = (|| -> Result<BuildSpec, String> {
@@ -923,14 +928,14 @@ impl Skie {
             (Some(view), _) => {
                 let view = view.clone();
                 let scroll = t.build_scroll.clone();
-                self.build_log(&view, &scroll, cx)
+                Self::build_log(&view, &scroll, cx)
             }
-            (None, Some(form)) => self.build_form_page(form, cx),
+            (None, Some(form)) => Self::build_form_page(form, cx),
             (None, None) => page("Build image", None, div(), empty("Nothing to build", "")),
         }
     }
 
-    fn build_form_page(&self, form: &BuildForm, cx: &Context<'_, Self>) -> Div {
+    fn build_form_page(form: &BuildForm, cx: &Context<'_, Self>) -> Div {
         let actions = div()
             .flex()
             .gap_2()
@@ -955,11 +960,11 @@ impl Skie {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&form.context)))
+                    .child(div().flex_1().child(Input::new(&form.context).border_2()))
                     .child(
                         button("build-browse", "Choose folder…", Kind::Subtle, false).on_click(
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.pick_build_folder(window, cx);
+                            cx.listener(|_, _: &ClickEvent, window, cx| {
+                                Self::pick_build_folder(window, cx);
                             }),
                         ),
                     ),
@@ -1025,7 +1030,6 @@ impl Skie {
     }
 
     fn build_log(
-        &self,
         view: &crate::transfers::BuildView,
         scroll: &gpui::ScrollHandle,
         cx: &Context<'_, Self>,

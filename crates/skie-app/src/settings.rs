@@ -12,7 +12,7 @@ use std::{
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, Render, Subscription,
-    Window, WindowAppearance, div, prelude::*,
+    Window, WindowAppearance, div, prelude::*, px,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -38,28 +38,33 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+    /// Black surfaces with pastel neon accents and outlined controls.
+    #[serde(rename = "pastel-neon")]
+    PastelNeon,
 }
 
 impl Appearance {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+    pub const ALL: [Self; 4] = [Self::System, Self::Light, Self::Dark, Self::PastelNeon];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
+            Self::PastelNeon => "Pastel neon",
         }
     }
 
-    /// Whether the dark palette applies, given what the OS currently reports.
-    pub const fn is_dark(self, system: WindowAppearance) -> bool {
+    /// The palette to use, given what the OS currently reports.
+    pub const fn palette(self, system: WindowAppearance) -> theme::Palette {
         match self {
-            Self::Dark => true,
-            Self::Light => false,
-            Self::System => matches!(
-                system,
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            Self::Dark => theme::Palette::Dark,
+            Self::Light => theme::Palette::Light,
+            Self::PastelNeon => theme::Palette::Neon,
+            Self::System => match system {
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => theme::Palette::Dark,
+                WindowAppearance::Light | WindowAppearance::VibrantLight => theme::Palette::Light,
+            },
         }
     }
 }
@@ -69,7 +74,9 @@ impl Appearance {
 pub struct Proxy {
     pub http: String,
     pub https: String,
-    pub no_proxy: String,
+    /// Hosts that bypass the proxy (`NO_PROXY`).
+    #[serde(rename = "no_proxy")]
+    pub bypass: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,13 +129,15 @@ impl Settings {
     /// Reads settings from `path`. A missing or unparsable file yields the defaults (a corrupt
     /// file is reported on stderr and left in place until the next save).
     pub fn load_from(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                eprintln!("skie: ignoring invalid {}: {e}", path.display());
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
+        std::fs::read_to_string(path).map_or_else(
+            |_| Self::default(),
+            |text| {
+                serde_json::from_str(&text).unwrap_or_else(|e| {
+                    eprintln!("skie: ignoring invalid {}: {e}", path.display());
+                    Self::default()
+                })
+            },
+        )
     }
 
     /// Writes settings atomically (temp file + rename) as pretty JSON.
@@ -161,7 +170,7 @@ impl Settings {
         for (name, value) in [
             ("HTTP_PROXY", &self.proxy.http),
             ("HTTPS_PROXY", &self.proxy.https),
-            ("NO_PROXY", &self.proxy.no_proxy),
+            ("NO_PROXY", &self.proxy.bypass),
         ] {
             if let Some(v) = non_empty(value) {
                 env.push((name.to_owned(), v.to_owned()));
@@ -209,9 +218,10 @@ pub fn init_at(cx: &mut App, path: Option<PathBuf>) {
     apply_overrides(&settings);
     cx.set_global(Store { settings, path });
     // The window doesn't exist yet; `apply_appearance` runs again once it does.
-    let dark = get(cx).appearance.is_dark(cx.window_appearance());
-    theme::set_dark(dark);
-    Theme::change(mode(dark), None, cx);
+    let palette = get(cx).appearance.palette(cx.window_appearance());
+    theme::set_palette(palette);
+    Theme::change(mode(palette.is_dark()), None, cx);
+    theme::apply_to_components(cx);
     crate::a11y::apply_to_theme(cx);
 }
 
@@ -252,9 +262,10 @@ pub fn apply_overrides(settings: &Settings) {
 /// Resolves the appearance preference (consulting the OS for "System") and switches both Skie's
 /// palette and gpui-component's theme.
 pub fn apply_appearance(window: &mut Window, cx: &mut App) {
-    let dark = get(cx).appearance.is_dark(window.appearance());
-    theme::set_dark(dark);
-    Theme::change(mode(dark), Some(window), cx);
+    let palette = get(cx).appearance.palette(window.appearance());
+    theme::set_palette(palette);
+    Theme::change(mode(palette.is_dark()), Some(window), cx);
+    theme::apply_to_components(cx);
     crate::a11y::apply_to_theme(cx);
 }
 
@@ -268,6 +279,8 @@ pub struct SettingsView {
     no_proxy: Entity<InputState>,
     /// Why the last background change (login item) didn't apply, if it didn't.
     background_note: Option<String>,
+    /// How this copy of Skie updates itself (worked out once, in the background).
+    update_method: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -296,12 +309,7 @@ impl SettingsView {
         );
         let http = input(window, cx, &s.proxy.http, "http://proxy.example.com:3128");
         let https = input(window, cx, &s.proxy.https, "http://proxy.example.com:3128");
-        let no_proxy = input(
-            window,
-            cx,
-            &s.proxy.no_proxy,
-            "localhost,127.0.0.1,.internal",
-        );
+        let no_proxy = input(window, cx, &s.proxy.bypass, "localhost,127.0.0.1,.internal");
 
         let subs = [&podman, &socket, &http, &https, &no_proxy]
             .into_iter()
@@ -317,6 +325,22 @@ impl SettingsView {
             })
             .collect();
 
+        // Detecting the install kind may ask dpkg/rpm, so keep it off the UI thread.
+        cx.spawn(async move |this, cx| {
+            let method = cx
+                .background_executor()
+                .spawn(async {
+                    skie_release::autoupdate::describe(&skie_release::autoupdate::detect())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.update_method = Some(method);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+
         Self {
             engine,
             podman,
@@ -325,12 +349,13 @@ impl SettingsView {
             https,
             no_proxy,
             background_note: None,
+            update_method: None,
             _subs: subs,
         }
     }
 
     /// Copies the input boxes into the persisted settings.
-    fn sync_inputs(&mut self, cx: &mut Context<'_, Self>) {
+    fn sync_inputs(&self, cx: &mut Context<'_, Self>) {
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let (podman, socket) = (read(&self.podman), read(&self.socket));
         let (http, https, no_proxy) = (read(&self.http), read(&self.https), read(&self.no_proxy));
@@ -340,14 +365,14 @@ impl SettingsView {
             s.proxy = Proxy {
                 http,
                 https,
-                no_proxy,
+                bypass: no_proxy,
             };
         });
         cx.notify();
     }
 
     /// Re-applies binary/proxy/socket overrides and reconnects to the engine.
-    fn apply_engine(&mut self, cx: &mut Context<'_, Self>) {
+    fn apply_engine(&self, cx: &mut Context<'_, Self>) {
         let settings = get(cx).clone();
         apply_overrides(&settings);
         self.engine.update(cx, Engine::reconnect);
@@ -404,13 +429,67 @@ fn toggle(
                         .child(hint.to_owned()),
                 ),
         )
-        .child(
-            div().flex_none().debug_selector(move || selector).child(
-                Switch::new(eid(id.to_owned()))
-                    .checked(on)
-                    .on_click(handler),
-            ),
-        )
+        .child(div().flex_none().debug_selector(move || selector).map(|d| {
+            if theme::is_neon() {
+                d.child(neon_switch(id, on, handler))
+            } else {
+                d.child(
+                    Switch::new(eid(id.to_owned()))
+                        .checked(on)
+                        .on_click(handler),
+                )
+            }
+        }))
+}
+
+/// Pastel neon's switch: a 2px outline with a grey knob when off, a mint fill with a black knob
+/// when on. gpui-component's `Switch` cannot draw an outline or a per-state knob colour.
+fn neon_switch(
+    id: &str,
+    on: bool,
+    handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(eid(id.to_owned()))
+        .flex()
+        .items_center()
+        .when(on, Styled::justify_end)
+        .w(px(48.))
+        .h(px(28.))
+        .px(px(3.))
+        .rounded_full()
+        .border_2()
+        .clickable_outlined()
+        .when(on, |d| {
+            d.bg(theme::green())
+                .border_color(theme::green())
+                .shadow(ui::glow(theme::green()))
+        })
+        .when(!on, |d| d.border_color(theme::border_strong()))
+        .child(div().size(px(18.)).rounded_full().bg(if on {
+            theme::on_accent()
+        } else {
+            theme::gray()
+        }))
+        .on_click(move |_, window, cx| handler(&!on, window, cx))
+}
+
+/// The frame around a row of [`chip`]s: pastel neon draws them as one segmented control (a 2px
+/// outline on the page background); the other themes space them apart.
+fn chip_group() -> Div {
+    let mut d = div().flex().flex_wrap();
+    if theme::is_neon() {
+        // Hug the segments instead of stretching across the card.
+        d.style().align_self = Some(gpui::AlignSelf::FlexStart);
+        d.gap_1()
+            .p(px(3.))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(theme::border())
+            .bg(theme::bg())
+    } else {
+        d.gap_2()
+    }
 }
 
 /// A selectable pill, used for single-choice settings.
@@ -423,14 +502,28 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
         .py_1()
         .rounded_md()
         .text_xs()
-        .clickable()
-        .border_1()
+        .clickable_outlined()
+        .border_2()
         .when(selected, |d| {
             d.bg(theme::accent())
                 .border_color(theme::accent())
                 .text_color(theme::on_accent())
         })
-        .when(!selected, |d| {
+        .when(theme::is_neon(), |d| {
+            // A segment of the group's outline: no border of its own until focused.
+            d.rounded(px(9.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| {
+                    if selected {
+                        d.shadow(ui::glow(theme::accent()))
+                    } else {
+                        d.border_color(gpui::rgba(0))
+                            .text_color(theme::text_dim())
+                            .hover(|s| s.bg(theme::row_hover()).text_color(theme::text()))
+                    }
+                })
+        })
+        .when(!selected && !theme::is_neon(), |d| {
             d.bg(theme::surface())
                 .border_color(theme::border())
                 .text_color(theme::text())
@@ -440,13 +533,15 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
 }
 
 fn section(title: &str, hint: &str) -> Div {
-    card().gap_3().child(
+    let neon = theme::is_neon();
+    card().gap_3().when(neon, Styled::gap_4).child(
         div()
             .flex()
             .flex_col()
             .gap_0p5()
             .child(
                 div()
+                    .when(neon, Styled::text_lg)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
@@ -470,15 +565,70 @@ fn field(label: &str, input: &Entity<InputState>, note: Option<(String, gpui::Rg
                 .text_color(theme::text_dim())
                 .child(label.to_owned()),
         )
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+}
+
+impl SettingsView {
+    /// The "Updates" card: the opt-in update check and automatic updates.
+    fn updates_section(&self, cx: &Context<'_, Self>) -> Div {
+        // Update preferences live in ~/.skie/privacy.json (skie_release::Prefs), not settings.json.
+        let prefs = skie_release::Prefs::load();
+        let pref_toggle = |id: &'static str,
+                           label: &str,
+                           hint: &str,
+                           on: bool,
+                           set: fn(&mut skie_release::Prefs, bool)| {
+            toggle(
+                id,
+                label,
+                hint,
+                on,
+                cx.listener(move |_, checked: &bool, _, cx| {
+                    let mut prefs = skie_release::Prefs::load();
+                    set(&mut prefs, *checked);
+                    if let Err(e) = prefs.save() {
+                        eprintln!("skie: saving update preferences: {e}");
+                    }
+                    cx.notify();
+                }),
+            )
+        };
+        section(
+            "Updates",
+            "Skie asks GitHub for a newer release when it starts. Nothing is sent about you.",
+        )
+        .child(pref_toggle(
+            "upd-check",
+            "Check for updates",
+            "Shows a notice when a newer version is released.",
+            prefs.check_updates,
+            |p, v| p.check_updates = v,
+        ))
+        .child(pref_toggle(
+            "upd-auto",
+            "Install updates automatically",
+            "Downloads the new version in the background, checks it is signed by the Skie release key, and installs it when you restart or quit.",
+            prefs.auto_update,
+            |p, v| {
+                p.auto_update = v;
+                // Installing updates implies looking for them.
+                p.check_updates |= v;
+            },
+        ))
+        .children(
+            self.update_method
+                .clone()
+                .map(|m| div().text_xs().text_color(theme::text_dim()).child(m)),
+        )
+    }
 }
 
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let s = get(cx).clone();
 
-        let appearance = div().flex().gap_2().children(Appearance::ALL.map(|a| {
+        let appearance = chip_group().children(Appearance::ALL.map(|a| {
             chip(
                 format!("appearance-{}", a.label()),
                 a.label(),
@@ -491,33 +641,26 @@ impl Render for SettingsView {
             }))
         }));
 
-        let poll = div()
-            .flex()
-            .gap_2()
-            .children(Settings::POLL_CHOICES.map(|secs| {
-                chip(
-                    format!("poll-{secs}"),
-                    &format!("{secs}s"),
-                    s.poll_interval_secs == secs,
-                )
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    update(cx, |s| s.poll_interval_secs = secs);
-                    cx.notify();
-                }))
-            }));
+        let poll = chip_group().children(Settings::POLL_CHOICES.map(|secs| {
+            chip(
+                format!("poll-{secs}"),
+                &format!("{secs}s"),
+                s.poll_interval_secs == secs,
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                update(cx, |s| s.poll_interval_secs = secs);
+                cx.notify();
+            }))
+        }));
 
-        let startup = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(Page::ALL.map(|p| {
-                chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        update(cx, |s| p.slug().clone_into(&mut s.startup_page));
-                        cx.notify();
-                    }),
-                )
-            }));
+        let startup = chip_group().children(Page::ALL.map(|p| {
+            chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    update(cx, |s| p.slug().clone_into(&mut s.startup_page));
+                    cx.notify();
+                }),
+            )
+        }));
 
         let bg_toggle =
             |id: &'static str, label: &str, hint: &str, on: bool, set: fn(&mut Settings, bool)| {
@@ -586,6 +729,8 @@ impl Render for SettingsView {
                     .map(|n| div().text_xs().text_color(theme::red()).child(n)),
             );
 
+        let updates = self.updates_section(cx);
+
         let podman_note = match (s.podman_path_override(), machine::find_podman()) {
             (Some(want), Some(found)) if found == want => {
                 Some((format!("Using {}", found.display()), theme::green()))
@@ -635,6 +780,7 @@ impl Render for SettingsView {
                     .child(appearance),
             )
             .child(background)
+            .child(updates)
             .child(
                 section(
                     "Podman engine",
@@ -711,7 +857,7 @@ mod tests {
             proxy: Proxy {
                 http: "http://proxy:3128".into(),
                 https: String::new(),
-                no_proxy: "localhost".into(),
+                bypass: "localhost".into(),
             },
             poll_interval_secs: 10,
             startup_page: "containers".into(),
@@ -754,7 +900,7 @@ mod tests {
     fn proxy_env_sets_both_cases_and_skips_blanks() {
         let mut s = Settings::default();
         s.proxy.http = " http://p:1 ".into();
-        s.proxy.no_proxy = "   ".into();
+        s.proxy.bypass = "   ".into();
         let env = s.proxy_env();
         assert!(env.contains(&("HTTP_PROXY".into(), "http://p:1".into())));
         assert!(env.contains(&("http_proxy".into(), "http://p:1".into())));
@@ -785,10 +931,37 @@ mod tests {
 
     #[test]
     fn appearance_resolves_against_the_os() {
-        assert!(Appearance::Dark.is_dark(WindowAppearance::Light));
-        assert!(!Appearance::Light.is_dark(WindowAppearance::Dark));
-        assert!(Appearance::System.is_dark(WindowAppearance::Dark));
-        assert!(Appearance::System.is_dark(WindowAppearance::VibrantDark));
-        assert!(!Appearance::System.is_dark(WindowAppearance::Light));
+        use theme::Palette;
+        assert_eq!(
+            Appearance::Dark.palette(WindowAppearance::Light),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::Light.palette(WindowAppearance::Dark),
+            Palette::Light
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::Dark),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::VibrantDark),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::Light),
+            Palette::Light
+        );
+        // Pastel neon ignores the OS and is a dark theme.
+        assert_eq!(
+            Appearance::PastelNeon.palette(WindowAppearance::Light),
+            Palette::Neon
+        );
+        assert!(Palette::Neon.is_dark());
+        // Stored as "pastel-neon" in settings.json.
+        assert_eq!(
+            serde_json::to_string(&Appearance::PastelNeon).unwrap(),
+            "\"pastel-neon\""
+        );
     }
 }

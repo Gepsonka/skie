@@ -4,6 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
     clippy::indexing_slicing,
     reason = "`unit` is bounded by the loop condition on `UNITS.len()`"
 )]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "shown with one decimal; byte counts lose nothing visible above 2^53"
+)]
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
@@ -39,7 +43,7 @@ pub fn ago(unix: i64) -> String {
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     ago_from(now, unix)
 }
 

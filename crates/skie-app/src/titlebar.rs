@@ -1,10 +1,17 @@
 //! Minimal window chrome: a draggable bar with minimise, maximise/restore and close buttons.
 //!
-//! The window has no native frame (`appears_transparent`, see `open_main_window`), so this bar is
-//! the only way to move, minimise, maximise or close it.
+//! The window has no native frame on any platform, so this bar is the only way to move, minimise,
+//! maximise or close it. On macOS and Windows the title bar is made transparent
+//! (`appears_transparent`, see `open_main_window`); on Linux the window asks for client-side
+//! decorations (see [`window_decorations`]), so neither an X11 window manager nor a Wayland
+//! compositor draws a frame. gpui-component's `Root` then draws the rest of the frame: a thin
+//! border and shadow, and the invisible band around the window that resizes it from its edges and
+//! corners (dropped on edges that are tiled or maximised).
 //!
-//! * The empty part of the bar is a `WindowControlArea::Drag` region, which the platform treats as
-//!   the caption: dragging moves the window and double-clicking maximises or restores it.
+//! * The empty part of the bar is the caption: dragging moves the window and double-clicking
+//!   maximises or restores it. On Windows it is a `WindowControlArea::Drag` region, which the OS
+//!   handles; gpui ignores control areas on Linux, so there the bar asks the window manager to
+//!   move the window itself (and right-clicking opens the window manager's window menu).
 //! * On Windows and Linux the three buttons are ordinary client-area elements that call the
 //!   window methods directly. (Marking them as non-client control areas would route their clicks
 //!   through the OS caption-button handling instead, which is harder to test and gives no benefit.)
@@ -14,8 +21,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{
     App, ClickEvent, Div, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rgba, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowControlArea, div, img, px,
+    MouseButton, ParentElement as _, Rgba, StatefulInteractiveElement as _, Styled as _, Window,
+    WindowControlArea, WindowDecorations, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Icon, IconName, Sizable as _};
 
@@ -35,6 +42,25 @@ const HEIGHT: f32 = 34.;
 /// Room for the macOS traffic lights; elsewhere a small inset for the title.
 const TITLE_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 
+/// Whether the window manager is an X11 or Wayland one, where gpui leaves the caption to the app.
+const FREEDESKTOP: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
+/// The decorations to ask for when the window opens.
+///
+/// On Linux and the BSDs: client-side, so the window manager draws no title bar of its own above
+/// Skie's. (gpui falls back to server-side only on X11 without a compositor, where the window
+/// cannot be transparent.) Elsewhere the option is not used.
+pub fn window_decorations() -> Option<WindowDecorations> {
+    window_decorations_on(std::env::consts::OS)
+}
+
+fn window_decorations_on(os: &str) -> Option<WindowDecorations> {
+    match os {
+        "macos" | "windows" => None,
+        _ => Some(WindowDecorations::Client),
+    }
+}
+
 pub fn title_bar(window: &Window) -> Div {
     let bar = div()
         .flex()
@@ -43,8 +69,8 @@ pub fn title_bar(window: &Window) -> Div {
         .w_full()
         .h(px(HEIGHT))
         .bg(theme::sidebar())
-        .border_b_1()
-        .border_color(theme::border())
+        .border_b_2()
+        .border_color(theme::divider())
         .child(
             div()
                 .id("title-drag")
@@ -58,7 +84,25 @@ pub fn title_bar(window: &Window) -> Div {
                 .text_sm()
                 .font_weight(FontWeight::BOLD)
                 .child(img(Arc::clone(&LOGO)).size(px(18.)).flex_none())
-                .child("Skie"),
+                .child("Skie")
+                .when(FREEDESKTOP, |drag| {
+                    drag
+                        // Moving with the button held starts the move, rather than pressing it,
+                        // so that a double-click still reaches the bar.
+                        .on_mouse_move(|event, window, _| {
+                            if event.dragging() {
+                                window.start_window_move();
+                            }
+                        })
+                        .on_click(|event, window, _| {
+                            if event.click_count() == 2 {
+                                window.zoom_window();
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Right, |event, window, _| {
+                            window.show_window_menu(event.position);
+                        })
+                }),
         );
     if cfg!(target_os = "macos") {
         return bar;
@@ -118,4 +162,23 @@ fn control(
         .hover(move |style| style.bg(bg_on_hover).text_color(text_on_hover))
         .on_click(on_click)
         .child(Icon::new(icon).small())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_asks_for_client_side_decorations() {
+        assert_eq!(
+            window_decorations_on("linux"),
+            Some(WindowDecorations::Client)
+        );
+        assert_eq!(
+            window_decorations_on("freebsd"),
+            Some(WindowDecorations::Client)
+        );
+        assert_eq!(window_decorations_on("macos"), None);
+        assert_eq!(window_decorations_on("windows"), None);
+    }
 }

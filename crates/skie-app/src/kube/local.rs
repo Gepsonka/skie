@@ -339,8 +339,8 @@ impl KubeView {
         };
         let state = self.local.state.as_ref().and_then(|s| s.as_ref().ok());
 
+        // Busy (or no known state yet): no buttons, via the final arm.
         let buttons: Vec<gpui::AnyElement> = match (busy, state, self.local.confirm) {
-            (true, ..) => vec![],
             (false, _, Some(Confirm::Restart)) => vec![
                 button(
                     "k8s-confirm-restart",

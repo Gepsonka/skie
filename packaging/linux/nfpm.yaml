@@ -14,7 +14,7 @@ maintainer: Skie contributors <skie@users.noreply.github.com>
 description: |
   Native desktop app for managing Podman.
   Containers, images, pods, volumes, networks and machines in a fast GPU-rendered UI.
-homepage: https://github.com/skie-app/skie
+homepage: https://github.com/Gepsonka/skie
 license: Apache-2.0
 
 contents:

@@ -93,7 +93,7 @@ impl MachinesView {
     }
 
     fn set_inputs(
-        &mut self,
+        &self,
         name: &str,
         cpus: u32,
         memory_mib: u64,
@@ -155,14 +155,14 @@ impl MachinesView {
         cx.notify();
     }
 
-    fn read(&self, input: &Entity<InputState>, cx: &Context<'_, Self>) -> String {
+    fn read(input: &Entity<InputState>, cx: &Context<'_, Self>) -> String {
         input.read(cx).value().trim().to_owned()
     }
 
     /// Reads and validates the numeric fields shared by both forms.
     fn read_resources(&self, cx: &Context<'_, Self>) -> Result<(u32, u64, u64), String> {
         let num = |input: &Entity<InputState>, label: &str| {
-            self.read(input, cx)
+            Self::read(input, cx)
                 .parse::<u64>()
                 .map_err(|_err| format!("{label} must be a whole number"))
         };
@@ -183,7 +183,7 @@ impl MachinesView {
             .and_then(|(cpus, memory_mib, disk_gib)| match kind {
                 FormKind::Create => {
                     let spec = MachineSpec {
-                        name: self.read(&self.name, cx),
+                        name: Self::read(&self.name, cx),
                         cpus,
                         memory_mib,
                         disk_gib,
@@ -248,7 +248,7 @@ impl MachinesView {
         cx.notify();
     }
 
-    fn make_default(&mut self, m: &Machine, cx: &mut Context<'_, Self>) {
+    fn make_default(&self, m: &Machine, cx: &mut Context<'_, Self>) {
         let (name, rootful) = (m.name.clone(), m.rootful);
         self.engine.update(cx, |e, cx| {
             e.machine_op(format!("machine:{name}"), cx, move || {
@@ -268,7 +268,7 @@ impl MachinesView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(label.to_owned()),
             )
-            .child(Input::new(input))
+            .child(Input::new(input).border_2())
             .child(
                 div()
                     .text_xs()
@@ -482,6 +482,9 @@ impl MachinesView {
                 )
         };
 
+        if theme::is_neon() {
+            return neon_machine_card(m, color, label, actions);
+        }
         card().child(
             div()
                 .flex()
@@ -522,6 +525,77 @@ impl MachinesView {
                 .child(actions),
         )
     }
+}
+
+/// Pastel neon's machine card, as in the design: a status dot (glowing while running) and the
+/// name in monospace, a row of pills (state, default, rootless or rootful, VM type), the resources
+/// as three small tiles, then the actions.
+fn neon_machine_card(m: &Machine, color: gpui::Rgba, label: &str, actions: Div) -> Div {
+    let tile = |title: &str, value: String| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .px(px(14.))
+            .py_3()
+            .rounded(px(12.))
+            .bg(theme::bg())
+            .border_2()
+            .border_color(theme::divider())
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text_dim())
+                    .child(title.to_uppercase()),
+            )
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(value),
+            )
+    };
+    card()
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(crate::ui::status_dot(color, m.running))
+                .child(
+                    div()
+                        .font_family(crate::ui::MONO)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(m.name.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(badge(label, color))
+                .children(m.default.then(|| badge("Default", theme::accent_text())))
+                .child(if m.rootful {
+                    badge("Rootful", theme::peach())
+                } else {
+                    badge("Rootless", theme::info())
+                })
+                .children((!m.vm_type.is_empty()).then(|| badge(m.vm_type.clone(), theme::gray()))),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(tile("CPUs", m.cpus.to_string()))
+                .child(tile("Memory", fmt::bytes(m.memory)))
+                .child(tile("Disk", fmt::bytes(m.disk_size))),
+        )
+        .child(actions.flex_wrap())
 }
 
 enum Op {
@@ -666,7 +740,7 @@ pub fn install_guidance<T: 'static>(engine: &Entity<Engine>, cx: &Context<'_, T>
             .py_2()
             .rounded_md()
             .bg(theme::surface())
-            .border_1()
+            .border_2()
             .border_color(theme::border())
             .font_family(crate::ui::MONO)
             .text_xs()
