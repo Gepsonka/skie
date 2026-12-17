@@ -19,6 +19,7 @@ pub struct VolumeSpec {
 }
 
 impl VolumeSpec {
+    #[must_use]
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         if !self.name.is_empty() {
@@ -39,14 +40,16 @@ impl VolumeSpec {
     }
 }
 
-pub(crate) fn prune_target(kind: &str, label: Option<&str>) -> String {
-    match label {
-        None => format!("/libpod/{kind}/prune"),
-        Some(l) => format!(
-            "/libpod/{kind}/prune?filters={}",
-            url_encode(&json!({ "label": [l] }).to_string())
-        ),
-    }
+pub fn prune_target(kind: &str, label: Option<&str>) -> String {
+    label.map_or_else(
+        || format!("/libpod/{kind}/prune"),
+        |l| {
+            format!(
+                "/libpod/{kind}/prune?filters={}",
+                url_encode(&json!({ "label": [l] }).to_string())
+            )
+        },
+    )
 }
 
 /// One entry of a volume prune report.
@@ -58,6 +61,12 @@ pub struct PrunedVolume {
 }
 
 impl Client {
+    /// Creates a volume from `spec`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn create_volume(&self, spec: &VolumeSpec) -> Result<Volume> {
         let body = serde_json::to_vec(&spec.to_json())?;
         let resp = self.send("POST", "/libpod/volumes/create", Some(&body))?;
@@ -65,18 +74,33 @@ impl Client {
     }
 
     /// Pretty-printed `podman volume inspect` JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the inspect response is not valid JSON.
     pub fn inspect_volume(&self, name: &str) -> Result<String> {
         let value: Value = self.get_json(&format!("/libpod/volumes/{}/json", url_encode(name)))?;
         Ok(serde_json::to_string_pretty(&value)?)
     }
 
     /// Removes every volume no container uses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn prune_volumes(&self) -> Result<Vec<PrunedVolume>> {
         self.prune_volumes_where(None)
     }
 
     /// Like [`Client::prune_volumes`], optionally limited to volumes carrying `label`
     /// (`key` or `key=value`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn prune_volumes_where(&self, label: Option<&str>) -> Result<Vec<PrunedVolume>> {
         let resp = self.send("POST", &prune_target("volumes", label), None)?;
         let v: Value = serde_json::from_slice(&resp.body)?;
@@ -95,6 +119,11 @@ impl Client {
     }
 
     /// Containers (running or not) that mount the volume.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn containers_using_volume(&self, name: &str) -> Result<Vec<Container>> {
         let filters = json!({ "volume": [name] }).to_string();
         self.get_json(&format!(

@@ -27,6 +27,7 @@ pub enum Error {
 impl Error {
     /// True when the engine simply isn't reachable (VM stopped, service not running),
     /// as opposed to the engine answering with an error.
+    #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         matches!(self, Self::Connect { .. })
     }

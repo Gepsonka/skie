@@ -21,12 +21,14 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    #[must_use]
     pub fn path() -> PathBuf {
         crate::data_dir().join("privacy.json")
     }
 
     /// Loads preferences, applying environment overrides. Missing or malformed files yield
     /// the all-off defaults.
+    #[must_use]
     pub fn load() -> Self {
         let mut prefs = Self::load_from(&Self::path());
         if let Some(v) = env_flag("SKIE_CHECK_UPDATES") {
@@ -41,6 +43,7 @@ impl Prefs {
         prefs
     }
 
+    #[must_use]
     pub fn load_from(path: &Path) -> Self {
         std::fs::read(path)
             .ok()
@@ -48,10 +51,20 @@ impl Prefs {
             .unwrap_or_default()
     }
 
+    /// Writes the preferences to their default location.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::save_to`].
     pub fn save(&self) -> std::io::Result<()> {
         self.save_to(&Self::path())
     }
 
+    /// Writes the preferences as pretty JSON to `path`, creating its directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory cannot be created or the file cannot be written.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;

@@ -327,7 +327,7 @@ impl Skie {
         };
         settings::apply_appearance(window, cx);
         this.focus.focus(window);
-        this.check_for_update(cx);
+        Self::check_for_update(cx);
         this.sync_stats(cx);
         this.dev_open(window, cx);
         this
@@ -336,7 +336,7 @@ impl Skie {
     /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists and
     /// shows a notice. With automatic updates on, it also downloads and verifies the release in
     /// the background (see `skie_release::autoupdate`) and offers "Restart to update".
-    fn check_for_update(&mut self, cx: &mut Context<'_, Self>) {
+    fn check_for_update(cx: &Context<'_, Self>) {
         let prefs = Prefs::load();
         if !prefs.check_updates {
             return;
@@ -543,7 +543,7 @@ impl Skie {
     /// The log stream is a blocking read, so it lives on its own thread and hands chunks to this
     /// task through a channel. When the container stops the stream ends; we wait for it to run
     /// again and reattach (showing only new output).
-    fn watch_container(&mut self, id: String, cx: &mut Context<'_, Self>) {
+    fn watch_container(&mut self, id: String, cx: &Context<'_, Self>) {
         self.detail.task = Some(cx.spawn(async move |this, cx| {
             let mut first = true;
             let mut inspected = false;
@@ -655,10 +655,9 @@ impl Skie {
                 drop(follower);
 
                 let ok = this.update(cx, |this, cx| {
-                    this.detail.logs.status = match &failure {
-                        Some(e) => LogStatus::Error(e.clone()),
-                        None => LogStatus::Ended,
-                    };
+                    this.detail.logs.status = failure
+                        .as_ref()
+                        .map_or(LogStatus::Ended, |e| LogStatus::Error(e.clone()));
                     cx.notify();
                 });
                 if ok.is_err() {
@@ -688,7 +687,7 @@ impl Skie {
     }
 
     /// Keeps the log list pinned to its newest line while following.
-    pub fn follow_logs(&mut self) {
+    pub fn follow_logs(&self) {
         let logs = &self.detail.logs;
         if logs.follow && !logs.is_empty() {
             logs.scroll
@@ -696,7 +695,7 @@ impl Skie {
         }
     }
 
-    pub fn pull_image(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn pull_image(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let reference = self.pull.read(cx).value().trim().to_owned();
         if reference.is_empty() {
             return;
@@ -782,7 +781,7 @@ impl Skie {
             .w(rems(13.75))
             .h_full()
             .bg(theme::sidebar())
-            .border_r_1()
+            .border_r_2()
             .border_color(theme::border())
             .child(
                 div().px_2().py_2().child(
@@ -795,8 +794,8 @@ impl Skie {
                         .py_1p5()
                         .rounded_md()
                         .text_xs()
-                        .clickable()
-                        .border_1()
+                        .clickable_outlined()
+                        .border_2()
                         .border_color(theme::border())
                         .text_color(theme::text_faint())
                         .hover(|s| s.bg(theme::surface_hover()))
@@ -830,7 +829,7 @@ impl Skie {
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .border_t_1()
+                    .border_t_2()
                     .border_color(theme::border())
                     .child(self.ext_status_area(cx))
                     .children((running_tasks > 0).then(|| {
@@ -860,7 +859,7 @@ impl Skie {
                 .py_3()
                 .rounded_lg()
                 .bg(theme::surface())
-                .border_1()
+                .border_2()
                 .border_color(border)
                 .text_sm()
                 .child(div().flex_1().child(text))
@@ -1042,6 +1041,13 @@ impl Render for Skie {
             .id("skie-root")
             .key_context("Skie")
             .track_focus(&self.focus)
+            // With client-side decorations, gpui-component's `Root` resizes the window from a
+            // band along its edges. That band is meant to be the invisible margin around Skie, but
+            // `Root` does not account for tiling, so on a maximised or tiled window it would
+            // overlap Skie itself (the window controls included). Clicks on Skie stop here.
+            .when(cfg!(any(target_os = "linux", target_os = "freebsd")), |d| {
+                d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 if this.palette.is_some() {
                     this.close_palette(window, cx);
@@ -1078,7 +1084,7 @@ impl Render for Skie {
             .bg(theme::bg())
             .text_color(theme::text())
             .text_size(rems(13. / 16.))
-            // The window has no native frame (see `open_main_window`), so this bar is what lets it
+            // The window has no native frame (see `open_main_window`): this bar is what lets it
             // be dragged, minimised, maximised/restored and closed.
             .child(titlebar::title_bar(window))
             .child(

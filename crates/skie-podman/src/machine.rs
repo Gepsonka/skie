@@ -137,12 +137,23 @@ fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
     }
 }
 
+/// The installed `podman` version, e.g. `5.3.1`.
+///
+/// # Errors
+///
+/// Returns an error if the `podman` executable cannot be found or started, or the command exits
+/// with a failure status (the error carries its stderr).
 pub fn podman_version() -> Result<String> {
     let out = podman(&["--version"])?;
     Ok(out.trim().trim_start_matches("podman version ").to_owned())
 }
 
 /// Lists machines and resolves each machine's host-side API socket.
+///
+/// # Errors
+///
+/// Returns an error if the `podman` executable cannot be found or started, `podman machine list`
+/// exits with a failure status (the error carries its stderr), or its JSON output cannot be parsed.
 pub fn list_machines() -> Result<Vec<Machine>> {
     let mut machines: Vec<Machine> =
         serde_json::from_str(&podman(&["machine", "list", "--format", "json"])?)?;
@@ -181,16 +192,29 @@ fn parse_inspect(json: &str) -> Option<(Option<PathBuf>, bool)> {
     Some((socket, rootful))
 }
 
+/// Starts a machine.
+///
+/// # Errors
+///
+/// Returns an error if the `podman` executable cannot be found or started, or the command exits
+/// with a failure status (the error carries its stderr).
 pub fn start_machine(name: &str) -> Result<()> {
     podman(&["machine", "start", name]).map(|_| ())
 }
 
+/// Stops a machine.
+///
+/// # Errors
+///
+/// Returns an error if the `podman` executable cannot be found or started, or the command exits
+/// with a failure status (the error carries its stderr).
 pub fn stop_machine(name: &str) -> Result<()> {
     podman(&["machine", "stop", name]).map(|_| ())
 }
 
 /// Whether this platform runs Podman inside a VM managed by `podman machine`.
 /// On Linux Podman is native and no machine is needed.
+#[must_use]
 pub const fn machines_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
@@ -224,6 +248,11 @@ impl Default for MachineSpec {
 
 impl MachineSpec {
     /// Checks the spec before shelling out so the user gets a precise message.
+    ///
+    /// # Errors
+    ///
+    /// Returns a user-facing message if the name is invalid (see [`validate_name`]), CPUs is 0,
+    /// memory is below 512 MiB, or the disk size is 0.
     pub fn validate(&self) -> std::result::Result<(), String> {
         validate_name(&self.name)?;
         if self.cpus == 0 {
@@ -265,6 +294,11 @@ pub struct MachineResources {
 }
 
 impl MachineResources {
+    /// Checks the resources before shelling out so the user gets a precise message.
+    ///
+    /// # Errors
+    ///
+    /// Returns a user-facing message if CPUs is 0, memory is below 512 MiB, or the disk size is 0.
     pub fn validate(&self) -> std::result::Result<(), String> {
         MachineSpec {
             cpus: self.cpus,
@@ -276,6 +310,7 @@ impl MachineResources {
     }
 
     /// The argument vector for `podman machine set`.
+    #[must_use]
     pub fn set_args(&self, name: &str) -> Vec<String> {
         vec![
             "machine".into(),
@@ -291,6 +326,11 @@ impl MachineResources {
 
 /// Machine names become file names and connection names: letters, digits, `_`, `.` and `-`,
 /// starting with an alphanumeric character.
+///
+/// # Errors
+///
+/// Returns a user-facing message if the name is empty, starts with something other than a letter or
+/// digit, or contains characters other than letters, digits, `_`, `.` and `-`.
 pub fn validate_name(name: &str) -> std::result::Result<(), String> {
     let mut chars = name.chars();
     let ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
@@ -303,6 +343,12 @@ pub fn validate_name(name: &str) -> std::result::Result<(), String> {
 }
 
 /// Creates a machine. Downloads the VM image on first use, so this can take minutes.
+///
+/// # Errors
+///
+/// Returns [`Error::Command`] if the spec fails [`MachineSpec::validate`]; otherwise an error if
+/// the `podman` executable cannot be found or started, or `podman machine init` fails (the error
+/// carries its stderr).
 pub fn create_machine(spec: &MachineSpec) -> Result<()> {
     spec.validate().map_err(|stderr| Error::Command {
         command: "machine init".into(),
@@ -312,11 +358,22 @@ pub fn create_machine(spec: &MachineSpec) -> Result<()> {
 }
 
 /// Deletes a machine (stopping it first if needed) together with its disk.
+///
+/// # Errors
+///
+/// Returns an error if the `podman` executable cannot be found or started, or the command exits
+/// with a failure status (the error carries its stderr).
 pub fn remove_machine(name: &str) -> Result<()> {
     podman(&["machine", "rm", "--force", name]).map(|_| ())
 }
 
 /// Changes CPUs / memory / disk / rootful of a stopped machine.
+///
+/// # Errors
+///
+/// Returns [`Error::Command`] if `res` fails [`MachineResources::validate`]; otherwise an error if
+/// the `podman` executable cannot be found or started, or `podman machine set` fails (the error
+/// carries its stderr).
 pub fn set_machine_resources(name: &str, res: &MachineResources) -> Result<()> {
     res.validate().map_err(|stderr| Error::Command {
         command: "machine set".into(),
@@ -326,6 +383,7 @@ pub fn set_machine_resources(name: &str, res: &MachineResources) -> Result<()> {
 }
 
 /// The `podman system connection` that points at a machine: rootful machines use `<name>-root`.
+#[must_use]
 pub fn connection_name(machine: &str, rootful: bool) -> String {
     if rootful {
         format!("{machine}-root")
@@ -335,6 +393,11 @@ pub fn connection_name(machine: &str, rootful: bool) -> String {
 }
 
 /// Makes a machine the default target of the `podman` CLI.
+///
+/// # Errors
+///
+/// Returns an error if the `podman` executable cannot be found or started, or the command exits
+/// with a failure status (the error carries its stderr).
 pub fn set_default_connection(name: &str, rootful: bool) -> Result<()> {
     podman(&[
         "system".to_owned(),
@@ -347,6 +410,7 @@ pub fn set_default_connection(name: &str, rootful: bool) -> Result<()> {
 
 /// Where the Podman API socket should be on this host, best guess first.
 /// Native Linux uses the rootless/rootful systemd socket; macOS uses the machine's forwarded socket.
+#[must_use]
 pub fn socket_candidates(machines: &[Machine]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(host) = env::var("CONTAINER_HOST")

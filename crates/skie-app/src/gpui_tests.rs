@@ -906,7 +906,7 @@ async fn an_unnamed_pod_is_rejected(cx: &mut TestAppContext) {
     let (h, mut vcx) = open_skie(cx, &fake);
     go(&h, &mut vcx, Route::PodCreate);
     h.skie
-        .update_in(&mut vcx, super::app::Skie::submit_pod_create);
+        .update_in(&mut vcx, |s, window, cx| s.submit_pod_create(window, cx));
     vcx.run_until_parked();
     assert!(!fake.saw("POST /libpod/pods/create"));
 }
@@ -1686,6 +1686,7 @@ async fn deleting_from_the_pod_page_removes_it_and_returns_to_the_list(cx: &mut 
 
 // ---- Window chrome ---------------------------------------------------------------------------
 
+// Not on macOS, where the system draws the traffic lights instead.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 async fn title_bar_offers_minimise_maximise_and_close(cx: &mut TestAppContext) {

@@ -80,7 +80,7 @@ fn key(kind: ResourceKind, ns: &str, name: &str) -> String {
 }
 
 impl KubeView {
-    pub(super) fn runner(&self, cx: &Context<'_, Self>) -> DynRunner {
+    pub(super) fn runner(cx: &Context<'_, Self>) -> DynRunner {
         #[cfg(test)]
         if let Some(o) = cx.try_global::<KubectlOverride>() {
             return DynRunner(Arc::clone(&o.0));
@@ -89,7 +89,7 @@ impl KubeView {
         DynRunner(Arc::new(skie_kube::kubectl::SystemRunner))
     }
 
-    pub(super) fn kubectl_installed(&self, cx: &Context<'_, Self>) -> bool {
+    pub(super) fn kubectl_installed(cx: &Context<'_, Self>) -> bool {
         #[cfg(test)]
         if cx.has_global::<KubectlOverride>() {
             return true;
@@ -135,7 +135,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn fetch_inspect(&mut self, cx: &mut Context<'_, Self>) {
+    fn fetch_inspect(&self, cx: &Context<'_, Self>) {
         let (Some(ctx), Some(i)) = (self.context.clone(), &self.inspect) else {
             return;
         };
@@ -457,7 +457,6 @@ impl KubeView {
 
     /// A name that opens the inspector.
     pub(super) fn name_link(
-        &self,
         w: W,
         kind: ResourceKind,
         name: &str,
@@ -504,12 +503,7 @@ impl KubeView {
         }))
     }
 
-    pub(super) fn logs_button(
-        &self,
-        name: &str,
-        ns: &str,
-        cx: &Context<'_, Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn logs_button(name: &str, ns: &str, cx: &Context<'_, Self>) -> Stateful<Div> {
         let (n, ns) = (name.to_owned(), ns.to_owned());
         button(format!("kube-logs-{name}"), "Logs", Kind::Subtle, false).on_click(cx.listener(
             move |this, _: &ClickEvent, _, cx| {
@@ -579,10 +573,10 @@ impl KubeView {
         let Some(i) = &self.inspect else {
             return div();
         };
-        let title = match &i.namespace {
-            Some(ns) => format!("{} {ns}/{}", i.kind.label(), i.name),
-            None => format!("{} {}", i.kind.label(), i.name),
-        };
+        let title = i.namespace.as_ref().map_or_else(
+            || format!("{} {}", i.kind.label(), i.name),
+            |ns| format!("{} {ns}/{}", i.kind.label(), i.name),
+        );
         let views: &[View] = if i.kind == ResourceKind::Pod {
             &[View::Yaml, View::Describe, View::Logs]
         } else {
@@ -670,7 +664,7 @@ impl KubeView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().child(Input::new(&self.new_ns)))
+                .child(div().flex_1().child(Input::new(&self.new_ns).border_2()))
                 .child(
                     button(
                         "kube-ns-create",
@@ -705,7 +699,13 @@ impl KubeView {
                                 },
                             ),
                         ))
-                        .child(self.name_link(cols[1].1, ResourceKind::Namespace, &n.name, "", cx))
+                        .child(Self::name_link(
+                            cols[1].1,
+                            ResourceKind::Namespace,
+                            &n.name,
+                            "",
+                            cx,
+                        ))
                         .child(cell(
                             cols[2].1,
                             div().when(!system, |d| {
@@ -810,10 +810,10 @@ impl KubeView {
                     .child(if self.apply.running {
                         "Applying…".to_owned()
                     } else {
-                        match &self.apply.namespace {
-                            Some(ns) => format!("Apply to {ctx} / {ns}"),
-                            None => "Choose a namespace to apply into".to_owned(),
-                        }
+                        self.apply.namespace.as_ref().map_or_else(
+                            || "Choose a namespace to apply into".to_owned(),
+                            |ns| format!("Apply to {ctx} / {ns}"),
+                        )
                     }),
             );
         let result = self.apply.result.as_ref().map(|r| match r {
@@ -847,7 +847,7 @@ impl KubeView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(Input::new(&self.manifest)),
+                    .child(Input::new(&self.manifest).border_2()),
             )
             .child(actions)
             .children(result)
@@ -872,7 +872,7 @@ impl KubeView {
                 .map(|p| {
                     table_row()
                         .child(cell(cols[0].1, badge(p.status.clone(), health(p.health))))
-                        .child(self.name_link(
+                        .child(Self::name_link(
                             cols[1].1,
                             ResourceKind::Pod,
                             &p.name,
@@ -888,7 +888,7 @@ impl KubeView {
                             div()
                                 .flex()
                                 .gap_1p5()
-                                .child(self.logs_button(&p.name, &p.namespace, cx))
+                                .child(Self::logs_button(&p.name, &p.namespace, cx))
                                 .child(self.delete_button(
                                     ResourceKind::Pod,
                                     &p.name,
@@ -924,7 +924,7 @@ impl KubeView {
                     };
                     table_row()
                         .child(cell(cols[0].1, badge(label, health(d.health))))
-                        .child(self.name_link(
+                        .child(Self::name_link(
                             cols[1].1,
                             ResourceKind::Deployment,
                             &d.name,
@@ -979,7 +979,7 @@ impl KubeView {
                         ))
                     });
                     table_row()
-                        .child(self.name_link(
+                        .child(Self::name_link(
                             cols[0].1,
                             ResourceKind::Service,
                             &s.name,
@@ -1025,7 +1025,13 @@ impl KubeView {
                     let label = if n.ready { "Ready" } else { "NotReady" };
                     table_row()
                         .child(cell(cols[0].1, badge(label, health(n.health))))
-                        .child(self.name_link(cols[1].1, ResourceKind::Node, &n.name, "", cx))
+                        .child(Self::name_link(
+                            cols[1].1,
+                            ResourceKind::Node,
+                            &n.name,
+                            "",
+                            cx,
+                        ))
                         .child(text_cell(cols[2].1, n.roles.clone()))
                         .child(text_cell(cols[3].1, n.version.clone()))
                         .child(text_cell(cols[4].1, resources::age(&n.created, now)))
