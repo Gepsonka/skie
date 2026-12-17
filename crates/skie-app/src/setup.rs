@@ -713,17 +713,16 @@ mod tests {
     #[test]
     fn healthy_linux_is_ready_and_counts_quadlets() {
         let mut fake = healthy_linux();
+        // Joined like the code joins them, so the test also passes on Windows (backslashes).
         fake.dirs.insert(
-            "/home/me/.config/containers/systemd".into(),
+            PathBuf::from("/home/me").join(".config/containers/systemd"),
             vec!["valheim.container".into(), "notes.txt".into()],
         );
+        let socket = PathBuf::from("/run/user/1000").join("podman/podman.sock");
         let checks = run(&fake);
         assert!(ready(&checks), "{checks:#?}");
-        assert!(
-            by_id(&checks, "engine")
-                .detail
-                .contains("/run/user/1000/podman/podman.sock")
-        );
+        let engine = &by_id(&checks, "engine").detail;
+        assert!(engine.contains(&socket.display().to_string()), "{engine}");
         let q = by_id(&checks, "quadlets");
         assert_eq!(q.status, Status::Ready);
         assert!(q.detail.contains("1 Quadlet in"));
