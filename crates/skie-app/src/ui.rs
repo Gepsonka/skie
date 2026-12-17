@@ -21,10 +21,7 @@ pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
         self.cursor_pointer().tab_index(0).focus(|style| {
             // The border grows the box by 2px a side; the matching negative margin keeps
             // the content and its siblings where they were.
-            style
-                .border_2()
-                .border_color(theme::accent_text())
-                .m(px(-2.))
+            style.border_2().border_color(theme::focus()).m(px(-2.))
         })
     }
 
@@ -34,7 +31,7 @@ pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
     fn clickable_outlined(self) -> Self {
         self.cursor_pointer()
             .tab_index(0)
-            .focus(|style| style.border_color(theme::accent_text()))
+            .focus(|style| style.border_color(theme::focus()))
     }
 }
 
@@ -106,13 +103,49 @@ pub fn card() -> Div {
         .border_color(theme::border())
 }
 
+/// A status label. Dark and light draw a coloured dot and text; pastel neon draws an outlined
+/// pill in the status colour.
 pub fn badge(text: impl Into<String>, color: Rgba) -> Div {
+    if theme::is_neon() {
+        // The pill sits in a row so it keeps its natural width even inside a column that
+        // stretches its children (the sidebar's status line).
+        return div().flex().child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .px_2()
+                .py_0p5()
+                .rounded_full()
+                .border_2()
+                .border_color(color)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(text.into()),
+        );
+    }
     div()
         .flex()
         .items_center()
         .gap_1p5()
         .child(div().size_2().rounded_full().bg(color))
         .child(div().text_xs().text_color(color).child(text.into()))
+}
+
+/// Pastel neon's soft glow behind accented elements (primary buttons, the active page).
+/// Nothing in the other themes. GPUI paints a shadow as a blurred rectangle behind the element,
+/// so use it only on elements with an opaque background.
+pub fn glow(color: Rgba) -> Vec<gpui::BoxShadow> {
+    if !theme::is_neon() {
+        return Vec::new();
+    }
+    vec![gpui::BoxShadow {
+        color: gpui::Hsla::from(color).opacity(0.35),
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(14.),
+        spread_radius: px(0.),
+    }]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +163,9 @@ pub fn button(
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
     let selector = id.to_string();
+    if theme::is_neon() {
+        return neon_button(id, selector, label, kind, disabled);
+    }
     let (bg, hover, fg, hover_fg) = match kind {
         Kind::Primary => (
             theme::accent(),
@@ -164,6 +200,64 @@ pub fn button(
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| {
             d.clickable()
+                .hover(move |s| s.bg(hover).text_color(hover_fg))
+        })
+}
+
+/// Pastel neon buttons are outlined: a lavender fill with a black label and a glow for the
+/// primary action, a 2px border on a transparent fill for the rest.
+fn neon_button(
+    id: SharedString,
+    selector: String,
+    label: &str,
+    kind: Kind,
+    disabled: bool,
+) -> Stateful<Div> {
+    // (fill, border, label, hover fill, hover label)
+    let transparent = gpui::rgba(0);
+    let (bg, border, fg, hover, hover_fg) = match kind {
+        Kind::Primary => (
+            theme::accent(),
+            theme::accent(),
+            theme::on_accent(),
+            theme::accent_hover(),
+            theme::on_accent(),
+        ),
+        Kind::Subtle => (
+            transparent,
+            theme::border(),
+            theme::text(),
+            theme::surface_hover(),
+            theme::text(),
+        ),
+        Kind::Danger => (
+            transparent,
+            theme::red(),
+            theme::red(),
+            theme::red_fill(),
+            theme::on_accent(),
+        ),
+    };
+    div()
+        .id(ElementId::Name(id))
+        .debug_selector(move || selector)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .bg(bg)
+        .border_2()
+        .border_color(border)
+        .when(kind == Kind::Primary && !disabled, |d| {
+            d.shadow(glow(theme::accent()))
+        })
+        .child(label.to_owned())
+        .when(disabled, |d| d.opacity(0.4))
+        .when(!disabled, |d| {
+            // Outlined buttons already draw a border, so focus recolours it instead of adding one.
+            d.clickable_outlined()
                 .hover(move |s| s.bg(hover).text_color(hover_fg))
         })
 }

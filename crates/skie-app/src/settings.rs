@@ -38,28 +38,33 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+    /// Black surfaces with pastel neon accents and outlined controls.
+    #[serde(rename = "pastel-neon")]
+    PastelNeon,
 }
 
 impl Appearance {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+    pub const ALL: [Self; 4] = [Self::System, Self::Light, Self::Dark, Self::PastelNeon];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
+            Self::PastelNeon => "Pastel neon",
         }
     }
 
-    /// Whether the dark palette applies, given what the OS currently reports.
-    pub const fn is_dark(self, system: WindowAppearance) -> bool {
+    /// The palette to use, given what the OS currently reports.
+    pub const fn palette(self, system: WindowAppearance) -> theme::Palette {
         match self {
-            Self::Dark => true,
-            Self::Light => false,
-            Self::System => matches!(
-                system,
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            Self::Dark => theme::Palette::Dark,
+            Self::Light => theme::Palette::Light,
+            Self::PastelNeon => theme::Palette::Neon,
+            Self::System => match system {
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => theme::Palette::Dark,
+                WindowAppearance::Light | WindowAppearance::VibrantLight => theme::Palette::Light,
+            },
         }
     }
 }
@@ -213,9 +218,10 @@ pub fn init_at(cx: &mut App, path: Option<PathBuf>) {
     apply_overrides(&settings);
     cx.set_global(Store { settings, path });
     // The window doesn't exist yet; `apply_appearance` runs again once it does.
-    let dark = get(cx).appearance.is_dark(cx.window_appearance());
-    theme::set_dark(dark);
-    Theme::change(mode(dark), None, cx);
+    let palette = get(cx).appearance.palette(cx.window_appearance());
+    theme::set_palette(palette);
+    Theme::change(mode(palette.is_dark()), None, cx);
+    theme::apply_to_components(cx);
     crate::a11y::apply_to_theme(cx);
 }
 
@@ -256,9 +262,10 @@ pub fn apply_overrides(settings: &Settings) {
 /// Resolves the appearance preference (consulting the OS for "System") and switches both Skie's
 /// palette and gpui-component's theme.
 pub fn apply_appearance(window: &mut Window, cx: &mut App) {
-    let dark = get(cx).appearance.is_dark(window.appearance());
-    theme::set_dark(dark);
-    Theme::change(mode(dark), Some(window), cx);
+    let palette = get(cx).appearance.palette(window.appearance());
+    theme::set_palette(palette);
+    Theme::change(mode(palette.is_dark()), Some(window), cx);
+    theme::apply_to_components(cx);
     crate::a11y::apply_to_theme(cx);
 }
 
@@ -784,10 +791,37 @@ mod tests {
 
     #[test]
     fn appearance_resolves_against_the_os() {
-        assert!(Appearance::Dark.is_dark(WindowAppearance::Light));
-        assert!(!Appearance::Light.is_dark(WindowAppearance::Dark));
-        assert!(Appearance::System.is_dark(WindowAppearance::Dark));
-        assert!(Appearance::System.is_dark(WindowAppearance::VibrantDark));
-        assert!(!Appearance::System.is_dark(WindowAppearance::Light));
+        use theme::Palette;
+        assert_eq!(
+            Appearance::Dark.palette(WindowAppearance::Light),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::Light.palette(WindowAppearance::Dark),
+            Palette::Light
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::Dark),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::VibrantDark),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::Light),
+            Palette::Light
+        );
+        // Pastel neon ignores the OS and is a dark theme.
+        assert_eq!(
+            Appearance::PastelNeon.palette(WindowAppearance::Light),
+            Palette::Neon
+        );
+        assert!(Palette::Neon.is_dark());
+        // Stored as "pastel-neon" in settings.json.
+        assert_eq!(
+            serde_json::to_string(&Appearance::PastelNeon).unwrap(),
+            "\"pastel-neon\""
+        );
     }
 }

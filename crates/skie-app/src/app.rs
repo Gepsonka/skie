@@ -661,40 +661,76 @@ impl Skie {
         };
         let active_page = self.active_page();
 
-        let items = Page::ALL.into_iter().map(|p| {
-            let active = active_page == p;
-            let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
-            div()
-                .id(eid(format!("nav-{}", p.label())))
-                .debug_selector(|| format!("nav-{}", p.label()))
-                .flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .text_sm()
-                .clickable()
-                .text_color(if active {
+        let neon = theme::is_neon();
+        let items =
+            Page::ALL.into_iter().map(|p| {
+                let active = active_page == p;
+                let show_count = matches!(p, Page::Extensions | Page::Tasks) || engine.is_running();
+                let color = if active {
                     theme::text()
                 } else {
                     theme::text_dim()
-                })
-                .when(active, |d| {
-                    d.bg(theme::surface_hover()).font_weight(FontWeight::MEDIUM)
-                })
-                .hover(|s| s.bg(theme::surface_hover()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                };
+                let item = div()
+                    .id(eid(format!("nav-{}", p.label())))
+                    .debug_selector(|| format!("nav-{}", p.label()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .text_sm()
+                    .text_color(color);
+                // Pastel neon outlines the active page in lavender and lets it glow; every item keeps
+                // a 2px border (transparent when inactive) so nothing shifts as the selection moves.
+                let item = if neon {
+                    item.border_2()
+                        .border_color(if active {
+                            theme::accent()
+                        } else {
+                            gpui::rgba(0)
+                        })
+                        .clickable_outlined()
+                        .when(active, |d| {
+                            d.bg(theme::row_hover())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .shadow(ui::glow(theme::accent()))
+                        })
+                        .hover(|s| s.bg(theme::row_hover()))
+                } else {
+                    item.clickable()
+                        .when(active, |d| {
+                            d.bg(theme::surface_hover()).font_weight(FontWeight::MEDIUM)
+                        })
+                        .hover(|s| s.bg(theme::surface_hover()))
+                };
+                item.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.go(Route::Page(p), window, cx);
                 }))
-                .child(p.label())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .children(crate::assets::page_icon(p.slug()).map(|path| {
+                            gpui::svg().path(path).size_4().flex_none().text_color(
+                                if active && neon {
+                                    theme::accent()
+                                } else {
+                                    color
+                                },
+                            )
+                        }))
+                        .child(p.label()),
+                )
                 .children(count(p).filter(|_| show_count).map(|n| {
                     div()
                         .text_xs()
                         .text_color(theme::text_faint())
                         .child(n.to_string())
                 }))
-        });
+            });
 
         let (dot, status) = connection_status(engine);
         let running_tasks = engine.tasks.running();
