@@ -22,6 +22,7 @@ pub const TARGET: &str = env!("SKIE_TUI_TARGET");
 
 /// The release archive for `version` on `target`: `skie-tui-<version>-<target>.tar.gz`, or
 /// `.zip` on Windows.
+#[must_use]
 pub fn archive_name(version: &str, target: &str) -> String {
     let extension = if target.contains("windows") {
         "zip"
@@ -32,6 +33,7 @@ pub fn archive_name(version: &str, target: &str) -> String {
 }
 
 /// Where the executable sits inside that archive.
+#[must_use]
 pub fn binary_in_archive(version: &str, target: &str) -> PathBuf {
     let binary = if target.contains("windows") {
         "skie-tui.exe"
@@ -42,6 +44,10 @@ pub fn binary_in_archive(version: &str, target: &str) -> PathBuf {
 }
 
 /// The running executable, if it may replace itself; otherwise why not.
+///
+/// # Errors
+///
+/// Why not: the executable can't be located, a package manager owns it, or its folder isn't writable.
 pub fn replaceable_executable() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .and_then(fs::canonicalize)
@@ -60,6 +66,7 @@ pub fn replaceable_executable() -> Result<PathBuf, String> {
 
 /// Which tool manages the executable at `exe`, if any, as the reason to leave it alone. `owner`
 /// is the system package manager that claims the file. Pure: decided from the path alone.
+#[must_use]
 pub fn managed_by(exe: &Path, owner: Option<&str>) -> Option<String> {
     if let Some(manager) = owner {
         return Some(format!(
@@ -115,6 +122,10 @@ fn package_owner(exe: &Path) -> Option<&'static str> {
 }
 
 /// `Ok` if `exe` and its folder can be written, so the file can be swapped.
+///
+/// # Errors
+///
+/// Why not, when `exe` or its folder is read-only or can't be inspected.
 pub fn check_writable(exe: &Path) -> Result<(), String> {
     let dir = exe
         .parent()
@@ -138,6 +149,10 @@ pub fn check_writable(exe: &Path) -> Result<(), String> {
 
 /// Unpacks `archive` into `into` with the system `tar` (GNU tar on Linux, bsdtar on macOS and on
 /// Windows 10+, where it also reads `.zip`).
+///
+/// # Errors
+///
+/// When `into` can't be created or `tar` fails.
 pub fn extract(archive: &Path, into: &Path) -> Result<(), String> {
     fs::create_dir_all(into)
         .map_err(|error| format!("cannot create {}: {error}", into.display()))?;
@@ -188,11 +203,16 @@ fn sibling(exe: &Path, prefix: &str, suffix: &str) -> PathBuf {
 }
 
 /// Where Windows moves the running executable aside: `skie-tui.exe.old`.
+#[must_use]
 pub fn old_path(exe: &Path) -> PathBuf {
     sibling(exe, "", ".old")
 }
 
 /// Replaces `exe` with a copy of `new`, using the strategy of the platform this runs on.
+///
+/// # Errors
+///
+/// When the copy can't be staged next to `exe` or swapped into its place.
 pub fn replace_executable(exe: &Path, new: &Path) -> io::Result<()> {
     let staged = stage(exe, new)?;
     let result = if cfg!(windows) {
@@ -223,6 +243,10 @@ fn stage(exe: &Path, new: &Path) -> io::Result<PathBuf> {
 /// The Windows way: a running `.exe` cannot be overwritten or deleted, but it can be renamed.
 /// Moves `exe` aside to [`old_path`], then `staged` into its place; if that fails, the old file
 /// is moved back.
+///
+/// # Errors
+///
+/// When either rename fails; the old file is moved back first.
 pub fn swap_by_moving_aside(exe: &Path, staged: &Path) -> io::Result<()> {
     let old = old_path(exe);
     if old.exists() {

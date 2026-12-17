@@ -40,26 +40,31 @@ pub struct ImagesView {
 
 impl ImagesView {
     /// The current prompt state.
+    #[must_use]
     pub const fn mode(&self) -> &Mode {
         self.list.mode()
     }
 
     /// The filter text, empty when none is set.
+    #[must_use]
     pub fn filter(&self) -> &str {
         self.list.filter()
     }
 
     /// The images matching the filter, sorted by name.
+    #[must_use]
     pub fn visible<'a>(&self, all: &'a [Image]) -> Vec<&'a Image> {
         self.list.visible(all)
     }
 
     /// The row to highlight in `rows`, if there are any.
+    #[must_use]
     pub fn selected_index(&self, rows: &[&Image]) -> Option<usize> {
         self.list.selected_index(rows)
     }
 
     /// The image under the cursor.
+    #[must_use]
     pub fn selected<'a>(&self, all: &'a [Image]) -> Option<&'a Image> {
         self.list.selected(all)
     }

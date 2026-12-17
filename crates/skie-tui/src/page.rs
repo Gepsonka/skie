@@ -36,6 +36,7 @@ impl Page {
     ];
 
     /// The label shown in the tab bar.
+    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Containers => "Containers",
@@ -50,6 +51,7 @@ impl Page {
     }
 
     /// Zero-based position in [`Page::ALL`].
+    #[must_use]
     pub const fn index(self) -> usize {
         match self {
             Self::Containers => 0,
@@ -94,6 +96,7 @@ impl Page {
     }
 
     /// The page behind the one-based shortcut digit (`1` is the first tab).
+    #[must_use]
     pub fn from_number(number: u32) -> Option<Self> {
         let position = usize::try_from(number).ok()?.checked_sub(1)?;
         Self::ALL.get(position).copied()

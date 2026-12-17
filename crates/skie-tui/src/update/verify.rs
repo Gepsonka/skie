@@ -21,6 +21,7 @@ use super::UpdateError;
 const PUBLIC_KEY_FILE: &str = include_str!("../../update-key.pub");
 
 /// The compiled-in release public key, if one has been set. Without one nothing is installed.
+#[must_use]
 pub fn public_key() -> Option<VerifyingKey> {
     parse_public_key(PUBLIC_KEY_FILE)
 }
@@ -36,6 +37,10 @@ pub fn parse_public_key(file: &str) -> Option<VerifyingKey> {
 }
 
 /// Checks `signature` (base64 text, as the release workflow writes it) over `checksums`.
+///
+/// # Errors
+///
+/// When the signature isn't valid base64 of 64 bytes, or doesn't match `checksums`.
 pub fn verify_checksums(
     key: &VerifyingKey,
     checksums: &[u8],
@@ -59,6 +64,7 @@ pub fn verify_checksums(
 }
 
 /// The SHA-256 (lower-case hex) that `sha256sum` output lists for `file`.
+#[must_use]
 pub fn listed_hash(checksums: &str, file: &str) -> Option<String> {
     checksums.lines().find_map(|line| {
         let (hash, name) = line.split_once(char::is_whitespace)?;
@@ -69,6 +75,10 @@ pub fn listed_hash(checksums: &str, file: &str) -> Option<String> {
 }
 
 /// SHA-256 of a file, as lower-case hex.
+///
+/// # Errors
+///
+/// When the file can't be opened or read.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = std::fs::File::open(path)?;

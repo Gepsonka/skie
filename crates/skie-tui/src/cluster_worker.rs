@@ -240,13 +240,12 @@ mod tests {
             }
             let status = self.status.lock().map_or(None, |status| *status);
             if line.starts_with("container inspect") {
-                return match status {
-                    Some(status) => Ok(status.to_owned()),
-                    None => Err(skie_kube::Error::Podman {
+                return status
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| skie_kube::Error::Podman {
                         command: "container".to_owned(),
                         stderr: "no such container".to_owned(),
-                    }),
-                };
+                    });
             }
             let next = if line.starts_with("run ") || line.starts_with("start ") {
                 Some(Some("running"))

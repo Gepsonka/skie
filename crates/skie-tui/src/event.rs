@@ -58,6 +58,7 @@ impl ReaderPause {
 ///
 /// The thread ends when the receiver is gone or reading fails (after reporting the failure).
 /// The returned handle suspends and resumes it.
+#[must_use]
 pub fn spawn_terminal_reader(events: Sender<AppEvent>) -> ReaderPause {
     let pause = ReaderPause::default();
     let control = pause.clone();

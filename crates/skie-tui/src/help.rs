@@ -129,6 +129,7 @@ pub const FORM: &[Entry] = &[
 ];
 
 /// The page's own keys (not the ones every list shares).
+#[must_use]
 pub const fn page_keys(page: Page) -> &'static [Entry] {
     match page {
         Page::Containers => CONTAINERS,
@@ -143,6 +144,7 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
 }
 
 /// Every section of the reference for `page`, in display order: heading and entries.
+#[must_use]
 pub fn sections(page: Page) -> Vec<(String, &'static [Entry])> {
     let mut out = Vec::new();
     if !page_keys(page).is_empty() {

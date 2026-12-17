@@ -46,6 +46,7 @@ struct Release {
 }
 
 /// The repository to check: `SKIE_TUI_UPDATE_REPO`, else [`DEFAULT_REPO`].
+#[must_use]
 pub fn repo() -> String {
     std::env::var("SKIE_TUI_UPDATE_REPO")
         .ok()
@@ -54,6 +55,10 @@ pub fn repo() -> String {
 }
 
 /// Asks GitHub whether a release newer than `current` exists. Blocks for up to ten seconds.
+///
+/// # Errors
+///
+/// When `curl` can't reach GitHub or the response isn't a release.
 pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let repo = repo();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
@@ -105,6 +110,10 @@ pub(super) fn succeeded(output: &Output) -> Result<(), UpdateError> {
 
 /// Pure half of [`check_for_update`]: whether a releases API body announces a newer version.
 /// Drafts and prereleases never count.
+///
+/// # Errors
+///
+/// When `body` isn't a releases API response.
 pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let release: Release =
         serde_json::from_slice(body).map_err(|error| UpdateError::Parse(error.to_string()))?;
@@ -121,9 +130,11 @@ pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, U
     )
 }
 
-/// Compares dotted numeric versions (`1.2.10` > `1.2.9`). A pre-release suffix (`-rc.1`) sorts
-/// before the plain release, build metadata (`+abc`) is ignored, and a component that is not a
-/// number counts as 0.
+/// Compares dotted numeric versions (`1.2.10` > `1.2.9`).
+///
+/// A pre-release suffix (`-rc.1`) sorts before the plain release, build metadata (`+abc`) is
+/// ignored, and a component that is not a number counts as 0.
+#[must_use]
 pub fn compare_versions(left: &str, right: &str) -> Ordering {
     let (left_numbers, left_pre) = split_version(left);
     let (right_numbers, right_pre) = split_version(right);

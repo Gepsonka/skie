@@ -26,6 +26,7 @@ impl Row for Pod {
 }
 
 /// Whether the pod is up, as far as starting and stopping are concerned.
+#[must_use]
 pub fn is_running(pod: &Pod) -> bool {
     pod.status.eq_ignore_ascii_case("running")
 }

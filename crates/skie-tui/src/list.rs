@@ -135,11 +135,13 @@ pub struct ListState {
 
 impl ListState {
     /// The current prompt state.
+    #[must_use]
     pub const fn mode(&self) -> &Mode {
         &self.mode
     }
 
     /// The filter text, empty when none is set.
+    #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
     }

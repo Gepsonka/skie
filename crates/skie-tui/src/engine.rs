@@ -57,6 +57,7 @@ pub enum Connection {
 
 impl Connection {
     /// A one-line, human-readable description for the status bar.
+    #[must_use]
     pub fn describe(&self) -> String {
         match self {
             Self::Connecting => "Connecting to Podman…".to_owned(),
@@ -106,6 +107,7 @@ pub enum ContainerAction {
 
 impl ContainerAction {
     /// Past-tense verb for notices ("Stopped web").
+    #[must_use]
     pub const fn past_tense(self) -> &'static str {
         match self {
             Self::Start => "Started",
@@ -116,6 +118,7 @@ impl ContainerAction {
     }
 
     /// Imperative verb for failures ("Could not stop web").
+    #[must_use]
     pub const fn verb(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -143,6 +146,7 @@ pub enum Resource {
 
 impl Resource {
     /// The lowercase singular name, for titles and messages.
+    #[must_use]
     pub const fn noun(self) -> &'static str {
         match self {
             Self::Container => "container",
@@ -167,6 +171,7 @@ pub enum PodAction {
 
 impl PodAction {
     /// Past-tense verb for notices ("Stopped web").
+    #[must_use]
     pub const fn past_tense(self) -> &'static str {
         match self {
             Self::Start => "Started",
@@ -176,6 +181,7 @@ impl PodAction {
     }
 
     /// Imperative verb for failures ("Could not stop web").
+    #[must_use]
     pub const fn verb(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -435,6 +441,7 @@ impl Engine {
     }
 
     /// The channel the UI sends [`Command`]s on.
+    #[must_use]
     pub fn commands(&self) -> Sender<Command> {
         self.commands.clone()
     }

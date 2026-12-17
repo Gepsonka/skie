@@ -34,6 +34,10 @@ pub fn resolve(visual: Option<&OsStr>, editor: Option<&OsStr>) -> String {
 /// The editor is a program with optional arguments, split on spaces, so `code -w` works.
 /// `Ok(Some(new))` when the text changed, `Ok(None)` when it did not, and an error saying what
 /// failed otherwise.
+///
+/// # Errors
+///
+/// When no editor is configured, the file can't be written or read back, or the editor fails.
 pub fn edit(editor: &str, name: &str, text: &str) -> Result<Option<String>, String> {
     let mut words = editor.split_whitespace();
     let program = words.next().ok_or("No editor is configured")?;
@@ -149,7 +153,7 @@ mod tests {
     mod unix {
         use std::fs;
         use std::os::unix::fs::PermissionsExt as _;
-        use std::path::PathBuf;
+        use std::path::{Path, PathBuf};
 
         use super::edit;
 
@@ -162,14 +166,17 @@ mod tests {
             path
         }
 
+        /// The editor command for a test script. It runs through `sh` rather than being executed
+        /// itself: exec fails with "Text file busy" while another test thread's fork still holds
+        /// the just-written file open.
+        fn sh(script: &Path) -> String {
+            format!("sh {}", script.display())
+        }
+
         #[test]
         fn changed_text_comes_back_and_unchanged_text_does_not() {
             let appender = script("append", r#"printf 'Label=x\n' >> "$1""#);
-            let changed = edit(
-                &appender.to_string_lossy(),
-                "web.container",
-                "[Container]\n",
-            );
+            let changed = edit(&sh(&appender), "web.container", "[Container]\n");
             assert_eq!(
                 changed,
                 Ok(Some("[Container]\nLabel=x\n".to_owned())),
@@ -178,7 +185,7 @@ mod tests {
 
             let noop = script("noop", "true");
             assert_eq!(
-                edit(&noop.to_string_lossy(), "web.container", "[Container]\n"),
+                edit(&sh(&noop), "web.container", "[Container]\n"),
                 Ok(None),
                 "untouched"
             );
@@ -194,7 +201,7 @@ mod tests {
                 "probe",
                 &format!(r#"cp -p "$1" "{out}.copy"; echo "$1" > "{out}.path""#),
             );
-            let result = edit(&probe.to_string_lossy(), "a b.container", "SECRET=1\n");
+            let result = edit(&sh(&probe), "a b.container", "SECRET=1\n");
             assert_eq!(result, Ok(None), "the editor changed nothing");
             let read =
                 |suffix: &str| fs::read_to_string(format!("{out}.{suffix}")).unwrap_or_default();
@@ -210,10 +217,7 @@ mod tests {
                 path.trim().ends_with("a_b.container"),
                 "named after the quadlet: {path}"
             );
-            assert!(
-                !std::path::Path::new(path.trim()).exists(),
-                "removed afterwards"
-            );
+            assert!(!Path::new(path.trim()).exists(), "removed afterwards");
             for suffix in ["copy", "path"] {
                 drop(fs::remove_file(format!("{out}.{suffix}")));
             }
@@ -223,7 +227,7 @@ mod tests {
         #[test]
         fn a_failing_editor_saves_nothing() {
             let failing = script("fail", r#"echo changed > "$1"; exit 3"#);
-            let result = edit(&failing.to_string_lossy(), "web.container", "x\n");
+            let result = edit(&sh(&failing), "web.container", "x\n");
             assert!(
                 result
                     .as_ref()

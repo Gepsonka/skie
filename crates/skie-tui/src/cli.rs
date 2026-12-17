@@ -33,6 +33,10 @@ Commands:
 ";
 
 /// Reads the arguments after the program name.
+///
+/// # Errors
+///
+/// The usage problem, when the arguments aren't a known command.
 pub fn parse<I, S>(args: I) -> Result<Invocation, String>
 where
     I: IntoIterator<Item = S>,

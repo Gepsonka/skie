@@ -43,31 +43,37 @@ pub struct LocalCluster {
 
 impl LocalCluster {
     /// The cluster's state, the reason it could not be read, or `None` before the first read.
+    #[must_use]
     pub const fn state(&self) -> Option<&Result<State, String>> {
         self.state.as_ref()
     }
 
     /// What the running operation is doing, if one is.
+    #[must_use]
     pub fn step(&self) -> Option<&str> {
         self.step.as_deref()
     }
 
     /// What is waiting for the user's yes, if anything.
+    #[must_use]
     pub const fn confirm(&self) -> Option<Confirm> {
         self.confirm
     }
 
     /// Why the last operation failed.
+    #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Whether the cluster is up, so images can be loaded into it.
+    #[must_use]
     pub const fn is_running(&self) -> bool {
         matches!(self.state, Some(Ok(State::Running)))
     }
 
     /// Called whenever the Kubernetes page is shown: reads the state the first time.
+    #[must_use]
     pub const fn on_show(&self) -> Option<Command> {
         if self.state.is_none() && self.step.is_none() {
             Some(Command::Cluster(ClusterCommand::Refresh))

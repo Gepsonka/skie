@@ -27,6 +27,7 @@ impl Row for Network {
 }
 
 /// The subnets as one cell: `10.89.0.0/24, fd00::/64`.
+#[must_use]
 pub fn format_subnets(network: &Network) -> String {
     network
         .subnets
@@ -37,6 +38,7 @@ pub fn format_subnets(network: &Network) -> String {
 }
 
 /// The enabled options as one cell: `dns, ipv6, internal`.
+#[must_use]
 pub fn format_flags(network: &Network) -> String {
     [
         (network.dns_enabled, "dns"),

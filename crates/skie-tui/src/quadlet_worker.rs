@@ -34,6 +34,7 @@ pub enum QuadletView {
 
 impl QuadletView {
     /// The viewer's tab label.
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Definition => "Definition",
@@ -104,6 +105,7 @@ pub enum QuadletCommand {
 
 /// The systemd unit a quadlet file generates. Podman names it after the file, and appends the
 /// kind for everything but containers and kube files.
+#[must_use]
 pub fn unit_name(file: &str) -> String {
     let (base, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     match ext {
@@ -113,6 +115,7 @@ pub fn unit_name(file: &str) -> String {
 }
 
 /// The unit of an installed quadlet: what Podman reported, else what the naming rule gives.
+#[must_use]
 pub fn unit_of(quadlet: &Quadlet) -> String {
     if quadlet.unit_name.is_empty() {
         unit_name(&quadlet.name)

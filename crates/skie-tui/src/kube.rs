@@ -71,26 +71,31 @@ pub struct Session {
 
 impl Session {
     /// The context's name.
+    #[must_use]
     pub fn context(&self) -> &str {
         &self.context
     }
 
     /// The namespace shown, or `None` for all.
+    #[must_use]
     pub fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
     }
 
     /// The kind shown.
+    #[must_use]
     pub const fn kind(&self) -> ResourceKind {
         self.kind
     }
 
     /// The objects, once they have arrived.
+    #[must_use]
     pub const fn items(&self) -> &Loadable<KubeItems> {
         &self.items
     }
 
     /// Selection, filter and prompt state of the object list.
+    #[must_use]
     pub const fn list(&self) -> &ListState {
         &self.list
     }
@@ -343,6 +348,7 @@ impl KubeRow for Namespace {
 
 impl KubeState {
     /// Skie's own local cluster.
+    #[must_use]
     pub const fn local(&self) -> &LocalCluster {
         &self.local
     }
@@ -353,16 +359,19 @@ impl KubeState {
     }
 
     /// What is known about the kubeconfig.
+    #[must_use]
     pub const fn config(&self) -> &Config {
         &self.config
     }
 
     /// Selection and filter state of the context list.
+    #[must_use]
     pub const fn contexts(&self) -> &ListState {
         &self.contexts
     }
 
     /// The open session, if a context has been chosen.
+    #[must_use]
     pub const fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }

@@ -29,6 +29,7 @@ impl Row for Machine {
 }
 
 /// What a machine is doing, as one word.
+#[must_use]
 pub const fn state_label(machine: &Machine) -> &'static str {
     if machine.running {
         "Running"
@@ -49,11 +50,13 @@ pub struct MachinesState {
 
 impl MachinesState {
     /// Selection and filter state.
+    #[must_use]
     pub const fn list(&self) -> &ListState {
         &self.list
     }
 
     /// The machines, the reason they could not be listed, or `None` while waiting.
+    #[must_use]
     pub const fn machines(&self) -> Option<&Result<Vec<Machine>, String>> {
         self.machines.as_ref()
     }
@@ -64,6 +67,7 @@ impl MachinesState {
     }
 
     /// The command that lists the machines; sent whenever the page is shown.
+    #[must_use]
     pub const fn on_show() -> Command {
         Command::Machine(MachineCommand::List)
     }

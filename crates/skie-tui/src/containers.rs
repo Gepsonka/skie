@@ -59,26 +59,31 @@ pub struct ContainersView {
 
 impl ContainersView {
     /// The current prompt state.
+    #[must_use]
     pub const fn mode(&self) -> &Mode {
         self.list.mode()
     }
 
     /// The filter text, empty when none is set.
+    #[must_use]
     pub fn filter(&self) -> &str {
         self.list.filter()
     }
 
     /// The containers matching the filter, sorted by name.
+    #[must_use]
     pub fn visible<'a>(&self, all: &'a [Container]) -> Vec<&'a Container> {
         self.list.visible(all)
     }
 
     /// The row to highlight in `rows`, if there are any.
+    #[must_use]
     pub fn selected_index(&self, rows: &[&Container]) -> Option<usize> {
         self.list.selected_index(rows)
     }
 
     /// The container under the cursor.
+    #[must_use]
     pub fn selected<'a>(&self, all: &'a [Container]) -> Option<&'a Container> {
         self.list.selected(all)
     }
@@ -154,6 +159,7 @@ impl ContainersView {
 }
 
 /// Publishes in the compact form people expect: `8080->80/tcp`, `127.0.0.1:53->53/udp`.
+#[must_use]
 pub fn format_ports(ports: &[PortMapping]) -> String {
     ports
         .iter()

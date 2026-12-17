@@ -34,6 +34,7 @@ pub enum FormKind {
 }
 
 /// A fresh form of `kind`.
+#[must_use]
 pub fn new_form(kind: &FormKind) -> Form {
     match kind {
         FormKind::Run { image } => Form::new(
@@ -125,6 +126,10 @@ pub fn new_form(kind: &FormKind) -> Form {
 }
 
 /// Turn a filled-in form into the command that carries it out, or say what is wrong with it.
+///
+/// # Errors
+///
+/// What is wrong with the form, ready to show the user.
 pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
     match kind {
         FormKind::Run { .. } => build_run(form).map(|spec| Command::RunContainer(Box::new(spec))),
@@ -229,6 +234,10 @@ fn items(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// `8080:80, 9090:90` as (host, container) pairs; a lone `80` means `80:80`.
+///
+/// # Errors
+///
+/// When an item isn't a port mapping.
 pub fn parse_ports(text: &str) -> Result<Vec<(u16, u16)>, String> {
     let port = |part: &str, item: &str| match part.trim().parse::<u16>() {
         Ok(number) if number > 0 => Ok(number),
@@ -243,6 +252,10 @@ pub fn parse_ports(text: &str) -> Result<Vec<(u16, u16)>, String> {
 }
 
 /// `KEY=value, OTHER=value` as pairs; `what` names the field in error messages.
+///
+/// # Errors
+///
+/// When an item isn't `key=value`.
 pub fn parse_pairs(text: &str, what: &str) -> Result<Vec<(String, String)>, String> {
     items(text)
         .map(|item| match item.split_once('=') {
@@ -263,6 +276,10 @@ fn looks_like_path(source: &str) -> bool {
 
 /// `/host:/ctr[:ro], name:/ctr` as mounts. Split from the right so that a Windows host path
 /// such as `C:\data` keeps its colon.
+///
+/// # Errors
+///
+/// When an item isn't `source:/container/path[:ro]`.
 pub fn parse_mounts(text: &str) -> Result<Vec<Mount>, String> {
     items(text)
         .map(|item| {
@@ -295,6 +312,7 @@ pub fn parse_mounts(text: &str) -> Result<Vec<Mount>, String> {
 }
 
 /// `default`, `host`, `none` or a network name; empty means the default.
+#[must_use]
 pub fn parse_network(text: &str) -> NetworkMode {
     match text.to_lowercase().as_str() {
         "" | "default" => NetworkMode::Default,
@@ -305,6 +323,10 @@ pub fn parse_network(text: &str) -> NetworkMode {
 }
 
 /// `no`, `always`, `on-failure[:N]` or `unless-stopped`; empty means `no`.
+///
+/// # Errors
+///
+/// When `text` isn't one of those policies.
 pub fn parse_restart(text: &str) -> Result<RestartPolicy, String> {
     let lower = text.to_lowercase();
     match lower.as_str() {
@@ -323,15 +345,19 @@ pub fn parse_restart(text: &str) -> Result<RestartPolicy, String> {
 }
 
 /// A memory limit in bytes from `512` (MiB), `512m` or `2g`; empty means none.
+///
+/// # Errors
+///
+/// When `text` isn't an amount like 512, 512m or 2g.
 pub fn parse_memory(text: &str) -> Result<Option<u64>, String> {
     if text.is_empty() {
         return Ok(None);
     }
     let lower = text.to_lowercase();
-    let (digits, mebibytes) = match lower.strip_suffix('g') {
-        Some(gibibytes) => (gibibytes, 1024_u64),
-        None => (lower.strip_suffix('m').unwrap_or(&lower), 1),
-    };
+    let (digits, mebibytes) = lower.strip_suffix('g').map_or_else(
+        || (lower.strip_suffix('m').unwrap_or(&lower), 1),
+        |gibibytes| (gibibytes, 1024_u64),
+    );
     digits
         .trim()
         .parse::<u64>()
@@ -343,6 +369,10 @@ pub fn parse_memory(text: &str) -> Result<Option<u64>, String> {
 }
 
 /// A CPU limit as a number of cores; empty means none.
+///
+/// # Errors
+///
+/// When `text` isn't a positive number.
 pub fn parse_cpus(text: &str) -> Result<Option<f64>, String> {
     if text.is_empty() {
         return Ok(None);

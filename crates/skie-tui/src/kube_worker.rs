@@ -119,6 +119,7 @@ pub enum KubeItems {
 
 impl KubeItems {
     /// How many objects there are.
+    #[must_use]
     pub const fn len(&self) -> usize {
         match self {
             Self::Pods(items) => items.len(),
@@ -130,6 +131,7 @@ impl KubeItems {
     }
 
     /// Whether there are none.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len() == 0
     }

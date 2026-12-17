@@ -33,6 +33,7 @@ pub struct Field {
 
 impl Field {
     /// An empty text field.
+    #[must_use]
     pub const fn text(id: &'static str, label: &'static str, hint: &'static str) -> Self {
         Self {
             id,
@@ -45,6 +46,7 @@ impl Field {
     }
 
     /// A toggle that starts as `on`.
+    #[must_use]
     pub const fn toggle(id: &'static str, label: &'static str, on: bool) -> Self {
         Self {
             id,
@@ -87,6 +89,7 @@ pub struct Form {
 
 impl Form {
     /// A form; `submit` names what Enter does ("Create", "Run").
+    #[must_use]
     pub fn new(title: &str, submit: &'static str, fields: Vec<Field>) -> Self {
         Self {
             title: title.to_owned(),
@@ -98,26 +101,31 @@ impl Form {
     }
 
     /// The window title.
+    #[must_use]
     pub fn title(&self) -> &str {
         &self.title
     }
 
     /// What Enter does, for the key hints.
+    #[must_use]
     pub const fn submit_label(&self) -> &'static str {
         self.submit
     }
 
     /// All fields in order.
+    #[must_use]
     pub fn fields(&self) -> &[Field] {
         &self.fields
     }
 
     /// The index of the focused field.
+    #[must_use]
     pub const fn focus(&self) -> usize {
         self.focus
     }
 
     /// Why the last submit was refused, if it was.
+    #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -128,6 +136,7 @@ impl Form {
     }
 
     /// The text of the field `id`, trimmed; empty if there is no such field.
+    #[must_use]
     pub fn text(&self, id: &str) -> &str {
         self.fields
             .iter()
@@ -136,6 +145,7 @@ impl Form {
     }
 
     /// Whether the toggle `id` is on; `false` if there is no such toggle.
+    #[must_use]
     pub fn is_on(&self, id: &str) -> bool {
         self.fields
             .iter()

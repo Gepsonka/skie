@@ -100,6 +100,7 @@ pub struct App {
 
 impl App {
     /// A fresh application on the first page, sending engine requests to `commands`.
+    #[must_use]
     pub fn new(commands: Sender<Command>) -> Self {
         Self {
             page: Page::default(),
@@ -236,6 +237,10 @@ impl App {
     }
 
     /// Draw and handle events until the user quits.
+    ///
+    /// # Errors
+    ///
+    /// When drawing to the terminal fails.
     pub fn run(
         &mut self,
         terminal: &mut DefaultTerminal,
@@ -462,17 +467,16 @@ impl App {
                 }
             }
             UpdateStatus::Checking => Ok("Still checking for a newer skie-tui…".to_owned()),
-            UpdateStatus::Available(available) => {
-                if let Some(reason) = &available.refusal {
-                    Err(format!(
-                        "skie-tui {} cannot update itself: {reason}. Get it from {}",
-                        available.info.version, available.info.url
-                    ))
-                } else {
-                    let available = available.clone();
-                    self.install_update(available)
-                }
+            UpdateStatus::Available(available) if available.refusal.is_none() => {
+                let available = available.clone();
+                self.install_update(available)
             }
+            UpdateStatus::Available(available) => Err(format!(
+                "skie-tui {} cannot update itself: {}. Get it from {}",
+                available.info.version,
+                available.refusal.as_deref().unwrap_or_default(),
+                available.info.url
+            )),
             UpdateStatus::Installing(available) => Ok(format!(
                 "Still installing skie-tui {}…",
                 available.info.version
@@ -752,13 +756,15 @@ impl App {
 /// What to say when a newer release is found.
 fn available_text(available: &Available) -> String {
     let version = &available.info.version;
-    match &available.refusal {
-        None => format!("skie-tui {version} is available: press U to install it"),
-        Some(reason) => format!(
-            "skie-tui {version} is available ({}), but this copy cannot update itself: {reason}",
-            available.info.url
-        ),
-    }
+    available.refusal.as_ref().map_or_else(
+        || format!("skie-tui {version} is available: press U to install it"),
+        |reason| {
+            format!(
+                "skie-tui {version} is available ({}), but this copy cannot update itself: {reason}",
+                available.info.url
+            )
+        },
+    )
 }
 
 #[cfg(test)]

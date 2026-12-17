@@ -80,6 +80,7 @@ impl Settings {
 
     /// The saved settings with environment overrides applied (`SKIE_TUI_CHECK_UPDATES=1|0`).
     /// A missing or unreadable file means the defaults.
+    #[must_use]
     pub fn load() -> Self {
         let mut settings = Self::load_from(&Self::path());
         if let Some(flag) = env_flag("SKIE_TUI_CHECK_UPDATES") {
@@ -89,6 +90,7 @@ impl Settings {
     }
 
     /// The settings saved at `path`, or the defaults.
+    #[must_use]
     pub fn load_from(path: &Path) -> Self {
         fs::read(path)
             .ok()
@@ -97,11 +99,19 @@ impl Settings {
     }
 
     /// Saves to [`Settings::path`].
+    ///
+    /// # Errors
+    ///
+    /// When the settings file can't be written.
     pub fn save(self) -> std::io::Result<()> {
         self.save_to(&Self::path())
     }
 
     /// Saves to `path`, creating its folder.
+    ///
+    /// # Errors
+    ///
+    /// When the folder can't be created or the file can't be written.
     pub fn save_to(self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -126,6 +136,10 @@ fn parse_flag(value: &str) -> Option<bool> {
 
 /// Whether, and where, this copy can install updates: the executable to replace, or why it
 /// cannot. A build without a release signing key never installs anything.
+///
+/// # Errors
+///
+/// Why this copy can't install updates.
 pub fn installable() -> Result<PathBuf, String> {
     if verify::public_key().is_none() {
         return Err("this build has no release signing key, so it only reports updates".to_owned());
@@ -135,6 +149,10 @@ pub fn installable() -> Result<PathBuf, String> {
 
 /// Downloads `info`'s archive for this platform, verifies it against the signed checksums,
 /// and replaces `exe` with the executable inside.
+///
+/// # Errors
+///
+/// When this build has no signing key, the release lacks this platform's files, or downloading, verifying or replacing fails.
 pub fn apply(info: &UpdateInfo, exe: &Path) -> Result<(), UpdateError> {
     let key = verify::public_key()
         .ok_or_else(|| UpdateError::Verify("this build has no release signing key".to_owned()))?;

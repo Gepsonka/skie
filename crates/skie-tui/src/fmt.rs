@@ -11,6 +11,7 @@ const YEAR: u64 = 365 * DAY;
 ///
 /// Decimal (powers of 1000) matches what `podman images` prints. Negative sizes, which Podman
 /// reports for unknown, show as `0 B`.
+#[must_use]
 pub fn format_size(bytes: i64) -> String {
     let mut value = u64::try_from(bytes).unwrap_or(0);
     let mut tenths = 0_u64;
@@ -29,6 +30,7 @@ pub fn format_size(bytes: i64) -> String {
 }
 
 /// How long ago `created` was at `now` (both unix seconds): `3 hours ago`, `2 years ago`.
+#[must_use]
 pub fn format_age(created: i64, now: i64) -> String {
     let seconds = u64::try_from(now.saturating_sub(created)).unwrap_or(0);
     let (count, unit) = if seconds < MINUTE {

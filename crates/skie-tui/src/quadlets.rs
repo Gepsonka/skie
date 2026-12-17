@@ -46,11 +46,13 @@ pub struct QuadletsState {
 
 impl QuadletsState {
     /// Selection and filter state.
+    #[must_use]
     pub const fn list(&self) -> &ListState {
         &self.list
     }
 
     /// The quadlets, the reason they could not be listed, or `None` while waiting.
+    #[must_use]
     pub const fn loaded(&self) -> Option<&Result<QuadletList, String>> {
         self.loaded.as_ref()
     }
@@ -61,6 +63,7 @@ impl QuadletsState {
     }
 
     /// The command that lists the quadlets; sent whenever the page is shown.
+    #[must_use]
     pub const fn on_show() -> Command {
         Command::Quadlet(QuadletCommand::List)
     }

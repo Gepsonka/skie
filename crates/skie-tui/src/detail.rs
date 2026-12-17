@@ -37,6 +37,7 @@ impl Tab {
     }
 
     /// The label shown in the title.
+    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Logs => "Logs",
@@ -100,6 +101,7 @@ pub struct Detail {
 impl Detail {
     /// A detail view for the `resource` called `id`. Only containers have logs (of stream
     /// `session`); everything else shows `inspect` output and ignores `tab`.
+    #[must_use]
     pub const fn new(resource: Resource, id: String, name: String, tab: Tab, session: u64) -> Self {
         let tab = if matches!(resource, Resource::Container) {
             tab
@@ -343,6 +345,7 @@ impl Detail {
 ///
 /// Terminals interpret escape sequences, so colour codes, cursor moves and the like are removed,
 /// tabs become spaces and other control characters are dropped.
+#[must_use]
 pub fn sanitize(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
