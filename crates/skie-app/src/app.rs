@@ -947,6 +947,13 @@ impl Render for Skie {
             .id("skie-root")
             .key_context("Skie")
             .track_focus(&self.focus)
+            // With client-side decorations, gpui-component's `Root` resizes the window from a
+            // band along its edges. That band is meant to be the invisible margin around Skie, but
+            // `Root` does not account for tiling, so on a maximised or tiled window it would
+            // overlap Skie itself (the window controls included). Clicks on Skie stop here.
+            .when(cfg!(any(target_os = "linux", target_os = "freebsd")), |d| {
+                d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 if this.palette.is_some() {
                     this.close_palette(window, cx);
@@ -983,12 +990,9 @@ impl Render for Skie {
             .bg(theme::bg())
             .text_color(theme::text())
             .text_size(rems(13. / 16.))
-            // Where the window has no native frame (see `open_main_window`), this bar is what
-            // lets it be dragged, minimised, maximised/restored and closed. On Linux the window
-            // manager's own title bar is used when it draws one.
-            .when(titlebar::draws_own_title_bar(window), |d| {
-                d.child(titlebar::title_bar(window))
-            })
+            // The window has no native frame (see `open_main_window`): this bar is what lets it
+            // be dragged, minimised, maximised/restored and closed.
+            .child(titlebar::title_bar(window))
             .child(
                 div()
                     .flex()

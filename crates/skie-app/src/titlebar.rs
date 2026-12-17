@@ -1,12 +1,17 @@
 //! Minimal window chrome: a draggable bar with minimise, maximise/restore and close buttons.
 //!
-//! On macOS and Windows the window has no native frame (`appears_transparent`, see
-//! `open_main_window`), so this bar is the only way to move, minimise, maximise or close it. On
-//! Linux it is drawn only when the compositor asks the app to decorate its own window (see
-//! [`draws_own_title_bar`]); otherwise the window manager's title bar is used.
+//! The window has no native frame on any platform, so this bar is the only way to move, minimise,
+//! maximise or close it. On macOS and Windows the title bar is made transparent
+//! (`appears_transparent`, see `open_main_window`); on Linux the window asks for client-side
+//! decorations (see [`window_decorations`]), so neither an X11 window manager nor a Wayland
+//! compositor draws a frame. gpui-component's `Root` then draws the rest of the frame: a thin
+//! border and shadow, and the invisible band around the window that resizes it from its edges and
+//! corners (dropped on edges that are tiled or maximised).
 //!
-//! * The empty part of the bar is a `WindowControlArea::Drag` region, which the platform treats as
-//!   the caption: dragging moves the window and double-clicking maximises or restores it.
+//! * The empty part of the bar is the caption: dragging moves the window and double-clicking
+//!   maximises or restores it. On Windows it is a `WindowControlArea::Drag` region, which the OS
+//!   handles; gpui ignores control areas on Linux, so there the bar asks the window manager to
+//!   move the window itself (and right-clicking opens the window manager's window menu).
 //! * On Windows and Linux the three buttons are ordinary client-area elements that call the
 //!   window methods directly. (Marking them as non-client control areas would route their clicks
 //!   through the OS caption-button handling instead, which is harder to test and gives no benefit.)
@@ -15,9 +20,9 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    App, ClickEvent, Decorations, Div, FontWeight, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Rgba, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowControlArea, div, img, px,
+    App, ClickEvent, Div, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Rgba, StatefulInteractiveElement as _, Styled as _, Window,
+    WindowControlArea, WindowDecorations, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Icon, IconName, Sizable as _};
 
@@ -37,21 +42,22 @@ const HEIGHT: f32 = 34.;
 /// Room for the macOS traffic lights; elsewhere a small inset for the title.
 const TITLE_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 
-/// Whether Skie draws its own title bar.
+/// Whether the window manager is an X11 or Wayland one, where gpui leaves the caption to the app.
+const FREEDESKTOP: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
+/// The decorations to ask for when the window opens.
 ///
-/// macOS and Windows: always. The window has no native title bar (`appears_transparent`), and on
-/// macOS the bar leaves room for the traffic lights. Linux: only when the compositor leaves
-/// decorations to the app (client-side, e.g. GNOME on Wayland). Under X11, or on a Wayland
-/// compositor that decorates windows itself (e.g. KDE), the window manager already draws a
-/// title bar, and a second one would stack under it.
-pub fn draws_own_title_bar(window: &Window) -> bool {
-    draws_own_title_bar_on(std::env::consts::OS, window.window_decorations())
+/// On Linux and the BSDs: client-side, so the window manager draws no title bar of its own above
+/// Skie's. (gpui falls back to server-side only on X11 without a compositor, where the window
+/// cannot be transparent.) Elsewhere the option is not used.
+pub fn window_decorations() -> Option<WindowDecorations> {
+    window_decorations_on(std::env::consts::OS)
 }
 
-fn draws_own_title_bar_on(os: &str, decorations: Decorations) -> bool {
+fn window_decorations_on(os: &str) -> Option<WindowDecorations> {
     match os {
-        "macos" | "windows" => true,
-        _ => matches!(decorations, Decorations::Client { .. }),
+        "macos" | "windows" => None,
+        _ => Some(WindowDecorations::Client),
     }
 }
 
@@ -78,7 +84,25 @@ pub fn title_bar(window: &Window) -> Div {
                 .text_sm()
                 .font_weight(FontWeight::BOLD)
                 .child(img(Arc::clone(&LOGO)).size(px(18.)).flex_none())
-                .child("Skie"),
+                .child("Skie")
+                .when(FREEDESKTOP, |drag| {
+                    drag
+                        // Moving with the button held starts the move, rather than pressing it,
+                        // so that a double-click still reaches the bar.
+                        .on_mouse_move(|event, window, _| {
+                            if event.dragging() {
+                                window.start_window_move();
+                            }
+                        })
+                        .on_click(|event, window, _| {
+                            if event.click_count() == 2 {
+                                window.zoom_window();
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Right, |event, window, _| {
+                            window.show_window_menu(event.position);
+                        })
+                }),
         );
     if cfg!(target_os = "macos") {
         return bar;
@@ -142,21 +166,19 @@ fn control(
 
 #[cfg(test)]
 mod tests {
-    use gpui::Tiling;
-
     use super::*;
 
     #[test]
-    fn linux_draws_a_title_bar_only_for_client_side_decorations() {
-        let client = Decorations::Client {
-            tiling: Tiling::default(),
-        };
-        assert!(!draws_own_title_bar_on("linux", Decorations::Server));
-        assert!(draws_own_title_bar_on("linux", client));
-        assert!(!draws_own_title_bar_on("freebsd", Decorations::Server));
-        for os in ["macos", "windows"] {
-            assert!(draws_own_title_bar_on(os, Decorations::Server));
-            assert!(draws_own_title_bar_on(os, client));
-        }
+    fn linux_asks_for_client_side_decorations() {
+        assert_eq!(
+            window_decorations_on("linux"),
+            Some(WindowDecorations::Client)
+        );
+        assert_eq!(
+            window_decorations_on("freebsd"),
+            Some(WindowDecorations::Client)
+        );
+        assert_eq!(window_decorations_on("macos"), None);
+        assert_eq!(window_decorations_on("windows"), None);
     }
 }
