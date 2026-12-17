@@ -89,24 +89,25 @@ impl Skie {
                         let busy = engine.is_busy(&key);
                         let id = p.id.clone();
                         let name = p.name.clone();
-                        let toggle = if p.status == "Running" {
+                        let toggle = {
                             let id = id.clone();
-                            button(format!("stop-pod-{}", p.id), "Stop", Kind::Subtle, busy)
-                                .on_click(run(
-                                    cx,
-                                    format!("Stop pod {name}"),
-                                    key.clone(),
-                                    move |cl| cl.stop_pod(&id),
-                                ))
-                        } else {
-                            let id = id.clone();
-                            button(format!("start-pod-{}", p.id), "Start", Kind::Subtle, busy)
-                                .on_click(run(
-                                    cx,
-                                    format!("Start pod {name}"),
-                                    key.clone(),
-                                    move |cl| cl.start_pod(&id),
-                                ))
+                            if p.status == "Running" {
+                                button(format!("stop-pod-{}", p.id), "Stop", Kind::Subtle, busy)
+                                    .on_click(run(
+                                        cx,
+                                        format!("Stop pod {name}"),
+                                        key.clone(),
+                                        move |cl| cl.stop_pod(&id),
+                                    ))
+                            } else {
+                                button(format!("start-pod-{}", p.id), "Start", Kind::Subtle, busy)
+                                    .on_click(run(
+                                        cx,
+                                        format!("Start pod {name}"),
+                                        key.clone(),
+                                        move |cl| cl.start_pod(&id),
+                                    ))
+                            }
                         };
                         let delete =
                             button(format!("rm-pod-{}", p.id), "Delete", Kind::Danger, busy)
@@ -240,7 +241,7 @@ impl Skie {
             ],
         );
         let body = match self.res.tab {
-            ResTab::Summary => self.pod_summary(pod, engine, cx),
+            ResTab::Summary => Self::pod_summary(pod, engine, cx),
             ResTab::Kube => {
                 let service = check("kube-service", "Include a Service", self.res.kube_service)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -248,7 +249,7 @@ impl Skie {
                         this.load_kube(cx);
                         cx.notify();
                     }));
-                self.text_panel(
+                Self::text_panel(
                     cx,
                     "kube",
                     &self.res.kube,
@@ -258,7 +259,7 @@ impl Skie {
                     Some(service),
                 )
             }
-            ResTab::Inspect => self.text_panel(
+            ResTab::Inspect => Self::text_panel(
                 cx,
                 "pod-inspect",
                 &self.res.inspect,
@@ -290,7 +291,7 @@ impl Skie {
         )
     }
 
-    fn pod_summary(&self, pod: &Pod, engine: &Engine, cx: &Context<'_, Self>) -> Div {
+    fn pod_summary(pod: &Pod, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let summary = card()
             .flex_none()
             .child(kv("Status", pod.status.clone()))
@@ -448,7 +449,7 @@ impl Skie {
         )
     }
 
-    pub fn submit_pod_create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn submit_pod_create(&self, window: &Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.pod_form else {
             return;
         };
@@ -560,7 +561,7 @@ impl Skie {
         )
     }
 
-    pub fn submit_play_kube(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn submit_play_kube(&self, window: &Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.kube_form else {
             return;
         };
@@ -579,7 +580,8 @@ impl Skie {
                 this.go(Route::Page(Page::Pods), window, cx);
                 let mut msg = report.summary();
                 if !report.errors.is_empty() {
-                    msg.push_str(&format!(". Errors: {}", report.errors.join("; ")));
+                    msg.push_str(". Errors: ");
+                    msg.push_str(&report.errors.join("; "));
                 }
                 this.res.notice = Some(msg);
             },

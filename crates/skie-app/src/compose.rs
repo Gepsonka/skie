@@ -39,7 +39,6 @@ pub fn project_count(engine: &Engine) -> usize {
 impl Skie {
     /// Spawns a project operation; `key` marks the project busy while it runs.
     fn project_op(
-        &self,
         cx: &Context<'_, Self>,
         project: &ComposeProject,
         op: impl Fn(&Client, &ComposeProject) -> skie_podman::Result<()> + Clone + Send + 'static,
@@ -106,7 +105,7 @@ impl Skie {
                             .min_h_0()
                             .overflow_y_scroll()
                             .gap_3()
-                            .children(visible.iter().map(|p| self.project_card(p, engine, cx))),
+                            .children(visible.iter().map(|p| Self::project_card(p, engine, cx))),
                     )
                 };
                 div()
@@ -131,7 +130,7 @@ impl Skie {
         )
     }
 
-    fn project_card(&self, p: &ComposeProject, engine: &Engine, cx: &Context<'_, Self>) -> Div {
+    fn project_card(p: &ComposeProject, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let key = format!("compose:{}", p.name);
         let busy = engine.is_busy(&key);
         let (color, label) = status_badge(p.status());
@@ -144,7 +143,7 @@ impl Skie {
             Kind::Primary,
             busy || !have_cli || !p.can_up(),
         )
-        .on_click(self.project_op(cx, p, |c, p| {
+        .on_click(Self::project_op(cx, p, |c, p| {
             let cli =
                 cli().ok_or_else(|| skie_podman::Error::Invalid("no compose provider".into()))?;
             compose::run_compose(cli, c.socket(), p, ComposeAction::Up)
@@ -155,7 +154,7 @@ impl Skie {
             Kind::Subtle,
             busy || !have_cli,
         )
-        .on_click(self.project_op(cx, p, |c, p| {
+        .on_click(Self::project_op(cx, p, |c, p| {
             let cli =
                 cli().ok_or_else(|| skie_podman::Error::Invalid("no compose provider".into()))?;
             compose::run_compose(cli, c.socket(), p, ComposeAction::Down)
@@ -166,18 +165,18 @@ impl Skie {
             Kind::Subtle,
             busy || p.status() == ProjectStatus::Running,
         )
-        .on_click(self.project_op(cx, p, Client::start_project));
+        .on_click(Self::project_op(cx, p, Client::start_project));
         let stop = button(
             format!("cp-stop-{n}"),
             "Stop",
             Kind::Subtle,
             busy || p.status() == ProjectStatus::Stopped,
         )
-        .on_click(self.project_op(cx, p, Client::stop_project));
+        .on_click(Self::project_op(cx, p, Client::stop_project));
         let restart = button(format!("cp-restart-{n}"), "Restart", Kind::Subtle, busy)
-            .on_click(self.project_op(cx, p, Client::restart_project));
+            .on_click(Self::project_op(cx, p, Client::restart_project));
         let remove = button(format!("cp-rm-{n}"), "Remove", Kind::Danger, busy)
-            .on_click(self.project_op(cx, p, Client::remove_project));
+            .on_click(Self::project_op(cx, p, Client::remove_project));
 
         let cols = [W::Fixed(160.), W::Flex, W::Fixed(110.), W::Fixed(220.)];
         let rows = p.containers.iter().map(|c| {

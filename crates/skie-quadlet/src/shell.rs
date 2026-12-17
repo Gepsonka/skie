@@ -17,6 +17,10 @@ pub struct Output {
 
 impl Output {
     /// stdout on success, else the most useful error text.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`] with stderr (or stdout, if stderr is blank) when the script failed.
     pub fn into_result(self) -> Result<String> {
         if self.ok {
             Ok(self.stdout)
@@ -33,6 +37,11 @@ impl Output {
 
 /// Runs a POSIX shell script, optionally feeding it `stdin`.
 pub trait Shell: Send + Sync {
+    /// Runs `script`. A script that runs but exits non-zero is still `Ok`, with `ok: false`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the shell cannot be started ([`Error::Spawn`], or [`Error::PodmanNotFound`] for a machine).
     fn sh(&self, script: &str, stdin: Option<&str>) -> Result<Output>;
 }
 
@@ -47,6 +56,7 @@ pub enum Backend {
 
 impl Backend {
     /// The backend for the platform: a running machine where Podman is remote, else local.
+    #[must_use]
     pub fn detect(running_machine: Option<&str>) -> Option<Self> {
         match running_machine {
             Some(name) => Some(Self::Machine(name.to_owned())),
@@ -55,6 +65,7 @@ impl Backend {
         }
     }
 
+    #[must_use]
     pub fn label(&self) -> String {
         match self {
             Self::Local => "this computer".into(),
@@ -69,6 +80,7 @@ pub struct SystemShell {
 }
 
 impl SystemShell {
+    #[must_use]
     pub const fn new(backend: Backend) -> Self {
         Self { backend }
     }
@@ -123,6 +135,7 @@ impl Shell for SystemShell {
 }
 
 /// Single-quotes `s` for a POSIX shell.
+#[must_use]
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }

@@ -4,10 +4,10 @@
 //! (plain cmd/ctrl-`0` already goes to the 10th sidebar page).
 //! The initial scale can be set with `SKIE_TEXT_SCALE` (e.g. `1.25`); it is not persisted yet.
 
-use gpui::{App, Global, KeyBinding, actions, px};
+use gpui::{App, Global, KeyBinding, px};
 use gpui_component::Theme;
 
-actions!(skie, [TextBigger, TextSmaller, TextReset]);
+actions_eq!(skie, [TextBigger, TextSmaller, TextReset]);
 
 /// GPUI's default rem size, in pixels.
 const BASE_REM: f32 = 16.;

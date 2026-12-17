@@ -93,7 +93,7 @@ impl MachinesView {
     }
 
     fn set_inputs(
-        &mut self,
+        &self,
         name: &str,
         cpus: u32,
         memory_mib: u64,
@@ -155,14 +155,14 @@ impl MachinesView {
         cx.notify();
     }
 
-    fn read(&self, input: &Entity<InputState>, cx: &Context<'_, Self>) -> String {
+    fn read(input: &Entity<InputState>, cx: &Context<'_, Self>) -> String {
         input.read(cx).value().trim().to_owned()
     }
 
     /// Reads and validates the numeric fields shared by both forms.
     fn read_resources(&self, cx: &Context<'_, Self>) -> Result<(u32, u64, u64), String> {
         let num = |input: &Entity<InputState>, label: &str| {
-            self.read(input, cx)
+            Self::read(input, cx)
                 .parse::<u64>()
                 .map_err(|_err| format!("{label} must be a whole number"))
         };
@@ -183,7 +183,7 @@ impl MachinesView {
             .and_then(|(cpus, memory_mib, disk_gib)| match kind {
                 FormKind::Create => {
                     let spec = MachineSpec {
-                        name: self.read(&self.name, cx),
+                        name: Self::read(&self.name, cx),
                         cpus,
                         memory_mib,
                         disk_gib,
@@ -248,7 +248,7 @@ impl MachinesView {
         cx.notify();
     }
 
-    fn make_default(&mut self, m: &Machine, cx: &mut Context<'_, Self>) {
+    fn make_default(&self, m: &Machine, cx: &mut Context<'_, Self>) {
         let (name, rootful) = (m.name.clone(), m.rootful);
         self.engine.update(cx, |e, cx| {
             e.machine_op(format!("machine:{name}"), cx, move || {

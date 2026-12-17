@@ -1,5 +1,7 @@
 //! A VT100/xterm emulator: bytes from the container's TTY go in, a grid of coloured cells comes
-//! out. This wraps `alacritty_terminal`'s `Term` and keeps everything GPUI-free so it can be
+//! out.
+//!
+//! This wraps `alacritty_terminal`'s `Term` and keeps everything GPUI-free so it can be
 //! unit-tested with plain strings.
 
 #![allow(
@@ -33,11 +35,8 @@ pub struct Palette {
 }
 
 const fn rgb(hex: u32) -> Rgb {
-    Rgb {
-        r: (hex >> 16) as u8,
-        g: (hex >> 8) as u8,
-        b: hex as u8,
-    }
+    let [_, r, g, b] = hex.to_be_bytes();
+    Rgb { r, g, b }
 }
 
 impl Default for Palette {
@@ -72,6 +71,7 @@ impl Default for Palette {
 impl Palette {
     /// The default ANSI colours with a custom foreground/background (`0xRRGGBB`), so the
     /// terminal can match the host app's theme.
+    #[must_use]
     pub fn themed(foreground: u32, background: u32) -> Self {
         Self {
             foreground: rgb(foreground),
@@ -93,13 +93,13 @@ impl Palette {
                 NamedColor::DimForeground => dim(self.foreground),
                 n => {
                     let i = n as usize;
-                    if i < 16 {
-                        self.indexed(i as u8, bold)
-                    } else if i >= NamedColor::DimBlack as usize {
+                    match u8::try_from(i) {
+                        Ok(idx) if idx < 16 => self.indexed(idx, bold),
                         // Dim variants of the eight base colours.
-                        dim(self.ansi[i - NamedColor::DimBlack as usize])
-                    } else {
-                        self.foreground
+                        _ if i >= NamedColor::DimBlack as usize => {
+                            dim(self.ansi[i - NamedColor::DimBlack as usize])
+                        }
+                        _ => self.foreground,
                     }
                 }
             },
@@ -128,18 +128,21 @@ impl Palette {
 
     /// Looks up a colour by the index used in OSC 4/10/11 queries.
     fn by_index(&self, i: usize) -> Rgb {
+        if let Ok(i) = u8::try_from(i) {
+            return self.indexed(i, false);
+        }
         match i {
-            0..=255 => self.indexed(i as u8, false),
-            256 => self.foreground,
             257 => self.background,
             258 => self.cursor,
+            // 256 is the foreground; anything unknown falls back to it too.
             _ => self.foreground,
         }
     }
 }
 
 fn dim(c: Rgb) -> Rgb {
-    let f = |v: u8| (u16::from(v) * 2 / 3) as u8;
+    // Two thirds of a `u8` always fits back into a `u8`.
+    let f = |v: u8| u8::try_from(u16::from(v) * 2 / 3).unwrap_or(u8::MAX);
     Rgb {
         r: f(c.r),
         g: f(c.g),
@@ -187,6 +190,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    #[must_use]
     pub fn row_text(&self, row: usize) -> String {
         self.cells[row * self.cols..(row + 1) * self.cols]
             .iter()
@@ -255,6 +259,7 @@ pub struct Emulator {
 }
 
 impl Emulator {
+    #[must_use]
     pub fn new(cols: usize, rows: usize, palette: Palette) -> Self {
         let replies = Arc::new(Mutex::new(Vec::new()));
         let palette = Arc::new(palette);
@@ -278,14 +283,17 @@ impl Emulator {
         }
     }
 
+    #[must_use]
     pub fn palette(&self) -> &Palette {
         &self.palette
     }
 
+    #[must_use]
     pub fn cols(&self) -> usize {
         self.term.columns()
     }
 
+    #[must_use]
     pub fn rows(&self) -> usize {
         self.term.screen_lines()
     }
@@ -309,6 +317,7 @@ impl Emulator {
         }
     }
 
+    #[must_use]
     pub fn modes(&self) -> Modes {
         let m = self.term.mode();
         Modes {
@@ -328,10 +337,12 @@ impl Emulator {
         self.term.scroll_display(Scroll::Bottom);
     }
 
+    #[must_use]
     pub fn display_offset(&self) -> usize {
         self.term.grid().display_offset()
     }
 
+    #[must_use]
     pub fn history_size(&self) -> usize {
         self.term.history_size()
     }
@@ -339,7 +350,9 @@ impl Emulator {
     fn point(&self, col: usize, row: usize) -> Point {
         let col = col.min(self.cols().saturating_sub(1));
         let row = row.min(self.rows().saturating_sub(1));
-        Point::new(Line(row as i32 - self.display_offset() as i32), Column(col))
+        let row = i32::try_from(row).unwrap_or(i32::MAX);
+        let offset = i32::try_from(self.display_offset()).unwrap_or(i32::MAX);
+        Point::new(Line(row.saturating_sub(offset)), Column(col))
     }
 
     /// Starts a selection at a screen cell; `right_half` says which half of the cell was hit.
@@ -361,14 +374,17 @@ impl Emulator {
         self.term.selection = None;
     }
 
+    #[must_use]
     pub fn selection_text(&self) -> Option<String> {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
+    #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         let (cols, rows) = (self.cols(), self.rows());
         let content = self.term.renderable_content();
-        let offset = content.display_offset as i32;
+        let display_offset = content.display_offset;
+        let offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
         let selection = content.selection;
         let p = &self.palette;
         let blank = Cell {
@@ -383,9 +399,11 @@ impl Emulator {
         };
         let mut cells = vec![blank; cols * rows];
         for indexed in content.display_iter {
-            let row = indexed.point.line.0 + offset;
             let col = indexed.point.column.0;
-            if row < 0 || row as usize >= rows || col >= cols {
+            let Ok(row) = usize::try_from(indexed.point.line.0 + offset) else {
+                continue;
+            };
+            if row >= rows || col >= cols {
                 continue;
             }
             let cell = indexed.cell;
@@ -402,7 +420,7 @@ impl Emulator {
             if selection.is_some_and(|s| s.contains(indexed.point)) {
                 bg = p.selection;
             }
-            cells[row as usize * cols + col] = Cell {
+            cells[row * cols + col] = Cell {
                 ch: if flags.contains(Flags::HIDDEN) {
                     ' '
                 } else {
@@ -420,10 +438,10 @@ impl Emulator {
         let cursor = (content.mode.contains(TermMode::SHOW_CURSOR)
             && content.cursor.shape != CursorShape::Hidden)
             .then(|| {
-                let row = content.cursor.point.line.0 + offset;
-                (row >= 0 && (row as usize) < rows).then_some(CursorPos {
+                let row = usize::try_from(content.cursor.point.line.0 + offset).ok()?;
+                (row < rows).then_some(CursorPos {
                     col: content.cursor.point.column.0.min(cols.saturating_sub(1)),
-                    row: row as usize,
+                    row,
                     shape: match content.cursor.shape {
                         CursorShape::Underline => Cursor::Underline,
                         CursorShape::Beam => Cursor::Beam,
@@ -437,7 +455,7 @@ impl Emulator {
             rows,
             cells,
             cursor,
-            display_offset: offset as usize,
+            display_offset,
         }
     }
 }

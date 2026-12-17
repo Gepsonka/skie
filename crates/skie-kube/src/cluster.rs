@@ -33,9 +33,17 @@ const DELEGATE_FILE: &str = "/etc/systemd/system/user@.service.d/delegate.conf";
 
 /// Runs `podman <args>` and returns stdout.
 pub trait Podman: Send + Sync {
+    /// # Errors
+    ///
+    /// Fails if podman cannot be found or started, or exits non-zero ([`Error::Podman`] with its stderr).
     fn run(&self, args: &[String]) -> Result<String>;
 
     /// Streams `podman save <reference>` into the cluster container's `ctr images import`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if podman cannot be found or started, or if either the save or the import exits
+    /// non-zero (e.g. the image does not exist, or the cluster container is not running).
     fn import_image(&self, reference: &str) -> Result<String>;
 }
 
@@ -135,6 +143,7 @@ pub enum State {
 }
 
 /// `podman container inspect --format {{.State.Status}}` plus an API probe, as a [`State`].
+#[must_use]
 pub fn state_from(status: &str, api_ready: bool) -> State {
     match status.trim() {
         "running" if api_ready => State::Running,
@@ -242,6 +251,12 @@ impl<P: Podman, S: Shell> Cluster<P, S> {
 
     // ---- state --------------------------------------------------------------------------
 
+    /// Where the cluster container stands, probing the API server if it is running.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `podman container inspect` fails for any reason other than the container not
+    /// existing (which is [`State::Missing`]).
     pub fn state(&self) -> Result<State> {
         let status = match self.p(&[
             "container",
@@ -266,6 +281,10 @@ impl<P: Podman, S: Shell> Cluster<P, S> {
     }
 
     /// Whether the VM delegates the cgroup controllers k3s needs to the user session.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the script cannot be run in the VM or exits non-zero.
     pub fn prereq(&self) -> Result<Prereq> {
         let out = self.sh(
             "u=$(id -u); f=/sys/fs/cgroup/user.slice/user-$u.slice/user@$u.service/cgroup.controllers; \
@@ -282,6 +301,10 @@ impl<P: Podman, S: Shell> Cluster<P, S> {
 
     /// Adds `cpuset` (and the rest) to the delegated controllers. Takes effect after the machine
     /// restarts; needs passwordless `sudo`, which Podman machines have.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the script cannot be run in the VM or exits non-zero (e.g. `sudo` asks for a password).
     pub fn fix_delegation(&self) -> Result<()> {
         let existing = self
             .sh(
@@ -301,25 +324,48 @@ impl<P: Podman, S: Shell> Cluster<P, S> {
 
     // ---- lifecycle ----------------------------------------------------------------------
 
+    /// Pulls the k3s image.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `podman pull` fails (e.g. no network, or the registry refuses).
     pub fn pull_image(&self) -> Result<()> {
         self.p(&["pull", IMAGE]).map(drop)
     }
 
     /// Creates and starts the container. The data volume is created by `podman run`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `podman run` fails (e.g. the container already exists or port 6443 is taken).
     pub fn create_container(&self) -> Result<()> {
         let args = run_args();
         self.podman.run(&args).map(drop)
     }
 
+    /// Starts the existing cluster container.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `podman start` fails (e.g. the container does not exist).
     pub fn start(&self) -> Result<()> {
         self.p(&["start", CONTAINER]).map(drop)
     }
 
+    /// Stops the cluster container, giving k3s 20 seconds to shut down.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `podman stop` fails (e.g. the container does not exist).
     pub fn stop(&self) -> Result<()> {
         self.p(&["stop", "-t", "20", CONTAINER]).map(drop)
     }
 
     /// Removes the container; with `purge`, also the data volume (all cluster state).
+    ///
+    /// # Errors
+    ///
+    /// Fails if `podman rm` or (with `purge`) `podman volume rm` fails.
     pub fn delete(&self, purge: bool) -> Result<()> {
         // -v also removes the image's anonymous volumes (kubelet, CNI, logs) so nothing leaks.
         self.p(&["rm", "-f", "-v", CONTAINER])?;
@@ -330,6 +376,10 @@ impl<P: Podman, S: Shell> Cluster<P, S> {
     }
 
     /// Polls until the API server answers `/readyz`, or `timeout` passes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if checking the state fails, or [`Error::Invalid`] if `timeout` passes first.
     pub fn wait_ready(&self, timeout: Duration) -> Result<()> {
         let start = Instant::now();
         loop {
@@ -347,12 +397,21 @@ impl<P: Podman, S: Shell> Cluster<P, S> {
     }
 
     /// The cluster's admin kubeconfig, retargeted to the `skie` context on `127.0.0.1:6443`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read from the container (e.g. it is not running or k3s has
+    /// not written it yet) or is not a kubeconfig that can be retargeted.
     pub fn kubeconfig(&self) -> Result<String> {
         let raw = self.p(&["exec", CONTAINER, "cat", "/etc/rancher/k3s/k3s.yaml"])?;
         crate::kubeconfig_edit::retarget(&raw, CONTEXT, API_SERVER)
     }
 
     /// Loads a local image into the cluster's containerd so pods can use it without a registry.
+    ///
+    /// # Errors
+    ///
+    /// See [`Podman::import_image`].
     pub fn import_image(&self, reference: &str) -> Result<String> {
         self.podman.import_image(reference)
     }
@@ -400,20 +459,20 @@ mod tests {
             self.calls.lock().unwrap().push(args.to_vec());
             let line = args.join(" ");
             let replies = self.replies.lock().unwrap();
-            match replies
+            replies
                 .iter()
-                .position(|(p, _)| line.starts_with(p.as_str()))
-            {
-                Some(i) => match &replies[i].1 {
-                    Ok(s) => Ok(s.clone()),
-                    Err(Error::Podman { command, stderr }) => Err(Error::Podman {
-                        command: command.clone(),
-                        stderr: stderr.clone(),
-                    }),
-                    Err(e) => Err(Error::Invalid(e.to_string())),
-                },
-                None => Ok(String::new()),
-            }
+                .find(|(p, _)| line.starts_with(p.as_str()))
+                .map_or_else(
+                    || Ok(String::new()),
+                    |(_, reply)| match reply {
+                        Ok(s) => Ok(s.clone()),
+                        Err(Error::Podman { command, stderr }) => Err(Error::Podman {
+                            command: command.clone(),
+                            stderr: stderr.clone(),
+                        }),
+                        Err(e) => Err(Error::Invalid(e.to_string())),
+                    },
+                )
         }
     }
 

@@ -28,7 +28,7 @@ pub struct StatsStore {
 }
 
 impl StatsStore {
-    pub fn new(engine: Entity<Engine>, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, cx: &Context<'_, Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 let wanted = this.read_with(cx, |this, _| this.active).unwrap_or(false);
@@ -111,8 +111,22 @@ fn percent(v: f64) -> String {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to be non-negative; `as` saturates and drops the fraction of a byte"
+)]
 fn rate(bps: f64) -> String {
     format!("{}/s", fmt::bytes(bps.max(0.0) as u64))
+}
+
+/// Bytes as MiB, for charts.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "plotted values; memory sizes lose nothing visible above 2^53 bytes"
+)]
+fn to_mib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
 }
 
 /// One labelled line chart over the last [`HISTORY_LEN`] samples.
@@ -191,16 +205,15 @@ impl Skie {
         }
         let store = self.stats.read(cx);
         let Some(history) = store.tracker.get(id).filter(|h| h.latest().is_some()) else {
-            return card().child(match &store.error {
-                Some(e) => div()
+            return card().child(store.error.as_ref().map_or_else(waiting, |e| {
+                div()
                     .text_sm()
                     .text_color(theme::red())
-                    .child(format!("Couldn't read stats: {e}")),
-                None => waiting(),
-            });
+                    .child(format!("Couldn't read stats: {e}"))
+            }));
         };
         let p = *history.latest().expect("filtered above");
-        let mib = |v: &Point| v.mem_usage as f64 / (1024.0 * 1024.0);
+        let mib = |v: &Point| to_mib(v.mem_usage);
         div()
             .flex()
             .flex_col()
@@ -270,15 +283,14 @@ impl Skie {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Resource usage"),
                 )
-                .child(match &store.error {
-                    Some(e) => div()
+                .child(store.error.as_ref().map_or_else(waiting, |e| {
+                    div()
                         .text_sm()
                         .text_color(theme::red())
-                        .child(format!("Couldn't read stats: {e}")),
-                    None => waiting(),
-                });
+                        .child(format!("Couldn't read stats: {e}"))
+                }));
         };
-        let mib = |t: &Totals| t.mem_usage as f64 / (1024.0 * 1024.0);
+        let mib = |t: &Totals| to_mib(t.mem_usage);
         let cpu_series: Vec<f64> = store.totals.iter().map(|t| t.cpu_percent / cpus).collect();
         let mem_series: Vec<f64> = store.totals.iter().map(mib).collect();
 

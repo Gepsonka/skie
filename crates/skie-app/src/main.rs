@@ -4,6 +4,14 @@
 // Debug builds keep the console so `eprintln!` diagnostics stay visible during development.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// `gpui::actions!` with `Eq` added to each action: gpui derives only `PartialEq`, which
+/// `clippy::derive_partial_eq_without_eq` rejects.
+macro_rules! actions_eq {
+    ($namespace:path, [$($name:ident),* $(,)?]) => {
+        ::gpui::actions!($namespace, [$(#[derive(Eq)] $name),*]);
+    };
+}
+
 mod a11y;
 mod app;
 mod background;
@@ -44,13 +52,13 @@ mod volumes;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, point, prelude::*, px, size,
+    WindowOptions, point, prelude::*, px, size,
 };
 use gpui_component::Root;
 
 use crate::{app::Skie, background::Core, engine::Engine, extensions::Extensions};
 
-actions!(skie, [Quit]);
+actions_eq!(skie, [Quit]);
 
 /// Opens the main window onto the shared engine and extension host. The engine outlives any one
 /// window, so closing and reopening it loses nothing.

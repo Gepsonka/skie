@@ -128,7 +128,7 @@ impl Skie {
         }
     }
 
-    fn commit_ext_config(&mut self, key: &str, text: &str, cx: &mut Context<'_, Self>) {
+    fn commit_ext_config(&self, key: &str, text: &str, cx: &mut Context<'_, Self>) {
         let field = self
             .extensions
             .read(cx)
@@ -157,7 +157,7 @@ impl Skie {
         }
     }
 
-    pub fn install_ext_image(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn install_ext_image(&self, cx: &mut Context<'_, Self>) {
         let reference = self.ext_ui.image.read(cx).value().trim().to_owned();
         if reference.is_empty() {
             return;
@@ -166,7 +166,7 @@ impl Skie {
             .update(cx, |e, cx| e.install_image(reference, cx));
     }
 
-    fn pick_extension_folder(&mut self, cx: &mut Context<'_, Self>) {
+    fn pick_extension_folder(cx: &Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -197,7 +197,7 @@ impl Skie {
             .gap_2()
             .child(
                 button("ext-folder", "Install from folder…", Kind::Primary, busy).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.pick_extension_folder(cx)),
+                    cx.listener(|_, _: &ClickEvent, _, cx| Self::pick_extension_folder(cx)),
                 ),
             )
             .child(
@@ -409,16 +409,16 @@ impl Skie {
             })
             .children(
                 (!x.commands.is_empty() && enabled)
-                    .then(|| self.section("Commands").gap_2().children(commands)),
+                    .then(|| Self::section("Commands").gap_2().children(commands)),
             )
             .children((!settings.is_empty()).then(|| {
-                self.section("Settings")
+                Self::section("Settings")
                     .gap_3()
                     .children(settings.into_iter().map(|f| self.setting_row(f, cx)))
             }))
     }
 
-    fn section(&self, title: &str) -> Div {
+    fn section(title: &str) -> Div {
         div()
             .flex()
             .flex_col()
@@ -534,11 +534,11 @@ impl Skie {
     pub fn ext_menu(
         &self,
         menu: &str,
-        arg: Value,
+        arg: &Value,
         id: &str,
         cx: &Context<'_, Self>,
     ) -> Vec<Stateful<Div>> {
-        let context = skie_extensions::when::menu_context(menu, &arg);
+        let context = skie_extensions::when::menu_context(menu, arg);
         self.extensions
             .read(cx)
             .menu_items(menu, &context)
@@ -563,6 +563,10 @@ impl Skie {
     /// Extra width an actions column needs for the extension buttons of `menu`: the widest row's
     /// entries, estimated from title length (the buttons are laid out after the column width is
     /// chosen, and a table cell clips what does not fit).
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a title has far fewer than 2^23 characters; this is only a width estimate"
+    )]
     pub fn ext_menu_extra_width(&self, menu: &str, rows: &[Value], cx: &Context<'_, Self>) -> f32 {
         /// Average width of one character of a button title, and a button's padding plus gap.
         const CHAR_WIDTH: f32 = 7.;

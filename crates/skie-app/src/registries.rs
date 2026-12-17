@@ -122,7 +122,7 @@ impl Registries {
         .detach();
     }
 
-    pub fn save_credential(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn save_credential(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         if self.saving {
             return;
         }
@@ -158,7 +158,7 @@ impl Registries {
         .detach();
     }
 
-    pub fn remove_credential(&mut self, registry: String, cx: &mut Context<'_, Self>) {
+    pub fn remove_credential(registry: String, cx: &Context<'_, Self>) {
         cx.spawn(async move |this, cx| {
             let name = registry.clone();
             let result = cx
@@ -386,8 +386,9 @@ impl Skie {
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
                                 let registry = registry.clone();
-                                this.registries
-                                    .update(cx, |r, cx| r.remove_credential(registry, cx));
+                                this.registries.update(cx, |_, cx| {
+                                    Registries::remove_credential(registry, cx);
+                                });
                             },
                         )),
                     ))

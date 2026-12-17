@@ -307,7 +307,7 @@ impl Skie {
         };
         settings::apply_appearance(window, cx);
         this.focus.focus(window);
-        this.check_for_update(cx);
+        Self::check_for_update(cx);
         this.sync_stats(cx);
         this.dev_open(window, cx);
         this
@@ -315,7 +315,7 @@ impl Skie {
 
     /// Opt-in (see `skie_release::Prefs`): asks GitHub once whether a newer release exists.
     /// It only shows a notice; Skie never downloads or installs updates itself.
-    fn check_for_update(&mut self, cx: &mut Context<'_, Self>) {
+    fn check_for_update(cx: &Context<'_, Self>) {
         if !Prefs::load().check_updates {
             return;
         }
@@ -468,7 +468,7 @@ impl Skie {
     /// The log stream is a blocking read, so it lives on its own thread and hands chunks to this
     /// task through a channel. When the container stops the stream ends; we wait for it to run
     /// again and reattach (showing only new output).
-    fn watch_container(&mut self, id: String, cx: &mut Context<'_, Self>) {
+    fn watch_container(&mut self, id: String, cx: &Context<'_, Self>) {
         self.detail.task = Some(cx.spawn(async move |this, cx| {
             let mut first = true;
             let mut inspected = false;
@@ -580,10 +580,9 @@ impl Skie {
                 drop(follower);
 
                 let ok = this.update(cx, |this, cx| {
-                    this.detail.logs.status = match &failure {
-                        Some(e) => LogStatus::Error(e.clone()),
-                        None => LogStatus::Ended,
-                    };
+                    this.detail.logs.status = failure
+                        .as_ref()
+                        .map_or(LogStatus::Ended, |e| LogStatus::Error(e.clone()));
                     cx.notify();
                 });
                 if ok.is_err() {
@@ -613,7 +612,7 @@ impl Skie {
     }
 
     /// Keeps the log list pinned to its newest line while following.
-    pub fn follow_logs(&mut self) {
+    pub fn follow_logs(&self) {
         let logs = &self.detail.logs;
         if logs.follow && !logs.is_empty() {
             logs.scroll
@@ -621,7 +620,7 @@ impl Skie {
         }
     }
 
-    pub fn pull_image(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn pull_image(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let reference = self.pull.read(cx).value().trim().to_owned();
         if reference.is_empty() {
             return;

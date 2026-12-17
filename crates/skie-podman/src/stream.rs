@@ -10,6 +10,7 @@
 //! makes a blocked `read` return immediately.
 
 use std::{
+    fmt::Write as _,
     io::{self, BufRead as _, BufReader, Read, Write as _},
     net::Shutdown,
     path::Path,
@@ -33,7 +34,7 @@ impl CancelHandle {
 
 /// The parsed status line and headers of a response, plus any body bytes read along with them.
 #[derive(Debug)]
-pub(crate) struct Head {
+pub struct Head {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub leftover: Vec<u8>,
@@ -50,7 +51,7 @@ impl Head {
 
 /// Connects and sends a request, returning the stream and the parsed response head.
 /// `headers` are extra `(name, value)` pairs appended to the request.
-pub(crate) fn open(
+pub fn open(
     socket: &Path,
     method: &str,
     target: &str,
@@ -70,7 +71,7 @@ pub(crate) fn open(
     Ok((stream, head))
 }
 
-pub(crate) fn build_request(
+pub fn build_request(
     method: &str,
     target: &str,
     body: Option<&[u8]>,
@@ -78,13 +79,16 @@ pub(crate) fn build_request(
 ) -> Vec<u8> {
     let mut head = format!("{method} {target} HTTP/1.1\r\nHost: d\r\nUser-Agent: skie\r\n");
     for (k, v) in headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
+        let _ = write!(head, "{k}: {v}\r\n");
     }
     match body {
-        Some(b) => head.push_str(&format!(
-            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-            b.len()
-        )),
+        Some(b) => {
+            let _ = write!(
+                head,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                b.len()
+            );
+        }
         None if matches!(method, "POST" | "PUT") => head.push_str("Content-Length: 0\r\n\r\n"),
         None => head.push_str("\r\n"),
     }
@@ -92,7 +96,7 @@ pub(crate) fn build_request(
 }
 
 /// Reads from `r` until the response head is complete.
-pub(crate) fn read_head(r: &mut impl Read) -> Result<Head> {
+pub fn read_head(r: &mut impl Read) -> Result<Head> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
     loop {
@@ -134,7 +138,7 @@ pub(crate) fn read_head(r: &mut impl Read) -> Result<Head> {
 }
 
 /// Replays bytes that were read past the response head before reading from the stream.
-pub(crate) struct Prefixed<R> {
+pub struct Prefixed<R> {
     prefix: io::Cursor<Vec<u8>>,
     inner: R,
 }
@@ -160,7 +164,7 @@ impl<R: Read> Read for Prefixed<R> {
 
 /// Decodes `Transfer-Encoding: chunked` incrementally: `read` returns as soon as any chunk
 /// data is available instead of waiting for the whole body.
-pub(crate) struct ChunkedReader<R: Read> {
+pub struct ChunkedReader<R: Read> {
     inner: BufReader<R>,
     /// Bytes left in the current chunk.
     remaining: usize,
@@ -220,7 +224,7 @@ impl<R: Read> Read for ChunkedReader<R> {
 }
 
 /// Body reader for a streaming response, chosen from the response headers.
-pub(crate) fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send + 'static> {
+pub fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send + 'static> {
     let inner = Prefixed::new(std::mem::take(&mut head.leftover), stream);
     let chunked = head
         .header("transfer-encoding")
@@ -237,13 +241,15 @@ pub(crate) fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send 
     }
 }
 
-pub(crate) fn cancel_handle(stream: &Conn) -> Result<CancelHandle> {
+pub fn cancel_handle(stream: &Conn) -> Result<CancelHandle> {
     Ok(CancelHandle(Arc::new(stream.try_clone()?)))
 }
 
-/// Splits Podman's multiplexed stdout/stderr stream (`[stream,0,0,0,len_be32]payload` frames)
-/// back into payloads, tolerating frames split across reads. A stream whose first bytes don't
-/// look like a frame header (containers with a TTY) is passed through untouched.
+/// Splits Podman's multiplexed stdout/stderr stream back into payloads.
+///
+/// Frames look like `[stream,0,0,0,len_be32]payload` and may be split across reads. A stream
+/// whose first bytes don't look like a frame header (containers with a TTY) is passed through
+/// untouched.
 #[derive(Debug, Default)]
 pub struct Demuxer {
     mode: Option<Mode>,
@@ -259,6 +265,7 @@ enum Mode {
 }
 
 impl Demuxer {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -349,12 +356,18 @@ impl LogStream {
     }
 
     /// A handle that unblocks [`read_chunk`](Self::read_chunk) from any thread.
+    #[must_use]
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
     }
 
     /// Blocks until more log output is available. `Ok(None)` means the stream ended
     /// (including after cancellation).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if reading the connection fails for a reason other than the peer or a
+    /// cancellation closing it.
     pub fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         let mut raw = [0_u8; 16 * 1024];
         while !self.finished {
@@ -404,7 +417,7 @@ mod tests {
 
     fn frame(stream: u8, payload: &[u8]) -> Vec<u8> {
         let mut f = vec![stream, 0, 0, 0];
-        f.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        f.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
         f.extend_from_slice(payload);
         f
     }

@@ -69,7 +69,9 @@ impl Appearance {
 pub struct Proxy {
     pub http: String,
     pub https: String,
-    pub no_proxy: String,
+    /// Hosts that bypass the proxy (`NO_PROXY`).
+    #[serde(rename = "no_proxy")]
+    pub bypass: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,13 +124,15 @@ impl Settings {
     /// Reads settings from `path`. A missing or unparsable file yields the defaults (a corrupt
     /// file is reported on stderr and left in place until the next save).
     pub fn load_from(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                eprintln!("skie: ignoring invalid {}: {e}", path.display());
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
+        std::fs::read_to_string(path).map_or_else(
+            |_| Self::default(),
+            |text| {
+                serde_json::from_str(&text).unwrap_or_else(|e| {
+                    eprintln!("skie: ignoring invalid {}: {e}", path.display());
+                    Self::default()
+                })
+            },
+        )
     }
 
     /// Writes settings atomically (temp file + rename) as pretty JSON.
@@ -161,7 +165,7 @@ impl Settings {
         for (name, value) in [
             ("HTTP_PROXY", &self.proxy.http),
             ("HTTPS_PROXY", &self.proxy.https),
-            ("NO_PROXY", &self.proxy.no_proxy),
+            ("NO_PROXY", &self.proxy.bypass),
         ] {
             if let Some(v) = non_empty(value) {
                 env.push((name.to_owned(), v.to_owned()));
@@ -296,12 +300,7 @@ impl SettingsView {
         );
         let http = input(window, cx, &s.proxy.http, "http://proxy.example.com:3128");
         let https = input(window, cx, &s.proxy.https, "http://proxy.example.com:3128");
-        let no_proxy = input(
-            window,
-            cx,
-            &s.proxy.no_proxy,
-            "localhost,127.0.0.1,.internal",
-        );
+        let no_proxy = input(window, cx, &s.proxy.bypass, "localhost,127.0.0.1,.internal");
 
         let subs = [&podman, &socket, &http, &https, &no_proxy]
             .into_iter()
@@ -330,7 +329,7 @@ impl SettingsView {
     }
 
     /// Copies the input boxes into the persisted settings.
-    fn sync_inputs(&mut self, cx: &mut Context<'_, Self>) {
+    fn sync_inputs(&self, cx: &mut Context<'_, Self>) {
         let read = |s: &Entity<InputState>| s.read(cx).value().trim().to_owned();
         let (podman, socket) = (read(&self.podman), read(&self.socket));
         let (http, https, no_proxy) = (read(&self.http), read(&self.https), read(&self.no_proxy));
@@ -340,14 +339,14 @@ impl SettingsView {
             s.proxy = Proxy {
                 http,
                 https,
-                no_proxy,
+                bypass: no_proxy,
             };
         });
         cx.notify();
     }
 
     /// Re-applies binary/proxy/socket overrides and reconnects to the engine.
-    fn apply_engine(&mut self, cx: &mut Context<'_, Self>) {
+    fn apply_engine(&self, cx: &mut Context<'_, Self>) {
         let settings = get(cx).clone();
         apply_overrides(&settings);
         self.engine.update(cx, Engine::reconnect);
@@ -711,7 +710,7 @@ mod tests {
             proxy: Proxy {
                 http: "http://proxy:3128".into(),
                 https: String::new(),
-                no_proxy: "localhost".into(),
+                bypass: "localhost".into(),
             },
             poll_interval_secs: 10,
             startup_page: "containers".into(),
@@ -754,7 +753,7 @@ mod tests {
     fn proxy_env_sets_both_cases_and_skips_blanks() {
         let mut s = Settings::default();
         s.proxy.http = " http://p:1 ".into();
-        s.proxy.no_proxy = "   ".into();
+        s.proxy.bypass = "   ".into();
         let env = s.proxy_env();
         assert!(env.contains(&("HTTP_PROXY".into(), "http://p:1".into())));
         assert!(env.contains(&("http_proxy".into(), "http://p:1".into())));

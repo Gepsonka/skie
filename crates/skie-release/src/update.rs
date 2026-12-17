@@ -51,6 +51,11 @@ struct Release {
 
 /// Asks GitHub whether a release newer than `current` (e.g. `env!("CARGO_PKG_VERSION")`) exists.
 /// Blocking: call it from a background thread/executor.
+///
+/// # Errors
+///
+/// [`UpdateError::Request`] if `curl` cannot be run or the request fails (network error,
+/// timeout, or an HTTP error status); [`UpdateError::Parse`] if the response is not a release.
 pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let repo = std::env::var("SKIE_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_owned());
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
@@ -86,6 +91,10 @@ pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError
 }
 
 /// Pure half of the check: decide from a releases API body whether it announces a newer version.
+///
+/// # Errors
+///
+/// [`UpdateError::Parse`] if `body` is not a GitHub release JSON object.
 pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let release: Release =
         serde_json::from_slice(body).map_err(|e| UpdateError::Parse(e.to_string()))?;
@@ -103,6 +112,7 @@ pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, U
 
 /// Compares dotted numeric versions (`1.2.10 > 1.2.9`); a pre-release suffix (`-rc1`) sorts
 /// before the plain release, and non-numeric components count as 0.
+#[must_use]
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn split(v: &str) -> (Vec<u64>, bool) {
         let v = v.trim().trim_start_matches('v');
