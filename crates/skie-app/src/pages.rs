@@ -63,6 +63,7 @@ impl Skie {
     pub(crate) fn search_box(&self) -> Div {
         div().w(px(260.)).child(
             Input::new(&self.filter)
+                .border_2()
                 .prefix(Icon::new(IconName::Search))
                 .cleanable(true),
         )
@@ -722,7 +723,7 @@ impl Skie {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().child(Input::new(&self.pull)))
+            .child(div().flex_1().child(Input::new(&self.pull).border_2()))
             .child(
                 button(
                     "pull",

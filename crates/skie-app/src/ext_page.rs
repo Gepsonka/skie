@@ -215,7 +215,7 @@ impl Skie {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.ext_ui.image)))
+                    .child(div().flex_1().child(Input::new(&self.ext_ui.image).border_2()))
                     .child(
                         button("ext-image", "Install from image", Kind::Subtle, busy).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.install_ext_image(cx)),
@@ -479,7 +479,7 @@ impl Skie {
                     ))
                 }))
         } else if let Some(input) = self.ext_ui.inputs.get(&f.key) {
-            div().w(px(260.)).child(Input::new(input))
+            div().w(px(260.)).child(Input::new(input).border_2())
         } else {
             div()
                 .text_xs()

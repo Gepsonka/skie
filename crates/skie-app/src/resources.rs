@@ -98,7 +98,7 @@ pub fn form_field(label: &str, hint: &str, input: &Entity<InputState>) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .child(label.to_owned()),
         )
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .child(
             div()
                 .text_xs()

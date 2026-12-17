@@ -267,6 +267,7 @@ impl Skie {
             .child(
                 div().flex_1().child(
                     Input::new(&r.search)
+                        .border_2()
                         .prefix(Icon::new(IconName::Search))
                         .cleanable(true),
                 ),
@@ -406,7 +407,7 @@ impl Skie {
                         .font_weight(FontWeight::MEDIUM)
                         .child(label.to_owned()),
                 )
-                .child(Input::new(input))
+                .child(Input::new(input).border_2())
         };
         let suggestions = self.extensions.read(cx).suggested_registries();
         let suggested = (!suggestions.is_empty()).then(|| {

@@ -664,7 +664,7 @@ impl KubeView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().child(Input::new(&self.new_ns)))
+                .child(div().flex_1().child(Input::new(&self.new_ns).border_2()))
                 .child(
                     button(
                         "kube-ns-create",
@@ -847,7 +847,7 @@ impl KubeView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(Input::new(&self.manifest)),
+                    .child(Input::new(&self.manifest).border_2()),
             )
             .child(actions)
             .children(result)

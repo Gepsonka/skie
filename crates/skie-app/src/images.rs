@@ -47,7 +47,7 @@ fn field(title: &str, help: &str, input: &Entity<InputState>) -> Div {
         .flex_col()
         .gap_1()
         .child(label(title))
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .child(hint(help))
 }
 
@@ -954,7 +954,7 @@ impl Skie {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&form.context)))
+                    .child(div().flex_1().child(Input::new(&form.context).border_2()))
                     .child(
                         button("build-browse", "Choose folder…", Kind::Subtle, false).on_click(
                             cx.listener(|_, _: &ClickEvent, window, cx| {

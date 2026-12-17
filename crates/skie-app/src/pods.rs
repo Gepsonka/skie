@@ -550,7 +550,7 @@ impl Skie {
                 .flex_col()
                 .gap_3()
                 .max_w(px(900.))
-                .child(Input::new(&form.yaml))
+                .child(Input::new(&form.yaml).border_2())
                 .child(start)
                 .child(
                     div()

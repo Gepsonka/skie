@@ -469,7 +469,7 @@ fn field(label: &str, input: &Entity<InputState>, note: Option<(String, gpui::Rg
                 .text_color(theme::text_dim())
                 .child(label.to_owned()),
         )
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
 }
 
