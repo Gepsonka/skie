@@ -326,6 +326,12 @@ fn isolate_environment() {
 /// Global setup every GPUI test needs: UI library, settings (with the Podman socket override
 /// pointing at the fake), and permission to wait on real threads (the event stream, sockets).
 pub fn init_app(cx: &TestAppContext, fake: &FakePodman) {
+    init_app_with(cx, fake, true);
+}
+
+/// [`init_app`]; `setup_done = false` starts from a settings file that has never left the
+/// first-run setup screen.
+pub fn init_app_with(cx: &TestAppContext, fake: &FakePodman, setup_done: bool) {
     isolate_environment();
     cx.executor().allow_parking();
     let socket = fake.socket.display().to_string();
@@ -345,6 +351,7 @@ pub fn init_app(cx: &TestAppContext, fake: &FakePodman) {
         // to the real thing.
         let initial = settings::Settings {
             podman_path: fake_cli::executable().display().to_string(),
+            setup_done,
             ..settings::Settings::default()
         };
         if let Some(dir) = file.parent() {
@@ -423,6 +430,19 @@ pub fn open_skie_with(
     wait_for_engine: bool,
 ) -> (Harness, VisualTestContext) {
     init_app(cx, fake);
+    open_window(cx, wait_for_engine)
+}
+
+/// Opens Skie as on its very first launch: settings that never finished the setup screen.
+pub fn open_skie_first_run(
+    cx: &mut TestAppContext,
+    fake: &FakePodman,
+) -> (Harness, VisualTestContext) {
+    init_app_with(cx, fake, false);
+    open_window(cx, true)
+}
+
+fn open_window(cx: &mut TestAppContext, wait_for_engine: bool) -> (Harness, VisualTestContext) {
     let engine = cx.new(Engine::new);
     let mut skie_slot = None;
     let window = cx.add_window(|window, cx| {

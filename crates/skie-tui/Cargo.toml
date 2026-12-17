@@ -1,0 +1,32 @@
+[package]
+name = "skie-tui"
+description = "Terminal UI for Skie, a Podman and Kubernetes manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository = "https://github.com/Gepsonka/skie"
+readme = "README.md"
+keywords = ["podman", "kubernetes", "tui", "containers"]
+categories = ["command-line-utilities"]
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+color-eyre = "0.6"
+# 3, not 2: ed25519-dalek 2 pulls curve25519-dalek 4.x (RUSTSEC-2026-0620, no patched 4.x).
+# Only verification is used, so no default features (no RNG, no signing key zeroizing).
+ed25519-dalek = { version = "3", default-features = false }
+ratatui = "0.30"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+# The engine, Kubernetes and Quadlet clients are shared with the GUI.
+skie-kube.workspace = true
+skie-podman.workspace = true
+skie-quadlet.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

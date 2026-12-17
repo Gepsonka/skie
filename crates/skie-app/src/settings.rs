@@ -11,8 +11,8 @@ use std::{
 };
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, Render, Subscription,
-    Window, WindowAppearance, div, prelude::*,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FontWeight, Global, IntoElement, Render,
+    Subscription, Window, WindowAppearance, div, prelude::*, px,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -38,28 +38,33 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+    /// Black surfaces with pastel neon accents and outlined controls.
+    #[serde(rename = "pastel-neon")]
+    PastelNeon,
 }
 
 impl Appearance {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+    pub const ALL: [Self; 4] = [Self::System, Self::Light, Self::Dark, Self::PastelNeon];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::System => "System",
             Self::Light => "Light",
             Self::Dark => "Dark",
+            Self::PastelNeon => "Pastel neon",
         }
     }
 
-    /// Whether the dark palette applies, given what the OS currently reports.
-    pub const fn is_dark(self, system: WindowAppearance) -> bool {
+    /// The palette to use, given what the OS currently reports.
+    pub const fn palette(self, system: WindowAppearance) -> theme::Palette {
         match self {
-            Self::Dark => true,
-            Self::Light => false,
-            Self::System => matches!(
-                system,
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            Self::Dark => theme::Palette::Dark,
+            Self::Light => theme::Palette::Light,
+            Self::PastelNeon => theme::Palette::Neon,
+            Self::System => match system {
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => theme::Palette::Dark,
+                WindowAppearance::Light | WindowAppearance::VibrantLight => theme::Palette::Light,
+            },
         }
     }
 }
@@ -97,6 +102,8 @@ pub struct Settings {
     pub start_hidden: bool,
     /// Desktop notifications for finished tasks and engine changes while Skie isn't focused.
     pub notifications: bool,
+    /// The first-run setup screen was seen and left with "Continue".
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +120,7 @@ impl Default for Settings {
             start_at_login: false,
             start_hidden: false,
             notifications: true,
+            setup_done: false,
         }
     }
 }
@@ -213,9 +221,10 @@ pub fn init_at(cx: &mut App, path: Option<PathBuf>) {
     apply_overrides(&settings);
     cx.set_global(Store { settings, path });
     // The window doesn't exist yet; `apply_appearance` runs again once it does.
-    let dark = get(cx).appearance.is_dark(cx.window_appearance());
-    theme::set_dark(dark);
-    Theme::change(mode(dark), None, cx);
+    let palette = get(cx).appearance.palette(cx.window_appearance());
+    theme::set_palette(palette);
+    Theme::change(mode(palette.is_dark()), None, cx);
+    theme::apply_to_components(cx);
     crate::a11y::apply_to_theme(cx);
 }
 
@@ -256,9 +265,10 @@ pub fn apply_overrides(settings: &Settings) {
 /// Resolves the appearance preference (consulting the OS for "System") and switches both Skie's
 /// palette and gpui-component's theme.
 pub fn apply_appearance(window: &mut Window, cx: &mut App) {
-    let dark = get(cx).appearance.is_dark(window.appearance());
-    theme::set_dark(dark);
-    Theme::change(mode(dark), Some(window), cx);
+    let palette = get(cx).appearance.palette(window.appearance());
+    theme::set_palette(palette);
+    Theme::change(mode(palette.is_dark()), Some(window), cx);
+    theme::apply_to_components(cx);
     crate::a11y::apply_to_theme(cx);
 }
 
@@ -395,6 +405,29 @@ impl SettingsView {
     }
 }
 
+/// What the Settings page asks of the window around it.
+pub enum SettingsEvent {
+    /// Open the first-run setup screen again.
+    RunSetup,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsView {}
+
+/// The "Run setup again" card.
+fn setup_section(cx: &Context<'_, SettingsView>) -> Div {
+    section(
+        "Setup",
+        "Check Podman, its engine, Quadlets, Compose and Kubernetes again, with a fix for anything missing.",
+    )
+    .child(
+        div().flex().child(
+            ui::button("settings-run-setup", "Run setup again", Kind::Subtle, false).on_click(
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RunSetup)),
+            ),
+        ),
+    )
+}
+
 /// A labelled switch row. `id` doubles as the test selector.
 fn toggle(
     id: &str,
@@ -422,13 +455,67 @@ fn toggle(
                         .child(hint.to_owned()),
                 ),
         )
-        .child(
-            div().flex_none().debug_selector(move || selector).child(
-                Switch::new(eid(id.to_owned()))
-                    .checked(on)
-                    .on_click(handler),
-            ),
-        )
+        .child(div().flex_none().debug_selector(move || selector).map(|d| {
+            if theme::is_neon() {
+                d.child(neon_switch(id, on, handler))
+            } else {
+                d.child(
+                    Switch::new(eid(id.to_owned()))
+                        .checked(on)
+                        .on_click(handler),
+                )
+            }
+        }))
+}
+
+/// Pastel neon's switch: a 2px outline with a grey knob when off, a mint fill with a black knob
+/// when on. gpui-component's `Switch` cannot draw an outline or a per-state knob colour.
+fn neon_switch(
+    id: &str,
+    on: bool,
+    handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(eid(id.to_owned()))
+        .flex()
+        .items_center()
+        .when(on, Styled::justify_end)
+        .w(px(48.))
+        .h(px(28.))
+        .px(px(3.))
+        .rounded_full()
+        .border_2()
+        .clickable_outlined()
+        .when(on, |d| {
+            d.bg(theme::green())
+                .border_color(theme::green())
+                .shadow(ui::glow(theme::green()))
+        })
+        .when(!on, |d| d.border_color(theme::border_strong()))
+        .child(div().size(px(18.)).rounded_full().bg(if on {
+            theme::on_accent()
+        } else {
+            theme::gray()
+        }))
+        .on_click(move |_, window, cx| handler(&!on, window, cx))
+}
+
+/// The frame around a row of [`chip`]s: pastel neon draws them as one segmented control (a 2px
+/// outline on the page background); the other themes space them apart.
+fn chip_group() -> Div {
+    let mut d = div().flex().flex_wrap();
+    if theme::is_neon() {
+        // Hug the segments instead of stretching across the card.
+        d.style().align_self = Some(gpui::AlignSelf::FlexStart);
+        d.gap_1()
+            .p(px(3.))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(theme::border())
+            .bg(theme::bg())
+    } else {
+        d.gap_2()
+    }
 }
 
 /// A selectable pill, used for single-choice settings.
@@ -448,7 +535,21 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
                 .border_color(theme::accent())
                 .text_color(theme::on_accent())
         })
-        .when(!selected, |d| {
+        .when(theme::is_neon(), |d| {
+            // A segment of the group's outline: no border of its own until focused.
+            d.rounded(px(9.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| {
+                    if selected {
+                        d.shadow(ui::glow(theme::accent()))
+                    } else {
+                        d.border_color(gpui::rgba(0))
+                            .text_color(theme::text_dim())
+                            .hover(|s| s.bg(theme::row_hover()).text_color(theme::text()))
+                    }
+                })
+        })
+        .when(!selected && !theme::is_neon(), |d| {
             d.bg(theme::surface())
                 .border_color(theme::border())
                 .text_color(theme::text())
@@ -458,13 +559,15 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
 }
 
 fn section(title: &str, hint: &str) -> Div {
-    card().gap_3().child(
+    let neon = theme::is_neon();
+    card().gap_3().when(neon, Styled::gap_4).child(
         div()
             .flex()
             .flex_col()
             .gap_0p5()
             .child(
                 div()
+                    .when(neon, Styled::text_lg)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
@@ -551,7 +654,7 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let s = get(cx).clone();
 
-        let appearance = div().flex().gap_2().children(Appearance::ALL.map(|a| {
+        let appearance = chip_group().children(Appearance::ALL.map(|a| {
             chip(
                 format!("appearance-{}", a.label()),
                 a.label(),
@@ -564,33 +667,26 @@ impl Render for SettingsView {
             }))
         }));
 
-        let poll = div()
-            .flex()
-            .gap_2()
-            .children(Settings::POLL_CHOICES.map(|secs| {
-                chip(
-                    format!("poll-{secs}"),
-                    &format!("{secs}s"),
-                    s.poll_interval_secs == secs,
-                )
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    update(cx, |s| s.poll_interval_secs = secs);
-                    cx.notify();
-                }))
-            }));
+        let poll = chip_group().children(Settings::POLL_CHOICES.map(|secs| {
+            chip(
+                format!("poll-{secs}"),
+                &format!("{secs}s"),
+                s.poll_interval_secs == secs,
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                update(cx, |s| s.poll_interval_secs = secs);
+                cx.notify();
+            }))
+        }));
 
-        let startup = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(Page::ALL.map(|p| {
-                chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        update(cx, |s| p.slug().clone_into(&mut s.startup_page));
-                        cx.notify();
-                    }),
-                )
-            }));
+        let startup = chip_group().children(Page::ALL.map(|p| {
+            chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    update(cx, |s| p.slug().clone_into(&mut s.startup_page));
+                    cx.notify();
+                }),
+            )
+        }));
 
         let bg_toggle =
             |id: &'static str, label: &str, hint: &str, on: bool, set: fn(&mut Settings, bool)| {
@@ -733,6 +829,7 @@ impl Render for SettingsView {
                     .child(poll),
             )
             .child(section("Startup page", "The page Skie opens on launch.").child(startup))
+            .child(setup_section(cx))
             .child(
                 div()
                     .flex()
@@ -796,6 +893,7 @@ mod tests {
             start_at_login: true,
             start_hidden: true,
             notifications: false,
+            setup_done: true,
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains("\"appearance\":\"light\""));
@@ -861,10 +959,37 @@ mod tests {
 
     #[test]
     fn appearance_resolves_against_the_os() {
-        assert!(Appearance::Dark.is_dark(WindowAppearance::Light));
-        assert!(!Appearance::Light.is_dark(WindowAppearance::Dark));
-        assert!(Appearance::System.is_dark(WindowAppearance::Dark));
-        assert!(Appearance::System.is_dark(WindowAppearance::VibrantDark));
-        assert!(!Appearance::System.is_dark(WindowAppearance::Light));
+        use theme::Palette;
+        assert_eq!(
+            Appearance::Dark.palette(WindowAppearance::Light),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::Light.palette(WindowAppearance::Dark),
+            Palette::Light
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::Dark),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::VibrantDark),
+            Palette::Dark
+        );
+        assert_eq!(
+            Appearance::System.palette(WindowAppearance::Light),
+            Palette::Light
+        );
+        // Pastel neon ignores the OS and is a dark theme.
+        assert_eq!(
+            Appearance::PastelNeon.palette(WindowAppearance::Light),
+            Palette::Neon
+        );
+        assert!(Palette::Neon.is_dark());
+        // Stored as "pastel-neon" in settings.json.
+        assert_eq!(
+            serde_json::to_string(&Appearance::PastelNeon).unwrap(),
+            "\"pastel-neon\""
+        );
     }
 }

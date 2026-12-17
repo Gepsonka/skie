@@ -329,6 +329,11 @@ pub fn build_items(engine: &Engine, ext: &Extensions, query: &str) -> Vec<Item> 
     }
     items.push(Item::new(
         "Action",
+        "Run setup again",
+        Command::Go(Route::Setup),
+    ));
+    items.push(Item::new(
+        "Action",
         "Reload extensions",
         Command::ReloadExtensions,
     ));
@@ -659,6 +664,7 @@ impl Skie {
         let selected = palette.selected.min(hits.len().saturating_sub(1));
         let start = (selected + 1).saturating_sub(VISIBLE_ROWS);
 
+        let neon = theme::is_neon();
         let rows =
             hits.iter()
                 .enumerate()
@@ -675,10 +681,27 @@ impl Skie {
                         .gap_3()
                         .px_3()
                         .h(px(34.))
-                        .rounded_md()
-                        .clickable()
-                        .when(active, |d| d.bg(theme::surface_hover()))
-                        .hover(|s| s.bg(theme::surface_hover()))
+                        .map(|d| {
+                            if neon {
+                                // Like the sidebar: the selected command is outlined in lavender;
+                                // every row keeps a 2px border so nothing shifts.
+                                d.rounded(px(9.))
+                                    .border_2()
+                                    .border_color(if active {
+                                        theme::accent()
+                                    } else {
+                                        gpui::rgba(0)
+                                    })
+                                    .clickable_outlined()
+                                    .when(active, |d| d.bg(theme::row_hover()))
+                                    .hover(|s| s.bg(theme::row_hover()))
+                            } else {
+                                d.rounded_md()
+                                    .clickable()
+                                    .when(active, |d| d.bg(theme::surface_hover()))
+                                    .hover(|s| s.bg(theme::surface_hover()))
+                            }
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.palette_accept(Some(row), window, cx);
                         }))
@@ -730,7 +753,8 @@ impl Skie {
                         .flex()
                         .flex_col()
                         .w(px(600.))
-                        .rounded_lg()
+                        .when(neon, |d| d.rounded(px(16.)))
+                        .when(!neon, Styled::rounded_lg)
                         .bg(theme::surface())
                         .border_2()
                         .border_color(theme::border())
