@@ -573,8 +573,8 @@ impl QuadletsView {
                     .py_1()
                     .rounded_md()
                     .text_xs()
-                    .clickable()
-                    .border_1()
+                    .clickable_outlined()
+                    .border_2()
                     .when(selected, |d| {
                         d.bg(theme::accent())
                             .border_color(theme::accent())

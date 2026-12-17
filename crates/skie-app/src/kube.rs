@@ -486,7 +486,7 @@ impl KubeView {
             .gap_1()
             .p_3()
             .rounded_md()
-            .border_1()
+            .border_2()
             .border_color(if selected {
                 theme::accent()
             } else {

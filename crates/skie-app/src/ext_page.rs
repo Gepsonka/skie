@@ -424,7 +424,7 @@ impl Skie {
             .flex_col()
             .mt_2()
             .pt_2()
-            .border_t_1()
+            .border_t_2()
             .border_color(theme::border())
             .child(
                 div()

@@ -7,8 +7,8 @@
 
 use futures::StreamExt as _;
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardItem, Context, Element, ElementId, Entity, FocusHandle,
-    Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
+    App, BorderStyle, Bounds, ClipboardItem, Context, Edges, Element, ElementId, Entity,
+    FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
     ScrollWheelEvent, SharedString, StrikethroughStyle, Style, Styled as _, Task, TextRun,
@@ -587,7 +587,10 @@ impl Element for TerminalElement {
             let color = to_hsla(palette.cursor);
             match (cur.shape, prepaint.focused) {
                 (Cursor::Block, false) => {
-                    window.paint_quad(outline(b, color, BorderStyle::Solid));
+                    // gpui's `outline` is 1px; Skie draws every outline at 2px.
+                    let mut ring = outline(b, color, BorderStyle::Solid);
+                    ring.border_widths = Edges::all(px(2.));
+                    window.paint_quad(ring);
                 }
                 (Cursor::Block, true) => {}
                 (Cursor::Underline, _) => window.paint_quad(fill(

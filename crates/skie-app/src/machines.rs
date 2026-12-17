@@ -666,7 +666,7 @@ pub fn install_guidance<T: 'static>(engine: &Entity<Engine>, cx: &Context<'_, T>
             .py_2()
             .rounded_md()
             .bg(theme::surface())
-            .border_1()
+            .border_2()
             .border_color(theme::border())
             .font_family(crate::ui::MONO)
             .text_xs()

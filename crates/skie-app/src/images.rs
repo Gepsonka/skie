@@ -59,8 +59,8 @@ fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Statef
         .py_1()
         .rounded_md()
         .text_xs()
-        .clickable()
-        .border_1()
+        .clickable_outlined()
+        .border_2()
         .border_color(if selected {
             theme::accent()
         } else {

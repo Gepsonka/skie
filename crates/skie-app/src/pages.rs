@@ -686,7 +686,7 @@ impl Skie {
                 .p_3()
                 .rounded_lg()
                 .bg(theme::sidebar())
-                .border_1()
+                .border_2()
                 .border_color(theme::border())
                 .font_family(MONO)
                 .text_xs()
