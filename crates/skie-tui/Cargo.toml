@@ -1,171 +1,32 @@
 [package]
 name = "skie-tui"
 description = "Terminal UI for Skie, a Podman and Kubernetes manager"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.90"
-repository = "https://github.com/Gepsonka/skie-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository = "https://github.com/Gepsonka/skie"
 readme = "README.md"
 keywords = ["podman", "kubernetes", "tui", "containers"]
 categories = ["command-line-utilities"]
-publish = false
+
+[lints]
+workspace = true
 
 [dependencies]
-base64 = "0.22"
+base64.workspace = true
 color-eyre = "0.6"
 # 3, not 2: ed25519-dalek 2 pulls curve25519-dalek 4.x (RUSTSEC-2026-0620, no patched 4.x).
 # Only verification is used, so no default features (no RNG, no signing key zeroizing).
 ed25519-dalek = { version = "3", default-features = false }
 ratatui = "0.30"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 sha2 = "0.11"
-# The engine client is shared with the GUI. A sibling checkout keeps both in lockstep (and
-# carries the Windows named-pipe transport that is not on skie's main yet); CI checks it out
-# next to this repo.
-skie-podman = { path = "../skie/crates/skie-podman" }
-skie-kube = { path = "../skie/crates/skie-kube" }
-skie-quadlet = { path = "../skie/crates/skie-quadlet" }
+# The engine, Kubernetes and Quadlet clients are shared with the GUI.
+skie-kube.workspace = true
+skie-podman.workspace = true
+skie-quadlet.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-
-# ---- Lints -----------------------------------------------------------------------------------
-# CI (and `cargo lint`) runs clippy with `-D warnings`, so every `warn` below is a hard failure
-# there while staying a plain warning in the editor. Lints that only express taste, or that
-# contradict each other (implicit_return vs needless_return, mod_module_files vs
-# self_named_module_files), are deliberately absent; the ones allowed below say why.
-[lints.rust]
-unsafe_code = "forbid"
-unsafe_op_in_unsafe_fn = "forbid"
-non_ascii_idents = "forbid"
-future_incompatible = { level = "deny", priority = -1 }
-rust_2018_idioms = { level = "deny", priority = -1 }
-rust_2024_compatibility = { level = "deny", priority = -1 }
-missing_docs = "warn"
-missing_debug_implementations = "warn"
-unreachable_pub = "warn"
-explicit_outlives_requirements = "warn"
-macro_use_extern_crate = "warn"
-meta_variable_misuse = "warn"
-redundant_lifetimes = "warn"
-single_use_lifetimes = "warn"
-trivial_casts = "warn"
-trivial_numeric_casts = "warn"
-unit_bindings = "warn"
-unused_extern_crates = "warn"
-unused_import_braces = "warn"
-unused_lifetimes = "warn"
-unused_macro_rules = "warn"
-unused_qualifications = "warn"
-variant_size_differences = "warn"
-
-[lints.rustdoc]
-broken_intra_doc_links = "deny"
-private_intra_doc_links = "deny"
-missing_crate_level_docs = "deny"
-invalid_html_tags = "deny"
-bare_urls = "deny"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
-
-# Restriction lints worth having. (The whole `restriction` group is never enabled: it contains
-# lints that contradict each other.)
-# - Panics and unchecked arithmetic: a TUI must never take the terminal down with it.
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
-unreachable = "warn"
-todo = "warn"
-unimplemented = "warn"
-indexing_slicing = "warn"
-string_slice = "warn"
-arithmetic_side_effects = "warn"
-get_unwrap = "warn"
-unwrap_in_result = "warn"
-panic_in_result_fn = "warn"
-missing_assert_message = "warn"
-# - Output: the terminal is owned by ratatui, so stray prints corrupt the screen.
-print_stdout = "warn"
-print_stderr = "warn"
-dbg_macro = "warn"
-# - Hygiene.
-allow_attributes = "warn"
-allow_attributes_without_reason = "warn"
-as_underscore = "warn"
-clone_on_ref_ptr = "warn"
-create_dir = "warn"
-decimal_literal_representation = "warn"
-default_union_representation = "warn"
-deref_by_slicing = "warn"
-empty_drop = "warn"
-empty_enum_variants_with_brackets = "warn"
-empty_structs_with_brackets = "warn"
-error_impl_error = "warn"
-exit = "warn"
-filetype_is_file = "warn"
-float_cmp_const = "warn"
-fn_to_numeric_cast_any = "warn"
-if_then_some_else_none = "warn"
-infinite_loop = "warn"
-lossy_float_literal = "warn"
-map_err_ignore = "warn"
-mem_forget = "warn"
-min_ident_chars = "warn"
-mixed_read_write_in_expression = "warn"
-mod_module_files = "warn"
-multiple_inherent_impl = "warn"
-mutex_atomic = "warn"
-needless_raw_strings = "warn"
-non_zero_suggestions = "warn"
-partial_pub_fields = "warn"
-pathbuf_init_then_push = "warn"
-pub_without_shorthand = "warn"
-rc_buffer = "warn"
-rc_mutex = "warn"
-redundant_type_annotations = "warn"
-ref_patterns = "warn"
-rest_pat_in_fully_bound_structs = "warn"
-same_name_method = "warn"
-semicolon_inside_block = "warn"
-str_to_string = "warn"
-string_lit_chars_any = "warn"
-suspicious_xor_used_as_pow = "warn"
-tests_outside_test_module = "warn"
-try_err = "warn"
-undocumented_unsafe_blocks = "warn"
-unnecessary_safety_comment = "warn"
-unnecessary_safety_doc = "warn"
-unnecessary_self_imports = "warn"
-unneeded_field_pattern = "warn"
-unseparated_literal_suffix = "warn"
-use_self = "warn"
-verbose_file_reads = "warn"
-
-# Allowed on purpose (each is a judgement call, not a bug detector):
-# - Nothing is published as a library, so documenting every `Result`/panic is noise.
-module_name_repetitions = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-# - Two versions of a dependency in the tree come from upstream (ratatui, crossterm) and cannot
-#   be fixed here; `cargo deny` reports them.
-multiple_crate_versions = "allow"
-# - `pub(crate)` in private modules documents intent.
-redundant_pub_crate = "allow"
-# - Application code, not a library: `#[must_use]` on every getter is noise (`unused_must_use`
-#   already covers `Result`).
-must_use_candidate = "allow"
-# - Nursery drop-order lints with a high false-positive rate around `Mutex` guards.
-significant_drop_tightening = "allow"
-# - Taste: the `if let`/`else` form this rewrites is usually the clearer one.
-option_if_let_else = "allow"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
-panic = "abort"
+tempfile.workspace = true

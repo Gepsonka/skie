@@ -9,6 +9,7 @@ members = [
     "crates/skie-terminal",
     "crates/skie-wasm",
     "crates/skie-quadlet",
+    "crates/skie-tui",
 ]
 # Guest fixtures are built for wasm32-wasip2 with their own workspace.
 exclude = ["crates/skie-wasm/tests/fixtures/hello-wasm", "vendor/xattr"]
@@ -35,6 +36,7 @@ windows-sys = "0.61"
 
 skie-podman = { path = "crates/skie-podman" }
 skie-kube = { path = "crates/skie-kube" }
+skie-quadlet = { path = "crates/skie-quadlet" }
 
 # ---- Lints -----------------------------------------------------------------------------------
 # Every crate opts in with `[lints] workspace = true`. CI runs clippy with `-D warnings`, so every

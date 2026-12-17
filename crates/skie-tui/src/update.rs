@@ -44,13 +44,13 @@ pub enum UpdateError {
 }
 
 impl std::fmt::Display for UpdateError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Request(error) => write!(formatter, "update check failed: {error}"),
-            Self::Parse(error) => write!(formatter, "unexpected release response: {error}"),
-            Self::Unsupported(error) => write!(formatter, "cannot update this copy: {error}"),
-            Self::Verify(error) => write!(formatter, "update rejected: {error}"),
-            Self::Install(error) => write!(formatter, "update failed: {error}"),
+            Self::Request(error) => write!(f, "update check failed: {error}"),
+            Self::Parse(error) => write!(f, "unexpected release response: {error}"),
+            Self::Unsupported(error) => write!(f, "cannot update this copy: {error}"),
+            Self::Verify(error) => write!(f, "update rejected: {error}"),
+            Self::Install(error) => write!(f, "update failed: {error}"),
         }
     }
 }

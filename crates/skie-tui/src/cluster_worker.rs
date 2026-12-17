@@ -107,9 +107,8 @@ pub struct Setup<'a> {
 }
 
 impl std::fmt::Debug for Setup<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Setup")
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Setup")
             .field("machine", &self.machine)
             .field("kubeconfig", &self.kubeconfig)
             .finish_non_exhaustive()
