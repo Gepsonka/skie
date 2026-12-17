@@ -1,7 +1,9 @@
 //! Minimal window chrome: a draggable bar with minimise, maximise/restore and close buttons.
 //!
-//! The window has no native frame (`appears_transparent`, see `open_main_window`), so this bar is
-//! the only way to move, minimise, maximise or close it.
+//! On macOS and Windows the window has no native frame (`appears_transparent`, see
+//! `open_main_window`), so this bar is the only way to move, minimise, maximise or close it. On
+//! Linux it is drawn only when the compositor asks the app to decorate its own window (see
+//! [`draws_own_title_bar`]); otherwise the window manager's title bar is used.
 //!
 //! * The empty part of the bar is a `WindowControlArea::Drag` region, which the platform treats as
 //!   the caption: dragging moves the window and double-clicking maximises or restores it.
@@ -13,8 +15,8 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rgba, StatefulInteractiveElement as _, Styled as _, Window,
+    App, ClickEvent, Decorations, Div, FontWeight, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, ParentElement as _, Rgba, StatefulInteractiveElement as _, Styled as _, Window,
     WindowControlArea, div, img, px,
 };
 use gpui_component::{Icon, IconName, Sizable as _};
@@ -34,6 +36,24 @@ const HEIGHT: f32 = 34.;
 
 /// Room for the macOS traffic lights; elsewhere a small inset for the title.
 const TITLE_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
+
+/// Whether Skie draws its own title bar.
+///
+/// macOS and Windows: always. The window has no native title bar (`appears_transparent`), and on
+/// macOS the bar leaves room for the traffic lights. Linux: only when the compositor leaves
+/// decorations to the app (client-side, e.g. GNOME on Wayland). Under X11, or on a Wayland
+/// compositor that decorates windows itself (e.g. KDE), the window manager already draws a
+/// title bar, and a second one would stack under it.
+pub fn draws_own_title_bar(window: &Window) -> bool {
+    draws_own_title_bar_on(std::env::consts::OS, window.window_decorations())
+}
+
+fn draws_own_title_bar_on(os: &str, decorations: Decorations) -> bool {
+    match os {
+        "macos" | "windows" => true,
+        _ => matches!(decorations, Decorations::Client { .. }),
+    }
+}
 
 pub fn title_bar(window: &Window) -> Div {
     let bar = div()
@@ -118,4 +138,25 @@ fn control(
         .hover(move |style| style.bg(bg_on_hover).text_color(text_on_hover))
         .on_click(on_click)
         .child(Icon::new(icon).small())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Tiling;
+
+    use super::*;
+
+    #[test]
+    fn linux_draws_a_title_bar_only_for_client_side_decorations() {
+        let client = Decorations::Client {
+            tiling: Tiling::default(),
+        };
+        assert!(!draws_own_title_bar_on("linux", Decorations::Server));
+        assert!(draws_own_title_bar_on("linux", client));
+        assert!(!draws_own_title_bar_on("freebsd", Decorations::Server));
+        for os in ["macos", "windows"] {
+            assert!(draws_own_title_bar_on(os, Decorations::Server));
+            assert!(draws_own_title_bar_on(os, client));
+        }
+    }
 }

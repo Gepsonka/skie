@@ -983,9 +983,12 @@ impl Render for Skie {
             .bg(theme::bg())
             .text_color(theme::text())
             .text_size(rems(13. / 16.))
-            // The window has no native frame (see `open_main_window`), so this bar is what lets it
-            // be dragged, minimised, maximised/restored and closed.
-            .child(titlebar::title_bar(window))
+            // Where the window has no native frame (see `open_main_window`), this bar is what
+            // lets it be dragged, minimised, maximised/restored and closed. On Linux the window
+            // manager's own title bar is used when it draws one.
+            .when(titlebar::draws_own_title_bar(window), |d| {
+                d.child(titlebar::title_bar(window))
+            })
             .child(
                 div()
                     .flex()

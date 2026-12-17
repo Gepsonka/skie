@@ -1686,7 +1686,9 @@ async fn deleting_from_the_pod_page_removes_it_and_returns_to_the_list(cx: &mut 
 
 // ---- Window chrome ---------------------------------------------------------------------------
 
-#[cfg(not(target_os = "macos"))]
+// Windows only: on Linux the bar appears only with client-side decorations, which gpui's test
+// platform never reports (see `titlebar::draws_own_title_bar`), and macOS has traffic lights.
+#[cfg(target_os = "windows")]
 #[gpui::test]
 async fn title_bar_offers_minimise_maximise_and_close(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
