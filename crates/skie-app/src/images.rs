@@ -71,6 +71,12 @@ fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Statef
         } else {
             theme::surface_hover()
         })
+        // A filled chip needs the label colour that goes with the fill (black on pastel neon).
+        .when(selected, |d| d.text_color(theme::on_accent()))
+        .when(theme::is_neon() && !selected, |d| {
+            d.bg(gpui::rgba(0)).text_color(theme::text_dim())
+        })
+        .when(theme::is_neon(), |d| d.rounded(px(9.)))
         .hover(|s| s.border_color(theme::accent_hover()))
         .child(text.to_owned())
 }

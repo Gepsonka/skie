@@ -6,9 +6,9 @@
 # Optional signing (skipped when unset):
 #   $env:WINDOWS_CERTIFICATE_PFX_BASE64 / $env:WINDOWS_CERTIFICATE_PASSWORD   Authenticode cert
 #
-# NOTE: Skie talks to Podman on Windows over its named pipe (skie-podman/src/transport.rs). The
-# release executable is a GUI-subsystem program with the icon from packaging/assets embedded by
-# crates/skie-app/build.rs; this script has not been run end to end yet (needs the WiX 3 toolset).
+# Skie talks to Podman on Windows over its named pipe (skie-podman/src/transport.rs). The release
+# executable is a GUI-subsystem program with the icon from packaging/assets embedded by
+# crates/skie-app/build.rs. The release workflow installs the WiX 3 toolset before running this.
 $ErrorActionPreference = 'Stop'
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dist = if ($env:DIST_DIR) { $env:DIST_DIR } else { Join-Path $repo 'dist' }
@@ -29,8 +29,16 @@ try {
     if ($env:WINDOWS_CERTIFICATE_PFX_BASE64) {
         $pfx = Join-Path $env:RUNNER_TEMP 'skie-cert.pfx'
         [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_PFX_BASE64))
-        signtool sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 `
+        # signtool ships with the Windows SDK but is not on PATH on the hosted runners.
+        $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+        if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+                Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+        }
+        if (-not $signtool) { throw 'signtool.exe not found (install the Windows SDK)' }
+        & $signtool sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 `
             /tr http://timestamp.digicert.com /td SHA256 $msi
+        if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
         Remove-Item $pfx
     } else {
         Write-Host 'No signing certificate configured: the MSI is unsigned.'

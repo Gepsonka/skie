@@ -151,13 +151,30 @@ fn chart_card(title: &str, headline: String, values: Vec<f64>, color: Hsla) -> D
                 .items_baseline()
                 .justify_between()
                 .gap_x_3()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_dim())
-                        .child(title.to_uppercase()),
-                )
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(headline)),
+                .map(|d| {
+                    if theme::is_neon() {
+                        // Pastel neon: a card heading, and the figure in the chart's colour.
+                        d.child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color)
+                                .child(headline),
+                        )
+                    } else {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_dim())
+                                .child(title.to_uppercase()),
+                        )
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(headline))
+                    }
+                }),
         )
         .child(
             div().h(px(130.)).w_full().child(
@@ -349,17 +366,39 @@ impl Skie {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Busiest containers"),
                     )
-                    .children(top.iter().take(5).map(|(name, p)| {
+                    .children(top.iter().take(5).enumerate().map(|(i, (name, p))| {
+                        let neon = theme::is_neon();
+                        // Pastel neon: rules between rows, a semibold name, CPU in lavender and
+                        // memory in mint (the charts' colours), the rates dimmed.
+                        let tint = |d: Div, c| if neon { d.text_color(c) } else { d };
                         div()
                             .flex()
                             .gap_3()
                             .text_sm()
-                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                            .child(cell(percent(p.cpu_percent), 80.))
-                            .child(cell(fmt::bytes(p.mem_usage), 90.))
-                            .child(cell(
-                                format!("↓ {}  ↑ {}", rate(p.net_rx_bps), rate(p.net_tx_bps)),
-                                220.,
+                            .when(neon, |d| {
+                                d.py_2().when(i + 1 < top.len().min(5), |d| {
+                                    d.border_b_2().border_color(theme::divider())
+                                })
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(neon, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .child(name.clone()),
+                            )
+                            .child(tint(
+                                cell(percent(p.cpu_percent), 80.),
+                                theme::accent_text(),
+                            ))
+                            .child(tint(cell(fmt::bytes(p.mem_usage), 90.), theme::green()))
+                            .child(tint(
+                                cell(
+                                    format!("↓ {}  ↑ {}", rate(p.net_rx_bps), rate(p.net_tx_bps)),
+                                    220.,
+                                ),
+                                theme::text_dim(),
                             ))
                     }))
                     .when(top.is_empty(), |c| {

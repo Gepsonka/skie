@@ -14,6 +14,7 @@ macro_rules! actions_eq {
 
 mod a11y;
 mod app;
+mod assets;
 mod background;
 mod compose;
 mod docker;
@@ -77,6 +78,8 @@ pub(crate) fn open_main_window(cx: &mut App) {
                 // Centred in the 34px `TitleBar`.
                 traffic_light_position: Some(point(px(9.), px(9.))),
             }),
+            // Linux: no window-manager frame; Skie's title bar is the only one.
+            window_decorations: titlebar::window_decorations(),
             ..Default::default()
         },
         move |window, cx| {
@@ -94,7 +97,7 @@ pub(crate) fn open_main_window(cx: &mut App) {
 fn main() {
     // Panics are always logged locally (~/.skie/crashes); nothing is uploaded.
     skie_release::crash::install(env!("CARGO_PKG_VERSION"));
-    let app = Application::new().with_assets(gpui_component_assets::Assets);
+    let app = Application::new().with_assets(assets::Assets);
     // Clicking the dock icon with no window open brings one back.
     app.on_reopen(background::show_window);
     app.run(|cx: &mut App| {

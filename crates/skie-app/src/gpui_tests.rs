@@ -1737,6 +1737,7 @@ async fn deleting_from_the_pod_page_removes_it_and_returns_to_the_list(cx: &mut 
 
 // ---- Window chrome ---------------------------------------------------------------------------
 
+// Not on macOS, where the system draws the traffic lights instead.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 async fn title_bar_offers_minimise_maximise_and_close(cx: &mut TestAppContext) {
