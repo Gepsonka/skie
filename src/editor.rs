@@ -192,15 +192,18 @@ mod tests {
             let out = out.to_string_lossy();
             let probe = script(
                 "probe",
-                &format!(
-                    r#"(stat -f %Lp "$1" || stat -c %a "$1") > "{out}.mode" 2>/dev/null; cp "$1" "{out}.copy"; echo "$1" > "{out}.path""#
-                ),
+                &format!(r#"cp -p "$1" "{out}.copy"; echo "$1" > "{out}.path""#),
             );
             let result = edit(&probe.to_string_lossy(), "a b.container", "SECRET=1\n");
             assert_eq!(result, Ok(None), "the editor changed nothing");
             let read =
                 |suffix: &str| fs::read_to_string(format!("{out}.{suffix}")).unwrap_or_default();
-            assert_eq!(read("mode").trim(), "600", "only the owner can read it");
+            // `cp -p` keeps the mode on GNU and BSD alike; `stat` cannot be used here, as its
+            // flags differ (GNU `stat -f` reports the file system, not the file).
+            let mode = fs::metadata(format!("{out}.copy"))
+                .map(|metadata| format!("{:o}", metadata.permissions().mode() & 0o777))
+                .unwrap_or_default();
+            assert_eq!(mode, "600", "only the owner can read it");
             assert_eq!(read("copy"), "SECRET=1\n", "the editor was given the text");
             let path = read("path");
             assert!(
@@ -211,7 +214,7 @@ mod tests {
                 !std::path::Path::new(path.trim()).exists(),
                 "removed afterwards"
             );
-            for suffix in ["mode", "copy", "path"] {
+            for suffix in ["copy", "path"] {
                 drop(fs::remove_file(format!("{out}.{suffix}")));
             }
             drop(fs::remove_file(probe));
