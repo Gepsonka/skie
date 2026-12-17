@@ -122,6 +122,7 @@ impl From<&RawStats> for Sample {
 
 /// CPU usage between two samples, in percent of one core. `None` when the interval is empty or
 /// the counter went backwards (the container restarted).
+#[must_use]
 pub fn cpu_percent(prev: &Sample, cur: &Sample) -> Option<f64> {
     let wall = cur
         .system_nano
@@ -155,6 +156,7 @@ pub struct Point {
 }
 
 impl Point {
+    #[must_use]
     pub fn mem_percent(&self) -> f64 {
         if self.mem_limit == 0 {
             0.0
@@ -199,6 +201,7 @@ impl History {
         point
     }
 
+    #[must_use]
     pub fn latest(&self) -> Option<&Point> {
         self.points.back()
     }
@@ -223,6 +226,7 @@ impl StatsTracker {
         }
     }
 
+    #[must_use]
     pub fn get(&self, id: &str) -> Option<&History> {
         self.containers.get(id)
     }

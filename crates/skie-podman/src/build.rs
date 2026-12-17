@@ -92,6 +92,7 @@ impl BuildSpec {
     }
 
     /// The query string for `/libpod/build`, given the resolved Containerfile path.
+    #[must_use]
     pub fn query(&self, containerfile: &str) -> String {
         let mut q = vec![format!("dockerfile={}", url_encode(containerfile))];
         q.extend(
@@ -328,12 +329,14 @@ impl IgnoreRules {
         Self { patterns }
     }
 
+    #[must_use]
     pub fn has_negations(&self) -> bool {
         self.patterns.iter().any(|(_, negated)| *negated)
     }
 
     /// Whether a `!pattern` could re-include something below the ignored directory `dir`,
     /// i.e. whether it is worth descending into it.
+    #[must_use]
     pub fn may_reinclude_under(&self, dir: &str) -> bool {
         let segments: Vec<&str> = dir.split('/').collect();
         self.patterns
@@ -353,6 +356,7 @@ impl IgnoreRules {
 
     /// `path` is relative to the context with `/` separators. A path is ignored when a pattern
     /// matches it or one of its parent directories.
+    #[must_use]
     pub fn is_ignored(&self, path: &str) -> bool {
         let segments: Vec<&str> = path.split('/').collect();
         let mut ignored = false;

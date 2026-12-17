@@ -66,6 +66,7 @@ pub struct RunSpec {
 const CPU_PERIOD: u64 = 100_000;
 
 impl RunSpec {
+    #[must_use]
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         m.insert("image".into(), json!(qualify_image_ref(&self.image)));

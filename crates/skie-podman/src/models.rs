@@ -65,10 +65,12 @@ impl Container {
         self.names.first().map_or(self.id.as_str(), String::as_str)
     }
 
+    #[must_use]
     pub fn short_id(&self) -> &str {
         short_id(&self.id)
     }
 
+    #[must_use]
     pub fn container_state(&self) -> ContainerState {
         match self.state.as_str() {
             "running" => ContainerState::Running,
@@ -79,16 +81,19 @@ impl Container {
         }
     }
 
+    #[must_use]
     pub fn is_running(&self) -> bool {
         self.container_state() == ContainerState::Running
     }
 
+    #[must_use]
     pub fn created_unix(&self) -> Option<i64> {
         parse_rfc3339(&self.created)
     }
 }
 
 /// Parses `2026-11-27T00:13:48.578412032+01:00` (fraction and offset optional) to unix seconds.
+#[must_use]
 pub fn parse_rfc3339(s: &str) -> Option<i64> {
     let (date, time) = s.split_once(['T', 't', ' '])?;
     let mut d = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
@@ -136,6 +141,7 @@ pub struct Image {
 }
 
 impl Image {
+    #[must_use]
     pub fn short_id(&self) -> &str {
         short_id(self.id.strip_prefix("sha256:").unwrap_or(&self.id))
     }
@@ -176,6 +182,7 @@ pub struct Pod {
 }
 
 impl Pod {
+    #[must_use]
     pub fn short_id(&self) -> &str {
         short_id(&self.id)
     }

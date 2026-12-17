@@ -89,6 +89,7 @@ pub enum Os {
 }
 
 impl Os {
+    #[must_use]
     pub const fn current() -> Self {
         if cfg!(target_os = "macos") {
             Self::MacOs
@@ -144,6 +145,7 @@ pub struct Compat {
 
 impl Compat {
     /// The socket the `docker` CLI would use.
+    #[must_use]
     pub fn effective_socket(&self) -> PathBuf {
         match &self.docker_host {
             Some(DockerHost::Unix(p)) => p.clone(),
@@ -151,6 +153,7 @@ impl Compat {
         }
     }
 
+    #[must_use]
     pub fn status(&self) -> Status {
         if let Some(DockerHost::Remote(host)) = &self.docker_host {
             return Status::Remote { host: host.clone() };
@@ -170,6 +173,7 @@ impl Compat {
     }
 
     /// Real Docker daemons found on any candidate socket (de-duplicated by resolved path).
+    #[must_use]
     pub fn docker_engines(&self) -> Vec<DockerEngine> {
         let mut seen: Vec<PathBuf> = Vec::new();
         let mut out = Vec::new();
@@ -211,6 +215,7 @@ pub fn detect_with(env: &Env, probe: impl Fn(&Path, &'static str) -> SocketProbe
     }
 }
 
+#[must_use]
 pub fn parse_docker_host(raw: &str) -> Option<DockerHost> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -255,6 +260,7 @@ pub fn candidate_sockets(env: &Env) -> Vec<(PathBuf, &'static str)> {
 }
 
 /// Probes one socket: file-system facts plus a `GET /version` classification.
+#[must_use]
 pub fn probe_socket(path: &Path, label: &'static str) -> SocketProbe {
     // Named pipes are not links, and `read_link` would open (and so consume) a pipe instance.
     let link_target = if crate::transport::is_pipe_path(path) {
@@ -282,6 +288,7 @@ pub fn probe_socket(path: &Path, label: &'static str) -> SocketProbe {
 
 /// Classifies a `/version` response body. Podman reports a `Podman Engine` component (and a
 /// `Libpod` API-version field); Docker/Moby report an `Engine` component.
+#[must_use]
 pub fn classify_version(json: &str) -> EngineInfo {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
     let components: Vec<&str> = v
@@ -344,6 +351,7 @@ pub struct Guidance {
 
 /// What the user should do to make `docker` talk to Podman (or understand why it doesn't).
 /// `podman_socket` is the Podman API socket Skie is connected to, when known.
+#[must_use]
 pub fn guidance(status: &Status, os: Os, podman_socket: Option<&Path>) -> Vec<Guidance> {
     let g = |title: &str, detail: &str, commands: &[&str]| Guidance {
         title: title.to_owned(),

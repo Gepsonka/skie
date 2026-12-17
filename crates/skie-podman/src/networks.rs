@@ -26,6 +26,7 @@ pub struct NetworkSpec {
 }
 
 impl NetworkSpec {
+    #[must_use]
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         m.insert("name".into(), json!(self.name));
@@ -116,6 +117,7 @@ impl Client {
 }
 
 /// Loose CIDR check (`10.89.0.0/24`, `fd00::/64`) so typos are caught before the round trip.
+#[must_use]
 pub fn is_cidr(s: &str) -> bool {
     let Some((addr, prefix)) = s.split_once('/') else {
         return false;

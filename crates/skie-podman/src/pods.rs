@@ -19,6 +19,7 @@ pub struct PodSpec {
 }
 
 impl PodSpec {
+    #[must_use]
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         if !self.name.is_empty() {
@@ -47,6 +48,7 @@ pub struct KubePlayReport {
 }
 
 impl KubePlayReport {
+    #[must_use]
     pub fn summary(&self) -> String {
         let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
         format!(
@@ -193,7 +195,7 @@ fn parse_play_report(body: &[u8]) -> Result<KubePlayReport> {
 /// Builds a container-create body for recreating an inspected container inside `pod`.
 /// Carries over image, entrypoint/command, env, labels, working dir, user, tty and mounts;
 /// networking and resource limits come from the pod / defaults.
-pub(crate) fn adopt_spec(inspect: &Value, pod: &str) -> Result<Value> {
+pub fn adopt_spec(inspect: &Value, pod: &str) -> Result<Value> {
     let cfg = &inspect["Config"];
     let name = inspect["Name"]
         .as_str()

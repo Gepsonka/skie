@@ -47,6 +47,7 @@ pub enum Backend {
 
 impl Backend {
     /// The backend for the platform: a running machine where Podman is remote, else local.
+    #[must_use]
     pub fn detect(running_machine: Option<&str>) -> Option<Self> {
         match running_machine {
             Some(name) => Some(Self::Machine(name.to_owned())),
@@ -55,6 +56,7 @@ impl Backend {
         }
     }
 
+    #[must_use]
     pub fn label(&self) -> String {
         match self {
             Self::Local => "this computer".into(),
@@ -69,6 +71,7 @@ pub struct SystemShell {
 }
 
 impl SystemShell {
+    #[must_use]
     pub const fn new(backend: Backend) -> Self {
         Self { backend }
     }
@@ -123,6 +126,7 @@ impl Shell for SystemShell {
 }
 
 /// Single-quotes `s` for a POSIX shell.
+#[must_use]
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }

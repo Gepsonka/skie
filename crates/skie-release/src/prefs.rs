@@ -18,12 +18,14 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    #[must_use]
     pub fn path() -> PathBuf {
         crate::data_dir().join("privacy.json")
     }
 
     /// Loads preferences, applying environment overrides. Missing or malformed files yield
     /// the all-off defaults.
+    #[must_use]
     pub fn load() -> Self {
         let mut prefs = Self::load_from(&Self::path());
         if let Some(v) = env_flag("SKIE_CHECK_UPDATES") {
@@ -35,6 +37,7 @@ impl Prefs {
         prefs
     }
 
+    #[must_use]
     pub fn load_from(path: &Path) -> Self {
         std::fs::read(path)
             .ok()

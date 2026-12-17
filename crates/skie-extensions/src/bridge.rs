@@ -44,7 +44,7 @@ pub struct ProviderInfo {
 }
 
 /// Locks a mutex; extensions run on one thread, so poisoning can only follow an earlier panic.
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// listings) see. Everything runs on the host thread; the mutexes only exist because WASM stores
 /// must be `Send`.
 #[derive(Default)]
-pub(crate) struct Shared {
+pub struct Shared {
     pub registered: Mutex<BTreeSet<String>>,
     pub failure: Mutex<Option<String>>,
     pub providers: Mutex<Vec<ProviderInfo>>,
@@ -60,7 +60,7 @@ pub(crate) struct Shared {
     pub status_items: Mutex<BTreeSet<String>>,
 }
 
-pub(crate) struct Bridge {
+pub struct Bridge {
     pub extension: String,
     pub events: Sender<HostEvent>,
     pub engine: EngineProvider,
@@ -304,7 +304,7 @@ impl Bridge {
 }
 
 /// Lets WASM extensions use the same dispatcher.
-pub(crate) struct WasmBridge(pub Bridge);
+pub struct WasmBridge(pub Bridge);
 
 impl skie_wasm::HostApi for WasmBridge {
     fn call(&self, name: &str, args: Value) -> Result<Value, String> {

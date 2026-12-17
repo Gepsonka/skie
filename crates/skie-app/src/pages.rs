@@ -28,7 +28,7 @@ use crate::{
 const LOG_LINE_HEIGHT: f32 = 16.;
 
 /// A click handler that runs a blocking engine operation in the background as a tracked task.
-pub(crate) fn run(
+pub fn run(
     cx: &Context<'_, Skie>,
     title: String,
     key: String,
@@ -51,7 +51,7 @@ fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
     }
 }
 
-pub(crate) fn matches_filter(query: &str, fields: &[&str]) -> bool {
+pub fn matches_filter(query: &str, fields: &[&str]) -> bool {
     query.is_empty() || fields.iter().any(|f| f.to_lowercase().contains(query))
 }
 

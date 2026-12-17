@@ -46,10 +46,12 @@ pub struct ComposeProject {
 }
 
 impl ComposeProject {
+    #[must_use]
     pub fn running(&self) -> usize {
         self.containers.iter().filter(|c| c.is_running()).count()
     }
 
+    #[must_use]
     pub fn status(&self) -> ProjectStatus {
         match (self.running(), self.containers.len()) {
             (0, _) => ProjectStatus::Stopped,
@@ -68,6 +70,7 @@ impl ComposeProject {
     }
 
     /// `up` needs the compose file(s) the project was created from.
+    #[must_use]
     pub const fn can_up(&self) -> bool {
         !self.config_files.is_empty() || self.working_dir.is_some()
     }
@@ -83,6 +86,7 @@ pub fn project_of(c: &Container) -> Option<&str> {
 }
 
 /// The compose service a container implements (falls back to its name).
+#[must_use]
 pub fn service_of(c: &Container) -> String {
     [LABEL_SERVICE, LABEL_PODMAN_SERVICE]
         .iter()
@@ -171,6 +175,7 @@ pub struct ComposeCli {
 }
 
 impl ComposeCli {
+    #[must_use]
     pub fn describe(&self) -> String {
         let name = self
             .program
@@ -189,6 +194,7 @@ const PROVIDERS: [&str; 2] = ["docker-compose", "podman-compose"];
 
 /// Finds a way to run compose: `podman compose` when a provider is installed (it wires up the
 /// socket itself), else a provider directly.
+#[must_use]
 pub fn detect_cli() -> Option<ComposeCli> {
     let provider = PROVIDERS.iter().find_map(|name| find_executable(name))?;
     Some(match machine::find_podman() {
@@ -206,6 +212,7 @@ pub fn detect_cli() -> Option<ComposeCli> {
 }
 
 /// Arguments after the program/prefix: `-p <name> -f <file>... up -d`.
+#[must_use]
 pub fn compose_args(project: &ComposeProject, action: ComposeAction) -> Vec<String> {
     let mut args = vec!["-p".to_owned(), project.name.clone()];
     for f in &project.config_files {

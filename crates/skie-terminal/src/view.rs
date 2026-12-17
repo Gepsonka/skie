@@ -78,6 +78,7 @@ impl TerminalView {
 
     /// The visible screen as text, one line per row with trailing blanks trimmed. For tests and
     /// accessibility tooling; the view paints from the same grid.
+    #[must_use]
     pub fn screen_text(&self) -> String {
         let snapshot = self.emu.snapshot();
         (0..self.emu.rows())
@@ -87,6 +88,7 @@ impl TerminalView {
     }
 
     /// Whether the shell session has ended (or never could start).
+    #[must_use]
     pub fn is_closed(&self) -> bool {
         self.state == State::Closed
     }

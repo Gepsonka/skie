@@ -39,6 +39,7 @@ impl Value {
 pub struct Context(BTreeMap<String, Value>);
 
 impl Context {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }

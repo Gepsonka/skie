@@ -19,6 +19,7 @@ pub struct VolumeSpec {
 }
 
 impl VolumeSpec {
+    #[must_use]
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
         if !self.name.is_empty() {
@@ -39,7 +40,7 @@ impl VolumeSpec {
     }
 }
 
-pub(crate) fn prune_target(kind: &str, label: Option<&str>) -> String {
+pub fn prune_target(kind: &str, label: Option<&str>) -> String {
     match label {
         None => format!("/libpod/{kind}/prune"),
         Some(l) => format!(

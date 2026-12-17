@@ -27,6 +27,7 @@ pub enum ResourceKind {
 
 impl ResourceKind {
     /// The name `kubectl` takes (`kubectl get pod web`).
+    #[must_use]
     pub const fn kubectl(self) -> &'static str {
         match self {
             Self::Pod => "pod",
@@ -37,6 +38,7 @@ impl ResourceKind {
         }
     }
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Pod => "Pod",
@@ -48,6 +50,7 @@ impl ResourceKind {
     }
 
     /// Lives inside a namespace (so commands need one).
+    #[must_use]
     pub const fn namespaced(self) -> bool {
         !matches!(self, Self::Node | Self::Namespace)
     }
@@ -320,6 +323,7 @@ pub fn parse_nodes(json: &str) -> Result<Vec<Node>> {
 
 /// Compact age like `kubectl get` (`45s`, `12m`, `3h`, `9d`) from an RFC 3339 UTC timestamp.
 /// Returns an empty string when the timestamp can't be parsed.
+#[must_use]
 pub fn age(created: &str, now_unix: i64) -> String {
     let Some(then) = parse_rfc3339_utc(created) else {
         return String::new();

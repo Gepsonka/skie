@@ -76,6 +76,7 @@ impl Kubeconfig {
         merged
     }
 
+    #[must_use]
     pub fn context(&self, name: &str) -> Option<&KubeContext> {
         self.contexts.iter().find(|c| c.name == name)
     }
@@ -83,6 +84,7 @@ impl Kubeconfig {
     /// Loads the kubeconfig from the environment (`$KUBECONFIG`, else `~/.kube/config`).
     /// Missing files are fine (no kubeconfig means no contexts); unreadable or malformed ones are
     /// reported in the returned warnings while the remaining files are still used.
+    #[must_use]
     pub fn load() -> (Self, Vec<String>) {
         let paths = config_paths(
             env::var_os("KUBECONFIG").as_deref(),
@@ -91,6 +93,7 @@ impl Kubeconfig {
         Self::load_files(&paths)
     }
 
+    #[must_use]
     pub fn load_files(paths: &[PathBuf]) -> (Self, Vec<String>) {
         let mut configs = Vec::new();
         let mut warnings = Vec::new();
@@ -121,6 +124,7 @@ fn read_file(path: &Path) -> Result<Option<Kubeconfig>> {
 
 /// The kubeconfig files in effect: the `$KUBECONFIG` list (path-separator delimited), else
 /// `~/.kube/config`.
+#[must_use]
 pub fn config_paths(kubeconfig_env: Option<&OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
     if let Some(value) = kubeconfig_env {
         let paths: Vec<PathBuf> = env::split_paths(value)

@@ -116,7 +116,7 @@ fn request_full(
     parse_response(&raw)
 }
 
-pub(crate) fn parse_response(raw: &[u8]) -> Result<Response> {
+pub fn parse_response(raw: &[u8]) -> Result<Response> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut parsed = httparse::Response::new(&mut headers);
     let head_len = match parsed
@@ -153,7 +153,7 @@ pub(crate) fn parse_response(raw: &[u8]) -> Result<Response> {
     Ok(Response { status, body })
 }
 
-pub(crate) fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
+pub fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let line_end =

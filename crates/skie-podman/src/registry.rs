@@ -46,6 +46,7 @@ impl std::fmt::Debug for RegistryAuth {
 
 impl RegistryAuth {
     /// The value of `X-Registry-Auth`: URL-safe base64 of the Docker `AuthConfig` JSON.
+    #[must_use]
     pub fn header_value(&self) -> String {
         let json = serde_json::json!({
             "username": self.username,
@@ -58,6 +59,7 @@ impl RegistryAuth {
 
 /// Canonical registry host: strips scheme, path and case, and folds Docker Hub's many aliases
 /// into `docker.io`.
+#[must_use]
 pub fn normalize_registry(input: &str) -> String {
     let s = input.trim().to_lowercase();
     let s = s
@@ -74,6 +76,7 @@ pub fn normalize_registry(input: &str) -> String {
 }
 
 /// The registry an image reference lives on (`nginx` -> `docker.io`).
+#[must_use]
 pub fn registry_of(reference: &str) -> String {
     normalize_registry(&qualify_image_ref(reference))
 }
@@ -96,11 +99,13 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
+    #[must_use]
     pub const fn is_official(&self) -> bool {
         !self.official.is_empty()
     }
 
     /// What to pass to a pull: the name, with the tag when the registry reported one.
+    #[must_use]
     pub fn pull_reference(&self) -> String {
         if self.tag.is_empty() {
             self.name.clone()
@@ -133,6 +138,7 @@ pub enum SearchRegistry {
 }
 
 impl SearchRegistry {
+    #[must_use]
     pub const fn host(self) -> &'static str {
         match self {
             Self::DockerHub => "docker.io",
@@ -141,6 +147,7 @@ impl SearchRegistry {
     }
 
     /// The `term` Podman expects: registry-qualified for everything except Docker Hub.
+    #[must_use]
     pub fn term(self, query: &str) -> String {
         let q = query.trim();
         // The user may have typed a qualified term already.
@@ -331,6 +338,7 @@ pub struct Credentials<S: SecretStore = KeyringStore> {
 
 impl Credentials<KeyringStore> {
     /// The default location: `$SKIE_HOME/registries.json` or `~/.skie/registries.json`.
+    #[must_use]
     pub fn system() -> Self {
         Self::new(default_index_path(), KeyringStore)
     }

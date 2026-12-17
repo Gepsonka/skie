@@ -9,6 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[must_use]
 pub fn crash_dir() -> PathBuf {
     crate::data_dir().join("crashes")
 }

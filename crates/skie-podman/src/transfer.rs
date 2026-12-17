@@ -146,7 +146,7 @@ impl Client {
     }
 }
 
-pub(crate) fn push_target(source: &str, options: &PushOptions) -> String {
+pub fn push_target(source: &str, options: &PushOptions) -> String {
     let destination = if options.destination.trim().is_empty() {
         source.trim()
     } else {
@@ -160,7 +160,7 @@ pub(crate) fn push_target(source: &str, options: &PushOptions) -> String {
     )
 }
 
-pub(crate) fn tag_path(source: &str, repo: &str, tag: &str) -> String {
+pub fn tag_path(source: &str, repo: &str, tag: &str) -> String {
     format!(
         "/libpod/images/{}/tag?repo={}&tag={}",
         url_encode(source.trim()),
@@ -203,7 +203,7 @@ pub fn split_image_name(reference: &str) -> std::result::Result<(String, String)
     clippy::indexing_slicing,
     reason = "every index is masked to 6 bits before it is used on the 64-entry alphabet"
 )]
-pub(crate) fn base64_encode(data: &[u8]) -> String {
+pub fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {

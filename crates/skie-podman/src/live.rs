@@ -47,6 +47,7 @@ pub struct ExecSpec {
 }
 
 impl ExecSpec {
+    #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
         json!({
             "AttachStdin": true,

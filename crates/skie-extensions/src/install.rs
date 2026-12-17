@@ -13,6 +13,7 @@ use std::{
 use crate::manifest::{Kind, Manifest};
 
 /// Folder name used for an extension inside the extensions directory.
+#[must_use]
 pub fn dir_name(manifest: &Manifest) -> String {
     manifest
         .id()

@@ -34,10 +34,12 @@ pub struct Forward {
 }
 
 impl Forward {
+    #[must_use]
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.local)
     }
 
+    #[must_use]
     pub fn label(&self) -> String {
         format!("{}/{}", self.kind.kubectl(), self.name)
     }
@@ -50,6 +52,7 @@ pub struct ServicePort {
 }
 
 /// The TCP ports in a service's `ports` summary (`"80:30080/TCP, 53/UDP"` → `[80]`).
+#[must_use]
 pub fn tcp_ports(summary: &str) -> Vec<ServicePort> {
     summary
         .split(',')
@@ -70,6 +73,7 @@ pub fn tcp_ports(summary: &str) -> Vec<ServicePort> {
 
 /// The local port to try first for `remote`: itself when unprivileged, else shifted up so
 /// `80` becomes `8080` and `443` becomes `8443`.
+#[must_use]
 pub const fn suggested_local(remote: u16) -> u16 {
     if remote >= 1024 {
         remote
@@ -221,10 +225,12 @@ impl Forwards {
         self.items.push((forward, child));
     }
 
+    #[must_use]
     pub fn list(&self) -> Vec<Forward> {
         self.items.iter().map(|(f, _)| f.clone()).collect()
     }
 
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

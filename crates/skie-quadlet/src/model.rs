@@ -27,6 +27,7 @@ impl Kind {
     ];
 
     /// File extension, without the dot.
+    #[must_use]
     pub const fn ext(self) -> &'static str {
         match self {
             Self::Container => "container",
@@ -39,6 +40,7 @@ impl Kind {
         }
     }
 
+    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Container => "Container",
@@ -52,10 +54,12 @@ impl Kind {
     }
 
     /// The `[Section]` that holds the kind's own keys.
+    #[must_use]
     pub const fn section(self) -> &'static str {
         self.label()
     }
 
+    #[must_use]
     pub fn from_file_name(name: &str) -> Option<Self> {
         let ext = name.rsplit_once('.')?.1;
         Self::ALL.into_iter().find(|k| k.ext() == ext)
@@ -72,6 +76,7 @@ impl Kind {
     }
 
     /// Starter content for a new quadlet called `base` (no extension).
+    #[must_use]
     pub fn template(self, base: &str) -> String {
         match self {
             Self::Container => format!(
@@ -118,19 +123,23 @@ pub struct Quadlet {
 }
 
 impl Quadlet {
+    #[must_use]
     pub fn kind(&self) -> Option<Kind> {
         Kind::from_file_name(&self.name)
     }
 
     /// The file name without its extension.
+    #[must_use]
     pub fn base(&self) -> &str {
         self.name.rsplit_once('.').map_or(&self.name, |(b, _)| b)
     }
 
+    #[must_use]
     pub fn is_active(&self) -> bool {
         self.status.starts_with("active") || self.status.starts_with("activating")
     }
 
+    #[must_use]
     pub fn is_failed(&self) -> bool {
         self.status.starts_with("failed")
     }
@@ -180,6 +189,7 @@ pub struct Problem {
 
 /// Cheap structural checks that catch the usual mistakes before Podman's own generator runs:
 /// stray lines, a missing `[Kind]` section, or its required key.
+#[must_use]
 pub fn lint(name: &str, content: &str) -> Vec<Problem> {
     let mut problems = Vec::new();
     let Some(kind) = Kind::from_file_name(name) else {
@@ -248,6 +258,7 @@ pub fn lint(name: &str, content: &str) -> Vec<Problem> {
 
 /// Pulls one unit's text out of the generator's `--dryrun` output, which lists every unit as
 /// `---name.service---` followed by its body.
+#[must_use]
 pub fn extract_unit(dryrun: &str, unit: &str) -> Option<String> {
     let marker = format!("---{unit}---");
     let start = dryrun.find(&marker)? + marker.len();
@@ -257,6 +268,7 @@ pub fn extract_unit(dryrun: &str, unit: &str) -> Option<String> {
 }
 
 /// The generator's complaints about `name`: lines that mention it and sound like errors.
+#[must_use]
 pub fn generator_errors(dryrun: &str, name: &str) -> Vec<String> {
     dryrun
         .lines()

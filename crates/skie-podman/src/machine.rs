@@ -191,6 +191,7 @@ pub fn stop_machine(name: &str) -> Result<()> {
 
 /// Whether this platform runs Podman inside a VM managed by `podman machine`.
 /// On Linux Podman is native and no machine is needed.
+#[must_use]
 pub const fn machines_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
@@ -276,6 +277,7 @@ impl MachineResources {
     }
 
     /// The argument vector for `podman machine set`.
+    #[must_use]
     pub fn set_args(&self, name: &str) -> Vec<String> {
         vec![
             "machine".into(),
@@ -326,6 +328,7 @@ pub fn set_machine_resources(name: &str, res: &MachineResources) -> Result<()> {
 }
 
 /// The `podman system connection` that points at a machine: rootful machines use `<name>-root`.
+#[must_use]
 pub fn connection_name(machine: &str, rootful: bool) -> String {
     if rootful {
         format!("{machine}-root")
@@ -347,6 +350,7 @@ pub fn set_default_connection(name: &str, rootful: bool) -> Result<()> {
 
 /// Where the Podman API socket should be on this host, best guess first.
 /// Native Linux uses the rootless/rootful systemd socket; macOS uses the machine's forwarded socket.
+#[must_use]
 pub fn socket_candidates(machines: &[Machine]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(host) = env::var("CONTAINER_HOST")

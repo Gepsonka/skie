@@ -28,6 +28,7 @@ pub struct Layer {
 
 impl Layer {
     /// 0.0–1.0 when the byte total is known (or the layer is finished).
+    #[must_use]
     pub fn fraction(&self) -> Option<f64> {
         match self.state {
             LayerState::Done | LayerState::Downloaded => Some(1.0),
@@ -196,6 +197,7 @@ impl TransferProgress {
         }
     }
 
+    #[must_use]
     pub fn layers_done(&self) -> usize {
         self.layers
             .iter()
@@ -204,6 +206,7 @@ impl TransferProgress {
     }
 
     /// Overall completion, 0.0–1.0, weighting layers by size when sizes are known.
+    #[must_use]
     pub fn fraction(&self) -> Option<f64> {
         if self.layers.is_empty() {
             return None;

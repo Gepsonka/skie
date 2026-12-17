@@ -75,6 +75,7 @@ pub struct Event {
 
 impl Event {
     /// Parses one line of the stream. Returns `None` for blank or malformed lines.
+    #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let line = line.trim();
         if line.is_empty() {
@@ -85,6 +86,7 @@ impl Event {
         (!ev.kind.is_empty() || !ev.action.is_empty() || !ev.status.is_empty()).then_some(ev)
     }
 
+    #[must_use]
     pub fn event_kind(&self) -> EventKind {
         match self.kind.as_str() {
             "container" => EventKind::Container,
@@ -98,6 +100,7 @@ impl Event {
     }
 
     /// The action, falling back to the legacy `status` field.
+    #[must_use]
     pub fn action(&self) -> &str {
         if self.action.is_empty() {
             &self.status
@@ -117,6 +120,7 @@ impl Event {
 
     /// Whether this event can change anything the list pages show. Exec sessions, attach and
     /// mount bookkeeping fire often and never alter the lists.
+    #[must_use]
     pub fn affects_lists(&self) -> bool {
         match self.event_kind() {
             EventKind::System => self.action() == "refresh",

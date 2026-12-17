@@ -64,6 +64,7 @@ pub fn remove_test_endpoint(path: &Path) {
 /// Turns a `CONTAINER_HOST` / `DOCKER_HOST` style endpoint into a path the transport can open:
 /// `unix:///run/podman/podman.sock`, `npipe:////./pipe/podman-machine-default` (which becomes
 /// `\\.\pipe\podman-machine-default`) or a bare path.
+#[must_use]
 pub fn parse_endpoint(endpoint: &str) -> Option<PathBuf> {
     let endpoint = endpoint.trim();
     if endpoint.is_empty() {
@@ -87,6 +88,7 @@ pub fn parse_endpoint(endpoint: &str) -> Option<PathBuf> {
 
 /// Whether something exists at the endpoint, without opening a connection (a connection would
 /// occupy a server instance). A named pipe is not visible to `fs::metadata`, so ask the pipe API.
+#[must_use]
 pub fn endpoint_exists(path: &Path) -> bool {
     #[cfg(windows)]
     if is_pipe_path(path) {
@@ -97,6 +99,7 @@ pub fn endpoint_exists(path: &Path) -> bool {
 
 /// The `DOCKER_HOST` / `CONTAINER_HOST` value that points a client at `path`: `unix://...` for a
 /// socket, `npipe:////./pipe/...` for a Windows named pipe.
+#[must_use]
 pub fn host_url(path: &Path) -> String {
     if is_pipe_path(path) {
         let forward = path.to_string_lossy().replace('\\', "/");
@@ -107,6 +110,7 @@ pub fn host_url(path: &Path) -> String {
 }
 
 /// True if `path` names a Windows named pipe (`\\.\pipe\...`).
+#[must_use]
 pub fn is_pipe_path(path: &Path) -> bool {
     let s = path.to_string_lossy().replace('/', "\\");
     s.to_ascii_lowercase().starts_with(r"\\.\pipe\")

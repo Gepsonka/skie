@@ -72,6 +72,7 @@ impl Default for Palette {
 impl Palette {
     /// The default ANSI colours with a custom foreground/background (`0xRRGGBB`), so the
     /// terminal can match the host app's theme.
+    #[must_use]
     pub fn themed(foreground: u32, background: u32) -> Self {
         Self {
             foreground: rgb(foreground),
@@ -187,6 +188,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    #[must_use]
     pub fn row_text(&self, row: usize) -> String {
         self.cells[row * self.cols..(row + 1) * self.cols]
             .iter()
@@ -255,6 +257,7 @@ pub struct Emulator {
 }
 
 impl Emulator {
+    #[must_use]
     pub fn new(cols: usize, rows: usize, palette: Palette) -> Self {
         let replies = Arc::new(Mutex::new(Vec::new()));
         let palette = Arc::new(palette);
@@ -278,14 +281,17 @@ impl Emulator {
         }
     }
 
+    #[must_use]
     pub fn palette(&self) -> &Palette {
         &self.palette
     }
 
+    #[must_use]
     pub fn cols(&self) -> usize {
         self.term.columns()
     }
 
+    #[must_use]
     pub fn rows(&self) -> usize {
         self.term.screen_lines()
     }
@@ -309,6 +315,7 @@ impl Emulator {
         }
     }
 
+    #[must_use]
     pub fn modes(&self) -> Modes {
         let m = self.term.mode();
         Modes {
@@ -328,10 +335,12 @@ impl Emulator {
         self.term.scroll_display(Scroll::Bottom);
     }
 
+    #[must_use]
     pub fn display_offset(&self) -> usize {
         self.term.grid().display_offset()
     }
 
+    #[must_use]
     pub fn history_size(&self) -> usize {
         self.term.history_size()
     }
@@ -361,10 +370,12 @@ impl Emulator {
         self.term.selection = None;
     }
 
+    #[must_use]
     pub fn selection_text(&self) -> Option<String> {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
+    #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         let (cols, rows) = (self.cols(), self.rows());
         let content = self.term.renderable_content();

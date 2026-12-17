@@ -175,6 +175,7 @@ impl Peek for Value {
 }
 
 /// Whether `existing` has a context called `name`.
+#[must_use]
 pub fn has_context(existing: &str, name: &str) -> bool {
     parse(existing)
         .ok()

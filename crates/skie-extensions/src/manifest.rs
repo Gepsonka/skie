@@ -86,6 +86,7 @@ impl ConfigProperty {
         }
     }
 
+    #[must_use]
     pub fn text(&self) -> &str {
         if self.description.is_empty() {
             &self.markdown_description
@@ -170,6 +171,7 @@ impl Manifest {
         }
     }
 
+    #[must_use]
     pub const fn kind(&self) -> Kind {
         if self.wasm.is_empty() {
             Kind::JavaScript
@@ -179,6 +181,7 @@ impl Manifest {
     }
 
     /// `publisher.name`, or just `name` without a publisher.
+    #[must_use]
     pub fn id(&self) -> String {
         if self.publisher.is_empty() {
             self.name.clone()
@@ -187,6 +190,7 @@ impl Manifest {
         }
     }
 
+    #[must_use]
     pub fn title(&self) -> &str {
         if self.display_name.is_empty() {
             &self.name
@@ -196,6 +200,7 @@ impl Manifest {
     }
 
     /// The file that holds the extension's code (`main` or `wasm`).
+    #[must_use]
     pub fn entry_path(&self, dir: &Path) -> PathBuf {
         let entry = if self.wasm.is_empty() {
             &self.main

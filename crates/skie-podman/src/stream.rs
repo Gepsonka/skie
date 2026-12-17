@@ -33,7 +33,7 @@ impl CancelHandle {
 
 /// The parsed status line and headers of a response, plus any body bytes read along with them.
 #[derive(Debug)]
-pub(crate) struct Head {
+pub struct Head {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub leftover: Vec<u8>,
@@ -50,7 +50,7 @@ impl Head {
 
 /// Connects and sends a request, returning the stream and the parsed response head.
 /// `headers` are extra `(name, value)` pairs appended to the request.
-pub(crate) fn open(
+pub fn open(
     socket: &Path,
     method: &str,
     target: &str,
@@ -70,7 +70,7 @@ pub(crate) fn open(
     Ok((stream, head))
 }
 
-pub(crate) fn build_request(
+pub fn build_request(
     method: &str,
     target: &str,
     body: Option<&[u8]>,
@@ -92,7 +92,7 @@ pub(crate) fn build_request(
 }
 
 /// Reads from `r` until the response head is complete.
-pub(crate) fn read_head(r: &mut impl Read) -> Result<Head> {
+pub fn read_head(r: &mut impl Read) -> Result<Head> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0_u8; 1024];
     loop {
@@ -134,7 +134,7 @@ pub(crate) fn read_head(r: &mut impl Read) -> Result<Head> {
 }
 
 /// Replays bytes that were read past the response head before reading from the stream.
-pub(crate) struct Prefixed<R> {
+pub struct Prefixed<R> {
     prefix: io::Cursor<Vec<u8>>,
     inner: R,
 }
@@ -160,7 +160,7 @@ impl<R: Read> Read for Prefixed<R> {
 
 /// Decodes `Transfer-Encoding: chunked` incrementally: `read` returns as soon as any chunk
 /// data is available instead of waiting for the whole body.
-pub(crate) struct ChunkedReader<R: Read> {
+pub struct ChunkedReader<R: Read> {
     inner: BufReader<R>,
     /// Bytes left in the current chunk.
     remaining: usize,
@@ -220,7 +220,7 @@ impl<R: Read> Read for ChunkedReader<R> {
 }
 
 /// Body reader for a streaming response, chosen from the response headers.
-pub(crate) fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send + 'static> {
+pub fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send + 'static> {
     let inner = Prefixed::new(std::mem::take(&mut head.leftover), stream);
     let chunked = head
         .header("transfer-encoding")
@@ -237,7 +237,7 @@ pub(crate) fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send 
     }
 }
 
-pub(crate) fn cancel_handle(stream: &Conn) -> Result<CancelHandle> {
+pub fn cancel_handle(stream: &Conn) -> Result<CancelHandle> {
     Ok(CancelHandle(Arc::new(stream.try_clone()?)))
 }
 
@@ -259,6 +259,7 @@ enum Mode {
 }
 
 impl Demuxer {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -349,6 +350,7 @@ impl LogStream {
     }
 
     /// A handle that unblocks [`read_chunk`](Self::read_chunk) from any thread.
+    #[must_use]
     pub fn cancel_handle(&self) -> CancelHandle {
         self.cancel.clone()
     }

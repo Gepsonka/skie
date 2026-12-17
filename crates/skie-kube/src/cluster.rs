@@ -135,6 +135,7 @@ pub enum State {
 }
 
 /// `podman container inspect --format {{.State.Status}}` plus an API probe, as a [`State`].
+#[must_use]
 pub fn state_from(status: &str, api_ready: bool) -> State {
     match status.trim() {
         "running" if api_ready => State::Running,

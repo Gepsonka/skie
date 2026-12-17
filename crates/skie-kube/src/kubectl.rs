@@ -38,10 +38,12 @@ impl Target {
         Ok(Self { context, namespace })
     }
 
+    #[must_use]
     pub fn context(&self) -> &str {
         &self.context
     }
 
+    #[must_use]
     pub fn namespace(&self) -> Option<&str> {
         self.namespace.as_deref()
     }
@@ -193,10 +195,12 @@ pub struct Kubectl<R = SystemRunner> {
 }
 
 impl Kubectl<SystemRunner> {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[must_use]
     pub fn is_installed() -> bool {
         find_kubectl().is_some()
     }

@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Podman only serves `/libpod/*` (other than `_ping`) under a versioned prefix.
-pub(crate) const API_PREFIX: &str = "/v5.0.0";
+pub const API_PREFIX: &str = "/v5.0.0";
 
 /// Blocking client for the libpod REST API. Cheap to clone; run calls on a background thread.
 #[derive(Debug, Clone)]
@@ -28,6 +28,7 @@ impl Client {
         }
     }
 
+    #[must_use]
     pub fn socket(&self) -> &Path {
         &self.socket
     }
@@ -254,6 +255,7 @@ impl Client {
 }
 
 /// `nginx` -> `docker.io/library/nginx`, `me/app` -> `docker.io/me/app`; fully qualified refs pass through.
+#[must_use]
 pub fn qualify_image_ref(reference: &str) -> String {
     let r = reference.trim();
     match r.split_once('/') {
@@ -265,7 +267,7 @@ pub fn qualify_image_ref(reference: &str) -> String {
     }
 }
 
-pub(crate) fn url_encode(s: &str) -> String {
+pub fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
@@ -278,7 +280,7 @@ pub(crate) fn url_encode(s: &str) -> String {
 
 /// Podman multiplexes stdout/stderr with 8-byte frame headers (`[stream,0,0,0,len_be32]`) unless
 /// the container has a TTY, in which case the log is raw. Handle both.
-pub(crate) fn demux_logs(raw: &[u8]) -> String {
+pub fn demux_logs(raw: &[u8]) -> String {
     let mut out = Vec::new();
     let mut rest = raw;
     while let Some((&[kind, 0, 0, 0, l0, l1, l2, l3], tail)) = rest.split_first_chunk::<8>()
@@ -296,7 +298,7 @@ pub(crate) fn demux_logs(raw: &[u8]) -> String {
 }
 
 /// Podman error bodies look like `{"cause":"...","message":"...","response":404}`.
-pub(crate) fn api_message(body: &[u8]) -> String {
+pub fn api_message(body: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_owned))

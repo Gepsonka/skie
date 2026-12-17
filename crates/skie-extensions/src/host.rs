@@ -125,6 +125,7 @@ pub struct MenuInfo {
 
 impl MenuInfo {
     /// Whether the entry should be offered for a row described by `context`.
+    #[must_use]
     pub fn is_visible(&self, context: &WhenContext) -> bool {
         self.registered
             && self.when_error.is_none()
@@ -179,6 +180,7 @@ pub struct ExtensionInfo {
 }
 
 impl ExtensionInfo {
+    #[must_use]
     pub fn is_active(&self) -> bool {
         self.state == ExtState::Active
     }
@@ -228,6 +230,7 @@ pub struct ExtensionHost {
 }
 
 /// `$SKIE_EXTENSIONS_DIR`, else `~/.skie/extensions`.
+#[must_use]
 pub fn default_extensions_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SKIE_EXTENSIONS_DIR") {
         return PathBuf::from(dir);
@@ -321,6 +324,7 @@ impl ExtensionHost {
     }
 
     /// The extensions directory this host manages.
+    #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -958,7 +962,7 @@ impl HostState {
     }
 }
 
-pub(crate) fn describe(ctx: &Ctx<'_>, err: &rquickjs::Error) -> String {
+pub fn describe(ctx: &Ctx<'_>, err: &rquickjs::Error) -> String {
     if matches!(err, rquickjs::Error::Exception) {
         let caught = ctx.catch();
         if let Some(ex) = caught.as_exception() {

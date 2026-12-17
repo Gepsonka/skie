@@ -103,6 +103,7 @@ pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, U
 
 /// Compares dotted numeric versions (`1.2.10 > 1.2.9`); a pre-release suffix (`-rc1`) sorts
 /// before the plain release, and non-numeric components count as 0.
+#[must_use]
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn split(v: &str) -> (Vec<u64>, bool) {
         let v = v.trim().trim_start_matches('v');
