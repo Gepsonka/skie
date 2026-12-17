@@ -170,6 +170,7 @@ pub(crate) fn tag_path(source: &str, repo: &str, tag: &str) -> String {
 }
 
 /// Splits `quay.io/me/app:1.2` into `("quay.io/me/app", "1.2")`. A missing tag becomes `latest`.
+///
 /// A colon belongs to the tag only when it comes after the last `/` (so `localhost:5000/app`
 /// has no tag). Digest references (`@sha256:…`) are rejected: they cannot be tag targets.
 pub fn split_image_name(reference: &str) -> std::result::Result<(String, String), String> {
@@ -198,6 +199,10 @@ pub fn split_image_name(reference: &str) -> std::result::Result<(String, String)
 }
 
 /// Minimal standard-alphabet base64 with padding (enough for one small header).
+#[allow(
+    clippy::indexing_slicing,
+    reason = "every index is masked to 6 bits before it is used on the 64-entry alphabet"
+)]
 pub(crate) fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);

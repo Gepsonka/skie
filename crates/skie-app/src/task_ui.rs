@@ -10,7 +10,7 @@ use crate::{
 };
 
 impl Skie {
-    pub fn tasks_page(&self, cx: &Context<Self>) -> Div {
+    pub fn tasks_page(&self, cx: &Context<'_, Self>) -> Div {
         let tasks = &self.engine.read(cx).tasks;
         let (running, failed) = (tasks.running(), tasks.failed());
         let clear = button(
@@ -20,7 +20,8 @@ impl Skie {
             tasks.is_empty() || running == tasks.newest_first().count(),
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.engine.update(cx, |e, cx| e.clear_finished_tasks(cx));
+            this.engine
+                .update(cx, super::engine::Engine::clear_finished_tasks);
         }));
 
         let body = if tasks.is_empty() {

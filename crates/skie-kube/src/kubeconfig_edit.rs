@@ -45,6 +45,10 @@ fn entry_name(v: &Value) -> Option<&str> {
 }
 
 /// Inserts `item` into the named list, replacing an entry with the same name.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the index comes from a `position` search over the same list just above"
+)]
 fn upsert(list: &mut Vec<Value>, item: Value) {
     let name = entry_name(&item).map(str::to_owned);
     match list.iter().position(|v| entry_name(v) == name.as_deref()) {
@@ -59,6 +63,10 @@ fn dump(doc: Mapping) -> Result<String> {
 
 /// Takes a single-cluster kubeconfig (what k3s writes: everything called `default`) and renames
 /// its cluster, user and context to `name`, pointing the cluster at `server`.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the index comes from a `position` search over the same list just above"
+)]
 pub fn retarget(yaml: &str, name: &str, server: &str) -> Result<String> {
     let mut doc = parse(yaml)?;
     let mut ok = true;
@@ -194,7 +202,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     fs::write(&tmp, contents)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     }
     fs::rename(&tmp, path)?;
@@ -325,7 +333,7 @@ mod tests {
         );
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600

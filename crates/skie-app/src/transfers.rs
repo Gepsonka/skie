@@ -26,14 +26,14 @@ pub enum Status {
 }
 
 impl Status {
-    pub fn is_running(&self) -> bool {
-        matches!(self, Status::Running)
+    pub const fn is_running(&self) -> bool {
+        matches!(self, Self::Running)
     }
 
     fn from_result(result: Result<(), String>) -> Self {
         match result {
-            Ok(()) => Status::Succeeded,
-            Err(e) => Status::Failed(e),
+            Ok(()) => Self::Succeeded,
+            Err(e) => Self::Failed(e),
         }
     }
 }
@@ -79,7 +79,8 @@ struct Shared<T> {
 type Slot<T> = Arc<Mutex<Shared<T>>>;
 
 fn lock<T>(slot: &Slot<T>) -> MutexGuard<'_, Shared<T>> {
-    slot.lock().unwrap_or_else(|e| e.into_inner())
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Default for Transfers {
@@ -111,21 +112,21 @@ impl Transfers {
         self.build.as_ref().is_some_and(|b| b.status.is_running())
     }
 
-    pub fn dismiss_pull(&mut self, cx: &mut Context<Self>) {
+    pub fn dismiss_pull(&mut self, cx: &mut Context<'_, Self>) {
         if !self.pulling() {
             self.pull = None;
             cx.notify();
         }
     }
 
-    pub fn dismiss_push(&mut self, cx: &mut Context<Self>) {
+    pub fn dismiss_push(&mut self, cx: &mut Context<'_, Self>) {
         if !self.pushing() {
             self.push = None;
             cx.notify();
         }
     }
 
-    pub fn clear_build(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_build(&mut self, cx: &mut Context<'_, Self>) {
         if !self.building() {
             self.build = None;
             cx.notify();
@@ -136,7 +137,7 @@ impl Transfers {
         &mut self,
         engine: &Entity<Engine>,
         reference: String,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         if self.pulling() {
             return;
@@ -158,13 +159,13 @@ impl Transfers {
             cx,
             move |slot| {
                 // Stored keychain credentials for this registry, if any.
-                let auth = skie_podman::registry::Credentials::system()
+                let auth = crate::keychain::credentials()
                     .auth_for_reference(&reference)
                     .ok()
                     .flatten();
                 client
                     .pull_image_with_progress_auth(&reference, auth.as_ref(), |p| {
-                        lock(&slot).value = p.clone()
+                        lock(&slot).value = p.clone();
                     })
                     .map(|_| ())
                     .map_err(|e| e.to_string())
@@ -185,7 +186,7 @@ impl Transfers {
         engine: &Entity<Engine>,
         source: String,
         options: PushOptions,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         if self.pushing() {
             return;
@@ -231,7 +232,7 @@ impl Transfers {
         &mut self,
         engine: &Entity<Engine>,
         spec: BuildSpec,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         if self.building() {
             return;
@@ -288,7 +289,7 @@ impl Transfers {
         &mut self,
         engine: &Entity<Engine>,
         initial: T,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Slot<T>) -> Result<(), String> + Send + 'static,
         apply: impl Fn(&mut Self, T, Option<Result<(), String>>) + 'static,
     ) {
@@ -298,9 +299,9 @@ impl Transfers {
         }));
         let engine = engine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let worker_slot = slot.clone();
+            let worker_slot = Arc::clone(&slot);
             let worker = cx.background_executor().spawn(async move {
-                let result = work(worker_slot.clone());
+                let result = work(Arc::clone(&worker_slot));
                 lock(&worker_slot).result = Some(result);
             });
             loop {
@@ -321,7 +322,7 @@ impl Transfers {
                 }
             }
             worker.await;
-            engine.update(cx, |e, cx| e.refresh(cx)).ok();
+            engine.update(cx, Engine::refresh).ok();
         });
         self.tasks.push(task);
         cx.notify();

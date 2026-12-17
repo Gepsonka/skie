@@ -5,6 +5,7 @@
 //! the object's own namespace, destructive actions need a second click, and applying needs a
 //! namespace chosen in the UI.
 
+use crate::ui::Clickable as _;
 use std::sync::Arc;
 
 use gpui::{ClickEvent, Context, Div, FontWeight, Stateful, Window, div, prelude::*};
@@ -46,11 +47,11 @@ pub enum View {
 }
 
 impl View {
-    fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
-            View::Yaml => "YAML",
-            View::Describe => "Describe",
-            View::Logs => "Logs",
+            Self::Yaml => "YAML",
+            Self::Describe => "Describe",
+            Self::Logs => "Logs",
         }
     }
 }
@@ -79,16 +80,16 @@ fn key(kind: ResourceKind, ns: &str, name: &str) -> String {
 }
 
 impl KubeView {
-    pub(super) fn runner(&self, cx: &Context<Self>) -> DynRunner {
+    pub(super) fn runner(&self, cx: &Context<'_, Self>) -> DynRunner {
         #[cfg(test)]
         if let Some(o) = cx.try_global::<KubectlOverride>() {
-            return DynRunner(o.0.clone());
+            return DynRunner(Arc::clone(&o.0));
         }
         let _ = cx;
         DynRunner(Arc::new(skie_kube::kubectl::SystemRunner))
     }
 
-    pub(super) fn kubectl_installed(&self, cx: &Context<Self>) -> bool {
+    pub(super) fn kubectl_installed(&self, cx: &Context<'_, Self>) -> bool {
         #[cfg(test)]
         if cx.has_global::<KubectlOverride>() {
             return true;
@@ -105,7 +106,7 @@ impl KubeView {
         name: String,
         namespace: Option<String>,
         view: View,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         self.inspect = Some(Inspect {
             kind,
@@ -119,7 +120,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn set_inspect_view(&mut self, view: View, cx: &mut Context<Self>) {
+    fn set_inspect_view(&mut self, view: View, cx: &mut Context<'_, Self>) {
         if let Some(i) = &mut self.inspect {
             i.view = view;
             i.text = None;
@@ -128,13 +129,13 @@ impl KubeView {
         cx.notify();
     }
 
-    fn close_inspect(&mut self, cx: &mut Context<Self>) {
+    fn close_inspect(&mut self, cx: &mut Context<'_, Self>) {
         self.inspect = None;
         self.armed = None;
         cx.notify();
     }
 
-    fn fetch_inspect(&mut self, cx: &mut Context<Self>) {
+    fn fetch_inspect(&mut self, cx: &mut Context<'_, Self>) {
         let (Some(ctx), Some(i)) = (self.context.clone(), &self.inspect) else {
             return;
         };
@@ -168,9 +169,9 @@ impl KubeView {
     /// Runs a mutation, reports its output, then reloads the lists.
     fn act(
         &mut self,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Kubectl<DynRunner>) -> skie_kube::Result<String> + Send + 'static,
-        after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        after: impl FnOnce(&mut Self, &mut Context<'_, Self>) + 'static,
     ) {
         if self.acting || self.context.is_none() {
             return;
@@ -199,7 +200,7 @@ impl KubeView {
         kind: ResourceKind,
         name: String,
         ns: Option<String>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let armed_key = key(kind, ns.as_deref().unwrap_or(""), &name);
         if self.armed.as_deref() != Some(armed_key.as_str()) {
@@ -233,7 +234,7 @@ impl KubeView {
         name: String,
         ns: String,
         replicas: u32,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let Some(ctx) = self.context.clone() else {
             return;
@@ -245,7 +246,7 @@ impl KubeView {
         );
     }
 
-    pub(super) fn restart(&mut self, name: String, ns: String, cx: &mut Context<Self>) {
+    pub(super) fn restart(&mut self, name: String, ns: String, cx: &mut Context<'_, Self>) {
         let Some(ctx) = self.context.clone() else {
             return;
         };
@@ -256,7 +257,7 @@ impl KubeView {
         );
     }
 
-    pub(super) fn create_namespace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_namespace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (Some(ctx), name) = (
             self.context.clone(),
             self.new_ns.read(cx).value().trim().to_owned(),
@@ -276,7 +277,7 @@ impl KubeView {
         name: String,
         ns: String,
         remote: u16,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let Some(ctx) = self.context.clone() else {
             return;
@@ -324,7 +325,7 @@ impl KubeView {
                     this.forwards.add(forward, child);
                 }
                 Err(e) => {
-                    this.notice = Some(Err(format!("Could not forward {kind:?} {ns2}/{n2}: {e}")))
+                    this.notice = Some(Err(format!("Could not forward {kind:?} {ns2}/{n2}: {e}")));
                 }
             },
         );
@@ -332,12 +333,12 @@ impl KubeView {
     }
 
     /// How many port-forwards are running.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn forward_count(&self) -> usize {
         self.forwards.list().len()
     }
 
-    pub(super) fn forward_strip(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn forward_strip(&self, cx: &Context<'_, Self>) -> Option<Div> {
         let list = self.forwards.list();
         if list.is_empty() {
             return None;
@@ -380,7 +381,7 @@ impl KubeView {
                                     )
                                     .on_click(cx.listener(
                                         move |_, _: &ClickEvent, _, _| {
-                                            crate::ui::open_url(&open_url)
+                                            crate::ui::open_url(&open_url);
                                         },
                                     )),
                                 )
@@ -405,14 +406,14 @@ impl KubeView {
 
     // ---- apply YAML ---------------------------------------------------------------------
 
-    pub(super) fn choose_apply_namespace(&mut self, ns: String, cx: &mut Context<Self>) {
+    pub(super) fn choose_apply_namespace(&mut self, ns: String, cx: &mut Context<'_, Self>) {
         self.apply.namespace = Some(ns);
         self.apply.armed = false;
         self.apply.result = None;
         cx.notify();
     }
 
-    pub(super) fn apply_manifest(&mut self, dry_run: bool, cx: &mut Context<Self>) {
+    pub(super) fn apply_manifest(&mut self, dry_run: bool, cx: &mut Context<'_, Self>) {
         let (Some(ctx), Some(ns)) = (self.context.clone(), self.apply.namespace.clone()) else {
             return;
         };
@@ -461,7 +462,7 @@ impl KubeView {
         kind: ResourceKind,
         name: &str,
         ns: &str,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Div {
         let id = format!("kube-open-{}-{name}", kind.kubectl());
         let selector = id.clone();
@@ -472,11 +473,11 @@ impl KubeView {
                 .id(eid(id))
                 .debug_selector(move || selector)
                 .truncate()
-                .cursor_pointer()
-                .text_color(theme::accent_hover())
+                .clickable()
+                .text_color(theme::accent_text())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let ns = (!ns.is_empty()).then(|| ns.clone());
-                    this.open_inspect(kind, n.clone(), ns, View::Yaml, cx)
+                    this.open_inspect(kind, n.clone(), ns, View::Yaml, cx);
                 }))
                 .child(name.to_owned()),
         )
@@ -487,7 +488,7 @@ impl KubeView {
         kind: ResourceKind,
         name: &str,
         ns: &str,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Stateful<Div> {
         let armed = self.armed.as_deref() == Some(key(kind, ns, name).as_str());
         let (n, ns2) = (name.to_owned(), ns.to_owned());
@@ -499,11 +500,16 @@ impl KubeView {
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             let ns = (!ns2.is_empty()).then(|| ns2.clone());
-            this.delete(kind, n.clone(), ns, cx)
+            this.delete(kind, n.clone(), ns, cx);
         }))
     }
 
-    pub(super) fn logs_button(&self, name: &str, ns: &str, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn logs_button(
+        &self,
+        name: &str,
+        ns: &str,
+        cx: &Context<'_, Self>,
+    ) -> Stateful<Div> {
         let (n, ns) = (name.to_owned(), ns.to_owned());
         button(format!("kube-logs-{name}"), "Logs", Kind::Subtle, false).on_click(cx.listener(
             move |this, _: &ClickEvent, _, cx| {
@@ -513,7 +519,7 @@ impl KubeView {
                     Some(ns.clone()),
                     View::Logs,
                     cx,
-                )
+                );
             },
         ))
     }
@@ -523,7 +529,7 @@ impl KubeView {
         name: &str,
         ns: &str,
         desired: u32,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Div {
         let (n1, ns1) = (name.to_owned(), ns.to_owned());
         let (n2, ns2) = (name.to_owned(), ns.to_owned());
@@ -539,7 +545,7 @@ impl KubeView {
                     self.acting || desired == 0,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.scale(n1.clone(), ns1.clone(), desired.saturating_sub(1), cx)
+                    this.scale(n1.clone(), ns1.clone(), desired.saturating_sub(1), cx);
                 })),
             )
             .child(
@@ -550,7 +556,7 @@ impl KubeView {
                     self.acting,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.scale(n2.clone(), ns2.clone(), desired + 1, cx)
+                    this.scale(n2.clone(), ns2.clone(), desired + 1, cx);
                 })),
             )
             .child(
@@ -561,7 +567,7 @@ impl KubeView {
                     self.acting,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.restart(n3.clone(), ns3.clone(), cx)
+                    this.restart(n3.clone(), ns3.clone(), cx);
                 })),
             )
             .child(self.delete_button(ResourceKind::Deployment, name, ns, cx))
@@ -569,7 +575,7 @@ impl KubeView {
 
     // ---- panels -------------------------------------------------------------------------
 
-    pub(super) fn inspect_panel(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn inspect_panel(&self, cx: &Context<'_, Self>) -> Div {
         let Some(i) = &self.inspect else {
             return div();
         };
@@ -658,7 +664,7 @@ impl KubeView {
             .child(body)
     }
 
-    pub(super) fn namespaces_panel(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn namespaces_panel(&self, cx: &Context<'_, Self>) -> Div {
         let create = card().flex_none().child(
             div()
                 .flex()
@@ -725,7 +731,7 @@ impl KubeView {
             .child(table)
     }
 
-    pub(super) fn apply_panel(&self, ctx: &str, cx: &Context<Self>) -> Div {
+    pub(super) fn apply_panel(&self, ctx: &str, cx: &Context<'_, Self>) -> Div {
         let ns_chips = match &self.namespaces {
             Some(Ok(list)) if !list.is_empty() => {
                 div()
@@ -746,7 +752,7 @@ impl KubeView {
                         )
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
-                                this.choose_apply_namespace(name.clone(), cx)
+                                this.choose_apply_namespace(name.clone(), cx);
                             },
                         ))
                     }))
@@ -775,7 +781,7 @@ impl KubeView {
                 button("kube-apply-dry", "Dry run", Kind::Subtle, !ready).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         if ready {
-                            this.apply_manifest(true, cx)
+                            this.apply_manifest(true, cx);
                         }
                     },
                 )),
@@ -793,7 +799,7 @@ impl KubeView {
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if ready {
-                        this.apply_manifest(false, cx)
+                        this.apply_manifest(false, cx);
                     }
                 })),
             )
@@ -849,7 +855,7 @@ impl KubeView {
 
     // ---- list tables --------------------------------------------------------------------
 
-    pub(super) fn pods_table(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn pods_table(&self, cx: &Context<'_, Self>) -> Div {
         list_or_state("pods", &self.pods, self.pending, |items| {
             let cols = [
                 ("Status", W::Fixed(105.)),
@@ -896,7 +902,7 @@ impl KubeView {
         })
     }
 
-    pub(super) fn deployments_table(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn deployments_table(&self, cx: &Context<'_, Self>) -> Div {
         list_or_state("deployments", &self.deployments, self.pending, |items| {
             let cols = [
                 ("Status", W::Fixed(105.)),
@@ -938,7 +944,7 @@ impl KubeView {
         })
     }
 
-    pub(super) fn services_table(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn services_table(&self, cx: &Context<'_, Self>) -> Div {
         list_or_state("services", &self.services, self.pending, |items| {
             let cols = [
                 ("Name", W::Flex),
@@ -968,7 +974,7 @@ impl KubeView {
                                     ns.clone(),
                                     port,
                                     cx,
-                                )
+                                );
                             },
                         ))
                     });
@@ -1003,7 +1009,7 @@ impl KubeView {
         })
     }
 
-    pub(super) fn nodes_table(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn nodes_table(&self, cx: &Context<'_, Self>) -> Div {
         list_or_state("nodes", &self.nodes, self.pending, |items| {
             let cols = [
                 ("Status", W::Fixed(110.)),

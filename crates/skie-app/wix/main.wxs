@@ -80,7 +80,7 @@
       <ComponentRef Id='StartMenuShortcut'/>
     </Feature>
 
-    <Icon Id='SkieIcon' SourceFile='wix\skie.ico'/>
+    <Icon Id='SkieIcon' SourceFile='$(sys.SOURCEFILEDIR)skie.ico'/>
     <Property Id='ARPPRODUCTICON' Value='SkieIcon'/>
 
     <UIRef Id='WixUI_FeatureTree'/>

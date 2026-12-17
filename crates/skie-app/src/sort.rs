@@ -21,35 +21,35 @@ pub enum List {
 impl List {
     pub fn default_sort(self) -> Sort {
         match self {
-            List::Containers | List::Pods => Sort::new(SortKey::Status),
-            List::Images => Sort::new(SortKey::Age),
-            List::Volumes | List::Networks => Sort::new(SortKey::Name),
+            Self::Containers | Self::Pods => Sort::new(SortKey::Status),
+            Self::Images => Sort::new(SortKey::Age),
+            Self::Volumes | Self::Networks => Sort::new(SortKey::Name),
         }
     }
 
     /// Plural noun for task titles ("Remove 3 containers").
-    pub fn noun(self, n: usize) -> &'static str {
+    pub const fn noun(self, n: usize) -> &'static str {
         match (self, n == 1) {
-            (List::Containers, true) => "container",
-            (List::Containers, false) => "containers",
-            (List::Images, true) => "image",
-            (List::Images, false) => "images",
-            (List::Pods, true) => "pod",
-            (List::Pods, false) => "pods",
-            (List::Volumes, true) => "volume",
-            (List::Volumes, false) => "volumes",
-            (List::Networks, true) => "network",
-            (List::Networks, false) => "networks",
+            (Self::Containers, true) => "container",
+            (Self::Containers, false) => "containers",
+            (Self::Images, true) => "image",
+            (Self::Images, false) => "images",
+            (Self::Pods, true) => "pod",
+            (Self::Pods, false) => "pods",
+            (Self::Volumes, true) => "volume",
+            (Self::Volumes, false) => "volumes",
+            (Self::Networks, true) => "network",
+            (Self::Networks, false) => "networks",
         }
     }
 
     /// Which bulk actions make sense on this list.
-    pub fn bulk_actions(self) -> &'static [BulkAction] {
+    pub const fn bulk_actions(self) -> &'static [BulkAction] {
         match self {
-            List::Containers | List::Pods => {
+            Self::Containers | Self::Pods => {
                 &[BulkAction::Start, BulkAction::Stop, BulkAction::Remove]
             }
-            List::Images | List::Volumes | List::Networks => &[BulkAction::Remove],
+            Self::Images | Self::Volumes | Self::Networks => &[BulkAction::Remove],
         }
     }
 }
@@ -90,7 +90,7 @@ impl Sort {
         }
     }
 
-    pub fn arrow(self) -> &'static str {
+    pub const fn arrow(self) -> &'static str {
         if self.desc { "↓" } else { "↑" }
     }
 }
@@ -119,7 +119,7 @@ fn newest_first(a: i64, b: i64) -> Ordering {
     b.cmp(&a)
 }
 
-pub fn container_rank(state: ContainerState) -> u8 {
+pub const fn container_rank(state: ContainerState) -> u8 {
     match state {
         ContainerState::Running => 0,
         ContainerState::Paused => 1,
@@ -226,15 +226,15 @@ pub enum BulkAction {
 }
 
 impl BulkAction {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            BulkAction::Start => "Start",
-            BulkAction::Stop => "Stop",
-            BulkAction::Remove => "Remove",
+            Self::Start => "Start",
+            Self::Stop => "Stop",
+            Self::Remove => "Remove",
         }
     }
 
-    pub fn verb(self) -> &'static str {
+    pub const fn verb(self) -> &'static str {
         self.label()
     }
 }

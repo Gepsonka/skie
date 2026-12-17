@@ -1,6 +1,7 @@
 //! The Compose page: containers grouped by compose project, with up / down / start / stop /
 //! restart / remove for each project.
 
+use crate::ui::Clickable as _;
 use std::sync::OnceLock;
 
 use gpui::{ClickEvent, Context, Div, FontWeight, Rgba, div, prelude::*, px};
@@ -39,7 +40,7 @@ impl Skie {
     /// Spawns a project operation; `key` marks the project busy while it runs.
     fn project_op(
         &self,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
         project: &ComposeProject,
         op: impl Fn(&Client, &ComposeProject) -> skie_podman::Result<()> + Clone + Send + 'static,
     ) -> impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
@@ -52,7 +53,7 @@ impl Skie {
         })
     }
 
-    pub fn compose_page(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn compose_page(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let projects = compose::group_projects(&engine.snapshot.containers);
         let q = self.filter.read(cx).value().trim().to_lowercase();
         let visible: Vec<&ComposeProject> = projects
@@ -130,7 +131,7 @@ impl Skie {
         )
     }
 
-    fn project_card(&self, p: &ComposeProject, engine: &Engine, cx: &Context<Self>) -> Div {
+    fn project_card(&self, p: &ComposeProject, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let key = format!("compose:{}", p.name);
         let busy = engine.is_busy(&key);
         let (color, label) = status_badge(p.status());
@@ -165,18 +166,18 @@ impl Skie {
             Kind::Subtle,
             busy || p.status() == ProjectStatus::Running,
         )
-        .on_click(self.project_op(cx, p, |c, p| c.start_project(p)));
+        .on_click(self.project_op(cx, p, Client::start_project));
         let stop = button(
             format!("cp-stop-{n}"),
             "Stop",
             Kind::Subtle,
             busy || p.status() == ProjectStatus::Stopped,
         )
-        .on_click(self.project_op(cx, p, |c, p| c.stop_project(p)));
+        .on_click(self.project_op(cx, p, Client::stop_project));
         let restart = button(format!("cp-restart-{n}"), "Restart", Kind::Subtle, busy)
-            .on_click(self.project_op(cx, p, |c, p| c.restart_project(p)));
+            .on_click(self.project_op(cx, p, Client::restart_project));
         let remove = button(format!("cp-rm-{n}"), "Remove", Kind::Danger, busy)
-            .on_click(self.project_op(cx, p, |c, p| c.remove_project(p)));
+            .on_click(self.project_op(cx, p, Client::remove_project));
 
         let cols = [W::Fixed(160.), W::Flex, W::Fixed(110.), W::Fixed(220.)];
         let rows = p.containers.iter().map(|c| {
@@ -197,7 +198,7 @@ impl Skie {
                 .items_center()
                 .h(px(34.))
                 .text_sm()
-                .cursor_pointer()
+                .clickable()
                 .rounded_md()
                 .hover(|s| s.bg(theme::surface_hover()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

@@ -212,7 +212,7 @@ mod tests {
             vec![
                 ("A".into(), "1".into()),
                 ("B".into(), "two words".into()),
-                ("C".into(), "".into())
+                ("C".into(), String::new())
             ]
         );
         assert!(parse_env("novalue").is_err());
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(parse_memory("512m").unwrap(), Some(512 * 1024 * 1024));
         assert_eq!(parse_memory("2GB").unwrap(), Some(2 * 1024 * 1024 * 1024));
         assert_eq!(parse_memory("1.5g").unwrap(), Some(1_610_612_736));
-        assert_eq!(parse_memory("65536").unwrap(), Some(65536));
+        assert_eq!(parse_memory("65536").unwrap(), Some(0x0001_0000));
         assert!(parse_memory("lots").is_err());
         assert!(parse_memory("0").is_err());
         assert!(parse_memory("-1m").is_err());

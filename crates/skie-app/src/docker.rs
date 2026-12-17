@@ -23,7 +23,7 @@ pub struct DockerView {
 }
 
 impl DockerView {
-    pub fn new(engine: Entity<Engine>, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Entity<Engine>, cx: &mut Context<'_, Self>) -> Self {
         cx.observe(&engine, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             engine,
@@ -34,7 +34,7 @@ impl DockerView {
         this
     }
 
-    fn detect(&mut self, cx: &mut Context<Self>) {
+    fn detect(&mut self, cx: &mut Context<'_, Self>) {
         if self.detecting {
             return;
         }
@@ -92,7 +92,7 @@ fn describe(status: &Status) -> (gpui::Rgba, &'static str, String) {
 }
 
 impl Render for DockerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let podman_socket = self
             .engine
             .read(cx)
@@ -185,7 +185,7 @@ impl Render for DockerView {
                     .children(compat.sockets.iter().map(|s| {
                         let (c, what) = match s.engine.as_ref().map(|e| e.kind) {
                             Some(EngineKind::Podman) => (theme::green(), "Podman"),
-                            Some(EngineKind::Docker) => (theme::accent(), "Docker"),
+                            Some(EngineKind::Docker) => (theme::accent_text(), "Docker"),
                             Some(EngineKind::Unknown) => (theme::amber(), "Unknown engine"),
                             None if s.exists => (theme::red(), "Not answering"),
                             None if s.link_target.is_some() => (theme::red(), "Dangling link"),

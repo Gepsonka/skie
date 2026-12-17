@@ -10,18 +10,20 @@
 //! makes a blocked `read` return immediately.
 
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead as _, BufReader, Read, Write as _},
     net::Shutdown,
-    os::unix::net::UnixStream,
     path::Path,
     sync::Arc,
 };
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    transport::{self, Conn},
+};
 
 /// Stops a streaming request from another thread by shutting the socket down.
 #[derive(Debug, Clone)]
-pub struct CancelHandle(Arc<UnixStream>);
+pub struct CancelHandle(Arc<Conn>);
 
 impl CancelHandle {
     pub fn cancel(&self) {
@@ -54,8 +56,8 @@ pub(crate) fn open(
     target: &str,
     body: Option<&[u8]>,
     headers: &[(&str, &str)],
-) -> Result<(UnixStream, Head)> {
-    let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
+) -> Result<(Conn, Head)> {
+    let mut stream = transport::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
     })?;
@@ -92,7 +94,7 @@ pub(crate) fn build_request(
 /// Reads from `r` until the response head is complete.
 pub(crate) fn read_head(r: &mut impl Read) -> Result<Head> {
     let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
+    let mut chunk = [0_u8; 1024];
     loop {
         let mut raw = [httparse::EMPTY_HEADER; 64];
         let mut parsed = httparse::Response::new(&mut raw);
@@ -125,7 +127,7 @@ pub(crate) fn read_head(r: &mut impl Read) -> Result<Head> {
                 if n == 0 {
                     return Err(Error::Protocol("response ended inside the headers".into()));
                 }
-                buf.extend_from_slice(&chunk[..n]);
+                buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
             }
         }
     }
@@ -138,7 +140,7 @@ pub(crate) struct Prefixed<R> {
 }
 
 impl<R> Prefixed<R> {
-    pub fn new(prefix: Vec<u8>, inner: R) -> Self {
+    pub const fn new(prefix: Vec<u8>, inner: R) -> Self {
         Self {
             prefix: io::Cursor::new(prefix),
             inner,
@@ -180,7 +182,7 @@ impl<R: Read> ChunkedReader<R> {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let size = line.split(';').next().unwrap_or("").trim();
-        usize::from_str_radix(size, 16).map_err(|_| {
+        usize::from_str_radix(size, 16).map_err(|_err| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("bad chunk size {size:?}"),
@@ -203,14 +205,14 @@ impl<R: Read> Read for ChunkedReader<R> {
             self.remaining = size;
         }
         let want = buf.len().min(self.remaining);
-        let n = self.inner.read(&mut buf[..want])?;
+        let n = self.inner.read(buf.split_at_mut(want).0)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         self.remaining -= n;
         if self.remaining == 0 {
             // Consume the CRLF that terminates the chunk data.
-            let mut crlf = [0u8; 2];
+            let mut crlf = [0_u8; 2];
             self.inner.read_exact(&mut crlf)?;
         }
         Ok(n)
@@ -218,7 +220,7 @@ impl<R: Read> Read for ChunkedReader<R> {
 }
 
 /// Body reader for a streaming response, chosen from the response headers.
-pub(crate) fn body_reader(stream: UnixStream, head: &mut Head) -> Box<dyn Read + Send + 'static> {
+pub(crate) fn body_reader(stream: Conn, head: &mut Head) -> Box<dyn Read + Send + 'static> {
     let inner = Prefixed::new(std::mem::take(&mut head.leftover), stream);
     let chunked = head
         .header("transfer-encoding")
@@ -235,7 +237,7 @@ pub(crate) fn body_reader(stream: UnixStream, head: &mut Head) -> Box<dyn Read +
     }
 }
 
-pub(crate) fn cancel_handle(stream: &UnixStream) -> Result<CancelHandle> {
+pub(crate) fn cancel_handle(stream: &Conn) -> Result<CancelHandle> {
     Ok(CancelHandle(Arc::new(stream.try_clone()?)))
 }
 
@@ -292,9 +294,10 @@ impl Demuxer {
         loop {
             if self.owed > 0 {
                 let take = self.owed.min(data.len());
-                out.extend_from_slice(&data[..take]);
+                let (payload, rest) = data.split_at(take);
+                out.extend_from_slice(payload);
                 self.owed -= take;
-                data = &data[take..];
+                data = rest;
                 if self.owed > 0 {
                     return;
                 }
@@ -302,13 +305,13 @@ impl Demuxer {
             // Gather a header, possibly across pushes.
             let need = 8 - self.buf.len();
             let take = need.min(data.len());
-            self.buf.extend_from_slice(&data[..take]);
-            data = &data[take..];
-            if self.buf.len() < 8 {
+            let (header_part, rest) = data.split_at(take);
+            self.buf.extend_from_slice(header_part);
+            data = rest;
+            let Ok::<[u8; 8], _>([_, _, _, _, a, b, c, d]) = self.buf.as_slice().try_into() else {
                 return;
-            }
-            self.owed =
-                u32::from_be_bytes([self.buf[4], self.buf[5], self.buf[6], self.buf[7]]) as usize;
+            };
+            self.owed = u32::from_be_bytes([a, b, c, d]) as usize;
             self.buf.clear();
             if data.is_empty() && self.owed == 0 {
                 return;
@@ -353,7 +356,7 @@ impl LogStream {
     /// Blocks until more log output is available. `Ok(None)` means the stream ended
     /// (including after cancellation).
     pub fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
-        let mut raw = [0u8; 16 * 1024];
+        let mut raw = [0_u8; 16 * 1024];
         while !self.finished {
             let n = match self.body.read(&mut raw) {
                 Ok(n) => n,
@@ -377,7 +380,7 @@ impl LogStream {
                 self.finished = true;
                 self.demux.finish(&mut out);
             } else {
-                self.demux.push(&raw[..n], &mut out);
+                self.demux.push(raw.get(..n).unwrap_or_default(), &mut out);
             }
             if !out.is_empty() {
                 return Ok(Some(out));
@@ -449,7 +452,7 @@ mod tests {
         // One chunk, then the connection hangs: the first read must still return the data.
         let raw = b"4\r\nping\r\n";
         let mut r = ChunkedReader::new(&raw[..]);
-        let mut buf = [0u8; 16];
+        let mut buf = [0_u8; 16];
         let n = r.read(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"ping");
     }
@@ -457,7 +460,7 @@ mod tests {
     #[test]
     fn chunked_reader_rejects_garbage_sizes() {
         let mut r = ChunkedReader::new(&b"zz\r\nhello"[..]);
-        assert!(r.read(&mut [0u8; 8]).is_err());
+        assert!(r.read(&mut [0_u8; 8]).is_err());
     }
 
     #[test]

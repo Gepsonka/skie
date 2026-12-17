@@ -1,11 +1,11 @@
 //! Scalable text. GPUI's `text_xs`/`text_sm`/`text_lg` presets are rem-based, so changing the
 //! window's rem size rescales all text at once (fixed pixel layout metrics, such as the sidebar
-//! width, deliberately stay put). Shortcuts: cmd/ctrl-`=` bigger, cmd/ctrl-`-` smaller, `0` reset.
+//! width, deliberately stay put). Shortcuts: cmd/ctrl-`=` bigger, cmd/ctrl-`-` smaller, cmd/ctrl-shift-`0` reset
+//! (plain cmd/ctrl-`0` already goes to the 10th sidebar page).
 //! The initial scale can be set with `SKIE_TEXT_SCALE` (e.g. `1.25`); it is not persisted yet.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
-use gpui::{App, KeyBinding, actions, px};
+use gpui::{App, Global, KeyBinding, actions, px};
+use gpui_component::Theme;
 
 actions!(skie, [TextBigger, TextSmaller, TextReset]);
 
@@ -15,13 +15,14 @@ const MIN: f32 = 0.75;
 const MAX: f32 = 2.0;
 const STEP: f32 = 0.1;
 
-static SCALE_BITS: AtomicU32 = AtomicU32::new(0);
+/// The text scale of this app instance (a global, so tests that run side by side stay apart).
+struct TextScale(f32);
 
-fn scale() -> f32 {
-    match SCALE_BITS.load(Ordering::Relaxed) {
-        0 => 1.0,
-        bits => f32::from_bits(bits),
-    }
+impl Global for TextScale {}
+
+/// The current scale: 1.0 until [`init`] or a shortcut changes it.
+pub fn scale(cx: &App) -> f32 {
+    cx.try_global::<TextScale>().map_or(1.0, |s| s.0)
 }
 
 fn clamp(v: f32) -> f32 {
@@ -38,32 +39,44 @@ pub fn parse_scale(s: &str) -> Option<f32> {
         .map(clamp)
 }
 
+/// The rem size for the current scale.
+fn rem(cx: &App) -> gpui::Pixels {
+    px(BASE_REM * scale(cx))
+}
+
+/// Puts the current scale into gpui-component's theme. Its `Root` view sets the window's rem size
+/// from `Theme::font_size` on every frame, so the theme is what actually decides the text size;
+/// switching themes resets it, so call this after every `Theme::change` too.
+pub fn apply_to_theme(cx: &mut App) {
+    if cx.has_global::<Theme>() {
+        let size = rem(cx);
+        cx.global_mut::<Theme>().font_size = size;
+    }
+}
+
 /// Applies the current scale to a window (call when opening one, and after changes).
-pub fn apply(window: &mut gpui::Window) {
-    window.set_rem_size(px(BASE_REM * scale()));
+pub fn apply(window: &mut gpui::Window, cx: &mut App) {
+    apply_to_theme(cx);
+    window.set_rem_size(rem(cx));
 }
 
 fn set_scale(v: f32, cx: &mut App) {
-    SCALE_BITS.store(clamp(v).to_bits(), Ordering::Relaxed);
-    for handle in cx.windows() {
-        handle
-            .update(cx, |_, window, _| {
-                apply(window);
-                window.refresh();
-            })
-            .ok();
-    }
+    cx.set_global(TextScale(clamp(v)));
+    // Not through `window.update`: this runs while the window that got the shortcut is being
+    // updated, so that update would fail. The theme is enough: `Root` copies its font size into
+    // the window's rem size on the next frame.
+    apply_to_theme(cx);
+    cx.refresh_windows();
 }
 
 pub fn init(cx: &mut App) {
-    if let Some(v) = std::env::var("SKIE_TEXT_SCALE")
+    let start = std::env::var("SKIE_TEXT_SCALE")
         .ok()
         .and_then(|s| parse_scale(&s))
-    {
-        SCALE_BITS.store(v.to_bits(), Ordering::Relaxed);
-    }
-    cx.on_action(|_: &TextBigger, cx| set_scale(scale() + STEP, cx));
-    cx.on_action(|_: &TextSmaller, cx| set_scale(scale() - STEP, cx));
+        .unwrap_or(1.0);
+    cx.set_global(TextScale(start));
+    cx.on_action(|_: &TextBigger, cx| set_scale(scale(cx) + STEP, cx));
+    cx.on_action(|_: &TextSmaller, cx| set_scale(scale(cx) - STEP, cx));
     cx.on_action(|_: &TextReset, cx| set_scale(1.0, cx));
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
@@ -74,7 +87,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-="), TextBigger, None),
         KeyBinding::new(&format!("{modifier}-+"), TextBigger, None),
         KeyBinding::new(&format!("{modifier}--"), TextSmaller, None),
-        KeyBinding::new(&format!("{modifier}-0"), TextReset, None),
+        KeyBinding::new(&format!("{modifier}-shift-0"), TextReset, None),
     ]);
 }
 

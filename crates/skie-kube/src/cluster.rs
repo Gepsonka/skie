@@ -57,7 +57,9 @@ impl Podman for SystemPodman {
     fn run(&self, args: &[String]) -> Result<String> {
         let bin = skie_podman::machine::find_podman()
             .ok_or_else(|| Error::Invalid("the `podman` executable was not found".into()))?;
-        let out = Command::new(bin)
+        let mut cmd = Command::new(bin);
+        skie_podman::process::no_console(&mut cmd);
+        let out = cmd
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -75,7 +77,9 @@ impl Podman for SystemPodman {
     fn import_image(&self, reference: &str) -> Result<String> {
         let bin = skie_podman::machine::find_podman()
             .ok_or_else(|| Error::Invalid("the `podman` executable was not found".into()))?;
-        let mut save = Command::new(&bin)
+        let mut save_cmd = Command::new(&bin);
+        skie_podman::process::no_console(&mut save_cmd);
+        let mut save = save_cmd
             .args(["save", reference])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -85,7 +89,9 @@ impl Podman for SystemPodman {
             .stdout
             .take()
             .ok_or_else(|| Error::Invalid("no output from podman save".into()))?;
-        let import = Command::new(&bin)
+        let mut import_cmd = Command::new(&bin);
+        skie_podman::process::no_console(&mut import_cmd);
+        let import = import_cmd
             .args([
                 "exec", "-i", CONTAINER, "ctr", "-n", "k8s.io", "images", "import", "-",
             ])
@@ -217,7 +223,7 @@ pub struct Cluster<P, S> {
 
 impl<P: Podman, S: Shell> Cluster<P, S> {
     /// `vm` runs shell scripts where the containers run (inside the machine, or locally).
-    pub fn new(podman: P, vm: S) -> Self {
+    pub const fn new(podman: P, vm: S) -> Self {
         Self { podman, vm }
     }
 

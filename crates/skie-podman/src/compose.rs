@@ -68,7 +68,7 @@ impl ComposeProject {
     }
 
     /// `up` needs the compose file(s) the project was created from.
-    pub fn can_up(&self) -> bool {
+    pub const fn can_up(&self) -> bool {
         !self.config_files.is_empty() || self.working_dir.is_some()
     }
 }
@@ -94,21 +94,24 @@ pub fn service_of(c: &Container) -> String {
 
 /// Groups containers into compose projects, sorted by project name. Containers without a
 /// project label are ignored.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the index comes from the position of the matching project just above"
+)]
 pub fn group_projects(containers: &[Container]) -> Vec<ComposeProject> {
     let mut projects: Vec<ComposeProject> = Vec::new();
     for c in containers {
         let Some(name) = project_of(c) else { continue };
-        let idx = match projects.iter().position(|p| p.name == name) {
-            Some(i) => i,
-            None => {
-                projects.push(ComposeProject {
-                    name: name.to_owned(),
-                    working_dir: None,
-                    config_files: Vec::new(),
-                    containers: Vec::new(),
-                });
-                projects.len() - 1
-            }
+        let idx = if let Some(i) = projects.iter().position(|p| p.name == name) {
+            i
+        } else {
+            projects.push(ComposeProject {
+                name: name.to_owned(),
+                working_dir: None,
+                config_files: Vec::new(),
+                containers: Vec::new(),
+            });
+            projects.len() - 1
         };
         let p = &mut projects[idx];
         if p.working_dir.is_none() {
@@ -149,10 +152,10 @@ pub enum ComposeAction {
 }
 
 impl ComposeAction {
-    fn args(self) -> &'static [&'static str] {
+    const fn args(self) -> &'static [&'static str] {
         match self {
-            ComposeAction::Up => &["up", "-d"],
-            ComposeAction::Down => &["down"],
+            Self::Up => &["up", "-d"],
+            Self::Down => &["down"],
         }
     }
 }
@@ -221,6 +224,7 @@ pub fn run_compose(
     action: ComposeAction,
 ) -> Result<()> {
     let mut cmd = Command::new(&cli.program);
+    crate::process::no_console(&mut cmd);
     cmd.args(&cli.prefix).args(compose_args(project, action));
     if let Some(dir) = project
         .working_dir
@@ -231,7 +235,7 @@ pub fn run_compose(
     }
     cmd.env("PATH", augmented_path());
     if cli.direct {
-        cmd.env("DOCKER_HOST", format!("unix://{}", socket.display()));
+        cmd.env("DOCKER_HOST", crate::transport::host_url(socket));
     }
     let out = cmd.output()?;
     if out.status.success() {
@@ -279,8 +283,13 @@ fn augmented_path() -> std::ffi::OsString {
 }
 
 fn find_executable(name: &str) -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
     env::split_paths(&augmented_path())
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&file))
         .find(|p| p.is_file())
 }
 

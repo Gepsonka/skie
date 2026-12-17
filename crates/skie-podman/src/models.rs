@@ -1,13 +1,13 @@
 //! Serde models for the subset of the libpod REST API the UI consumes.
 //!
 //! Podman happily returns `null` for empty lists/maps, so collection fields go through
-//! [`nullable`]. Every struct is `#[serde(default)]` so new/missing fields never break parsing.
+//! `nullable`. Every struct is `#[serde(default)]` so new/missing fields never break parsing.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-pub(crate) fn nullable<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+pub(crate) fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de> + Default,
@@ -62,7 +62,7 @@ pub struct Container {
 
 impl Container {
     pub fn name(&self) -> &str {
-        self.names.first().map(String::as_str).unwrap_or(&self.id)
+        self.names.first().map_or(self.id.as_str(), String::as_str)
     }
 
     pub fn short_id(&self) -> &str {
@@ -146,12 +146,11 @@ impl Image {
             .repo_tags
             .first()
             .or_else(|| self.names.first())
-            .map(String::as_str)
-            .unwrap_or("<none>:<none>");
+            .map_or("<none>:<none>", String::as_str);
         match tag.rsplit_once(':') {
             // A ':' inside the registry host (e.g. localhost:5000/img) is not a tag separator.
-            Some((repo, t)) if !t.contains('/') => (repo.to_string(), t.to_string()),
-            _ => (tag.to_string(), "latest".to_string()),
+            Some((repo, t)) if !t.contains('/') => (repo.to_owned(), t.to_owned()),
+            _ => (tag.to_owned(), "latest".to_owned()),
         }
     }
 }
@@ -284,14 +283,17 @@ mod tests {
             parse_rfc3339("2026-11-27T00:13:48+01:00"),
             Some(1_795_734_828)
         );
-        assert_eq!(parse_rfc3339("2000-03-01T12:00:00-05:00"), Some(951930000));
+        assert_eq!(
+            parse_rfc3339("2000-03-01T12:00:00-05:00"),
+            Some(951_930_000)
+        );
         assert_eq!(parse_rfc3339("garbage"), None);
     }
 
     #[test]
     fn image_tag_splitting() {
         let mk = |t: &str| Image {
-            repo_tags: vec![t.to_string()],
+            repo_tags: vec![t.to_owned()],
             ..Default::default()
         };
         assert_eq!(

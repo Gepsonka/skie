@@ -2,6 +2,11 @@
 //! out. This wraps `alacritty_terminal`'s `Term` and keeps everything GPUI-free so it can be
 //! unit-tested with plain strings.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "the terminal grid is a flat `rows * cols` buffer indexed by row/column values already clamped to the grid size"
+)]
+
 use std::sync::{Arc, Mutex};
 
 pub use alacritty_terminal::vte::ansi::Rgb;
@@ -38,27 +43,27 @@ const fn rgb(hex: u32) -> Rgb {
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            foreground: rgb(0xd7dae0),
-            background: rgb(0x14161a),
-            cursor: rgb(0xd7dae0),
-            selection: rgb(0x3b4a66),
+            foreground: rgb(0x00d7_dae0),
+            background: rgb(0x0014_161a),
+            cursor: rgb(0x00d7_dae0),
+            selection: rgb(0x003b_4a66),
             ansi: [
-                rgb(0x1f2329),
-                rgb(0xe06c75),
-                rgb(0x98c379),
-                rgb(0xe5c07b),
-                rgb(0x61afef),
-                rgb(0xc678dd),
-                rgb(0x56b6c2),
-                rgb(0xabb2bf),
-                rgb(0x5c6370),
-                rgb(0xff7b86),
-                rgb(0xb1e18b),
-                rgb(0xf0d197),
-                rgb(0x7ec2ff),
-                rgb(0xdb8cf2),
-                rgb(0x6fd0dd),
-                rgb(0xffffff),
+                rgb(0x001f_2329),
+                rgb(0x00e0_6c75),
+                rgb(0x0098_c379),
+                rgb(0x00e5_c07b),
+                rgb(0x0061_afef),
+                rgb(0x00c6_78dd),
+                rgb(0x0056_b6c2),
+                rgb(0x00ab_b2bf),
+                rgb(0x005c_6370),
+                rgb(0x00ff_7b86),
+                rgb(0x00b1_e18b),
+                rgb(0x00f0_d197),
+                rgb(0x007e_c2ff),
+                rgb(0x00db_8cf2),
+                rgb(0x006f_d0dd),
+                rgb(0x00ff_ffff),
             ],
         }
     }
@@ -134,7 +139,7 @@ impl Palette {
 }
 
 fn dim(c: Rgb) -> Rgb {
-    let f = |v: u8| (v as u16 * 2 / 3) as u8;
+    let f = |v: u8| (u16::from(v) * 2 / 3) as u8;
     Rgb {
         r: f(c.r),
         g: f(c.g),
@@ -143,7 +148,7 @@ fn dim(c: Rgb) -> Rgb {
 }
 
 /// One rendered cell of the visible screen, with colours already resolved.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
     pub ch: char,
     pub fg: Rgb,
@@ -220,7 +225,7 @@ impl EventListener for Listener {
         };
         self.replies
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend_from_slice(reply.as_bytes());
     }
 }
@@ -258,8 +263,8 @@ impl Emulator {
             ..Config::default()
         };
         let listener = Listener {
-            replies: replies.clone(),
-            palette: palette.clone(),
+            replies: Arc::clone(&replies),
+            palette: Arc::clone(&palette),
         };
         let size = Size {
             cols: cols.max(2),
@@ -289,7 +294,12 @@ impl Emulator {
     /// (answers to device-status and colour queries).
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.parser.advance(&mut self.term, bytes);
-        std::mem::take(&mut *self.replies.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(
+            &mut *self
+                .replies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -347,7 +357,7 @@ impl Emulator {
         }
     }
 
-    pub fn clear_selection(&mut self) {
+    pub const fn clear_selection(&mut self) {
         self.term.selection = None;
     }
 
@@ -556,7 +566,7 @@ mod tests {
         e.start_selection(6, 0, false);
         e.update_selection(10, 0, true);
         assert_eq!(e.selection_text().as_deref(), Some("world"));
-        assert!(e.snapshot().cells[7].bg == e.palette().selection);
+        assert_eq!(e.snapshot().cells[7].bg, e.palette().selection);
         e.clear_selection();
         assert_eq!(e.selection_text(), None);
     }

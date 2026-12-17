@@ -1,6 +1,7 @@
 //! Everything the UI shows for extensions: the Extensions page (install, enable/disable,
 //! settings), contributed menu entries, extension providers and the status bar area.
 
+use crate::ui::Clickable as _;
 use std::collections::BTreeMap;
 
 use gpui::{
@@ -31,7 +32,7 @@ pub struct ExtUi {
 }
 
 impl ExtUi {
-    pub fn new(window: &mut Window, cx: &mut Context<Skie>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Skie>) -> Self {
         let image = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Extension image, e.g. ghcr.io/podman-desktop/extension:latest")
@@ -69,7 +70,7 @@ fn parse_input(kind: ConfigKind, text: &str) -> Result<Value, String> {
         ConfigKind::Integer => text
             .parse::<i64>()
             .map(Value::from)
-            .map_err(|_| format!("“{text}” is not a whole number")),
+            .map_err(|_err| format!("“{text}” is not a whole number")),
         ConfigKind::Number => text
             .parse::<f64>()
             .ok()
@@ -82,7 +83,7 @@ fn parse_input(kind: ConfigKind, text: &str) -> Result<Value, String> {
 
 impl Skie {
     /// Makes sure every editable text/number setting has an input widget showing its current value.
-    pub fn sync_ext_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sync_ext_inputs(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let fields: Vec<ConfigField> = self
             .extensions
             .read(cx)
@@ -127,7 +128,7 @@ impl Skie {
         }
     }
 
-    fn commit_ext_config(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
+    fn commit_ext_config(&mut self, key: &str, text: &str, cx: &mut Context<'_, Self>) {
         let field = self
             .extensions
             .read(cx)
@@ -156,7 +157,7 @@ impl Skie {
         }
     }
 
-    pub fn install_ext_image(&mut self, cx: &mut Context<Self>) {
+    pub fn install_ext_image(&mut self, cx: &mut Context<'_, Self>) {
         let reference = self.ext_ui.image.read(cx).value().trim().to_owned();
         if reference.is_empty() {
             return;
@@ -165,7 +166,7 @@ impl Skie {
             .update(cx, |e, cx| e.install_image(reference, cx));
     }
 
-    fn pick_extension_folder(&mut self, cx: &mut Context<Self>) {
+    fn pick_extension_folder(&mut self, cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -188,7 +189,7 @@ impl Skie {
 
     // ---- the page ----
 
-    pub fn extensions_page(&self, cx: &Context<Self>) -> Div {
+    pub fn extensions_page(&self, cx: &Context<'_, Self>) -> Div {
         let ext = self.extensions.read(cx);
         let busy = ext.busy.is_some();
         let actions = div()
@@ -201,7 +202,10 @@ impl Skie {
             )
             .child(
                 button("ext-reload", "Reload", Kind::Subtle, busy).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| this.extensions.update(cx, |e, cx| e.reload(cx)),
+                    |this, _: &ClickEvent, _, cx| {
+                        this.extensions
+                            .update(cx, super::extensions::Extensions::reload);
+                    },
                 )),
             );
 
@@ -269,7 +273,7 @@ impl Skie {
         )
     }
 
-    fn extension_card(&self, x: &ExtensionInfo, cx: &Context<Self>) -> Div {
+    fn extension_card(&self, x: &ExtensionInfo, cx: &Context<'_, Self>) -> Div {
         let (color, state) = match &x.state {
             ExtState::Active => (theme::green(), "Active"),
             ExtState::Disabled => (theme::gray(), "Disabled"),
@@ -431,7 +435,7 @@ impl Skie {
             )
     }
 
-    fn setting_row(&self, f: &ConfigField, cx: &Context<Self>) -> Div {
+    fn setting_row(&self, f: &ConfigField, cx: &Context<'_, Self>) -> Div {
         let control: Div = if f.kind == ConfigKind::Boolean {
             let on = f.value.as_bool().unwrap_or(false);
             let key = f.key.clone();
@@ -532,11 +536,12 @@ impl Skie {
         menu: &str,
         arg: Value,
         id: &str,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
     ) -> Vec<Stateful<Div>> {
+        let context = skie_extensions::when::menu_context(menu, &arg);
         self.extensions
             .read(cx)
-            .menu_items(menu)
+            .menu_items(menu, &context)
             .into_iter()
             .map(|(ext, item)| {
                 let (cmd, arg) = (item.command.clone(), arg.clone());
@@ -555,8 +560,30 @@ impl Skie {
             .collect()
     }
 
+    /// Extra width an actions column needs for the extension buttons of `menu`: the widest row's
+    /// entries, estimated from title length (the buttons are laid out after the column width is
+    /// chosen, and a table cell clips what does not fit).
+    pub fn ext_menu_extra_width(&self, menu: &str, rows: &[Value], cx: &Context<'_, Self>) -> f32 {
+        /// Average width of one character of a button title, and a button's padding plus gap.
+        const CHAR_WIDTH: f32 = 7.;
+        const BUTTON_CHROME: f32 = 32.;
+        let extensions = self.extensions.read(cx);
+        rows.iter()
+            .map(|row| {
+                let context = skie_extensions::when::menu_context(menu, row);
+                extensions
+                    .menu_items(menu, &context)
+                    .iter()
+                    .map(|(_, item)| {
+                        (item.title.chars().count() as f32).mul_add(CHAR_WIDTH, BUTTON_CHROME)
+                    })
+                    .sum::<f32>()
+            })
+            .fold(0., f32::max)
+    }
+
     /// Providers registered by extensions, for the Dashboard. `None` when there are none.
-    pub fn providers_card(&self, cx: &Context<Self>) -> Option<Div> {
+    pub fn providers_card(&self, cx: &Context<'_, Self>) -> Option<Div> {
         let providers = self.extensions.read(cx).providers();
         if providers.is_empty() {
             return None;
@@ -626,7 +653,7 @@ impl Skie {
 
     /// Status bar items created by extensions, for the sidebar footer. Items with a command are
     /// clickable. (GPUI 0.2 has no system tray API, so this in-window area stands in for one.)
-    pub fn ext_status_area(&self, cx: &Context<Self>) -> Div {
+    pub fn ext_status_area(&self, cx: &Context<'_, Self>) -> Div {
         let items = self
             .extensions
             .read(cx)
@@ -650,7 +677,7 @@ impl Skie {
                     row
                 } else {
                     let (ext, command) = (ext.clone(), item.command.clone());
-                    row.cursor_pointer()
+                    row.clickable()
                         .hover(|s| s.text_color(theme::text()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let (ext, command) = (ext.clone(), command.clone());

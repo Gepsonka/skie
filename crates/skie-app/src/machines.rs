@@ -46,8 +46,8 @@ pub struct MachinesView {
 }
 
 impl MachinesView {
-    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = |cx: &mut Context<Self>, window: &mut Window, ph: &str| {
+    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let input = |cx: &mut Context<'_, Self>, window: &mut Window, ph: &str| {
             let ph = ph.to_owned();
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
@@ -67,6 +67,31 @@ impl MachinesView {
         }
     }
 
+    /// Fills the open form and submits it, as typing the fields and pressing Create would.
+    #[cfg(test)]
+    pub(crate) fn fill_and_submit(
+        &mut self,
+        name: &str,
+        cpus: u32,
+        memory_mib: u64,
+        disk_gib: u64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_inputs(name, cpus, memory_mib, disk_gib, window, cx);
+        self.submit(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn form_error(&self) -> Option<&str> {
+        self.form_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn form_is_open(&self) -> bool {
+        self.form.is_some()
+    }
+
     fn set_inputs(
         &mut self,
         name: &str,
@@ -74,10 +99,10 @@ impl MachinesView {
         memory_mib: u64,
         disk_gib: u64,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let set = |input: &Entity<InputState>, v: String, window: &mut Window, cx: &mut _| {
-            input.update(cx, |s, cx| s.set_value(v, window, cx))
+            input.update(cx, |s, cx| s.set_value(v, window, cx));
         };
         set(&self.name, name.to_owned(), window, cx);
         set(&self.cpus, cpus.to_string(), window, cx);
@@ -86,7 +111,11 @@ impl MachinesView {
     }
 
     /// Opens the "create machine" form with sensible defaults. Also used by onboarding.
-    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(
+        clippy::maybe_infinite_iter,
+        reason = "`find` stops at the first free machine name"
+    )]
+    pub fn open_create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let d = MachineSpec::default();
         // Suggest a free name if the default one is taken.
         let taken = |n: &str| self.engine.read(cx).machines.iter().any(|m| m.name == n);
@@ -107,7 +136,7 @@ impl MachinesView {
         cx.notify();
     }
 
-    fn open_edit(&mut self, m: &Machine, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_edit(&mut self, m: &Machine, window: &mut Window, cx: &mut Context<'_, Self>) {
         let disk_gib = m.disk_size / GIB;
         self.set_inputs(&m.name, m.cpus, m.memory / MIB, disk_gib, window, cx);
         self.rootful = m.rootful;
@@ -120,24 +149,24 @@ impl MachinesView {
         cx.notify();
     }
 
-    fn close_form(&mut self, cx: &mut Context<Self>) {
+    fn close_form(&mut self, cx: &mut Context<'_, Self>) {
         self.form = None;
         self.form_error = None;
         cx.notify();
     }
 
-    fn read(&self, input: &Entity<InputState>, cx: &Context<Self>) -> String {
+    fn read(&self, input: &Entity<InputState>, cx: &Context<'_, Self>) -> String {
         input.read(cx).value().trim().to_owned()
     }
 
     /// Reads and validates the numeric fields shared by both forms.
-    fn read_resources(&self, cx: &Context<Self>) -> Result<(u32, u64, u64), String> {
+    fn read_resources(&self, cx: &Context<'_, Self>) -> Result<(u32, u64, u64), String> {
         let num = |input: &Entity<InputState>, label: &str| {
             self.read(input, cx)
                 .parse::<u64>()
-                .map_err(|_| format!("{label} must be a whole number"))
+                .map_err(|_err| format!("{label} must be a whole number"))
         };
-        let cpus = u32::try_from(num(&self.cpus, "CPUs")?).map_err(|_| "Too many CPUs")?;
+        let cpus = u32::try_from(num(&self.cpus, "CPUs")?).map_err(|_err| "Too many CPUs")?;
         Ok((
             cpus,
             num(&self.memory, "Memory")?,
@@ -145,7 +174,7 @@ impl MachinesView {
         ))
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn submit(&mut self, cx: &mut Context<'_, Self>) {
         let Some(kind) = self.form.clone() else {
             return;
         };
@@ -203,28 +232,28 @@ impl MachinesView {
                     e.machine_op(key, cx, move || match op {
                         Op::Create(spec) => machine::create_machine(&spec),
                         Op::Set(name, res) => machine::set_machine_resources(&name, &res),
-                    })
+                    });
                 });
             }
         }
     }
 
-    fn remove(&mut self, name: String, cx: &mut Context<Self>) {
+    fn remove(&mut self, name: String, cx: &mut Context<'_, Self>) {
         self.confirm_remove = None;
         self.engine.update(cx, |e, cx| {
             e.machine_op(format!("machine:{name}"), cx, move || {
                 machine::remove_machine(&name)
-            })
+            });
         });
         cx.notify();
     }
 
-    fn make_default(&mut self, m: &Machine, cx: &mut Context<Self>) {
+    fn make_default(&mut self, m: &Machine, cx: &mut Context<'_, Self>) {
         let (name, rootful) = (m.name.clone(), m.rootful);
         self.engine.update(cx, |e, cx| {
             e.machine_op(format!("machine:{name}"), cx, move || {
                 machine::set_default_connection(&name, rootful)
-            })
+            });
         });
     }
 
@@ -248,7 +277,7 @@ impl MachinesView {
             )
     }
 
-    fn form_view(&self, kind: &FormKind, cx: &Context<Self>) -> Div {
+    fn form_view(&self, kind: &FormKind, cx: &Context<'_, Self>) -> Div {
         let creating = *kind == FormKind::Create;
         let title = match kind {
             FormKind::Create => "Create a Podman machine".to_owned(),
@@ -266,7 +295,7 @@ impl MachinesView {
                         this.update(cx, |t, cx| {
                             set(t, v);
                             cx.notify();
-                        })
+                        });
                     })
             };
         card()
@@ -340,7 +369,7 @@ impl MachinesView {
             )
     }
 
-    fn machine_card(&self, m: &Machine, engine: &Engine, cx: &Context<Self>) -> Div {
+    fn machine_card(&self, m: &Machine, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let name = m.name.clone();
         let working = engine.is_busy(&format!("machine:{name}"));
         let busy = working || m.starting;
@@ -357,7 +386,7 @@ impl MachinesView {
         let confirming = self.confirm_remove.as_deref() == Some(name.as_str());
 
         let actions = if confirming {
-            let (n1, n2) = (name.clone(), name.clone());
+            let (n1, n2) = (name.clone(), name);
             div()
                 .flex()
                 .items_center()
@@ -420,7 +449,7 @@ impl MachinesView {
                     )
                     .when(!(busy || running), |b| {
                         b.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.open_edit(&edit, window, cx)
+                            this.open_edit(&edit, window, cx);
                         }))
                     }),
                 )
@@ -433,7 +462,7 @@ impl MachinesView {
                     )
                     .when(!busy, |b| {
                         b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.make_default(&default, cx)
+                            this.make_default(&default, cx);
                         }))
                     })
                 }))
@@ -501,7 +530,7 @@ enum Op {
 }
 
 impl Render for MachinesView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let engine = self.engine.read(cx);
         let supported = machine::machines_supported();
 
@@ -583,7 +612,7 @@ impl Render for MachinesView {
 }
 
 /// First-run card shown when Podman is installed but no machine exists.
-fn welcome(cx: &Context<MachinesView>, id: &'static str) -> Div {
+fn welcome(cx: &Context<'_, MachinesView>, id: &'static str) -> Div {
     welcome_card(
         button(id, "Create Podman machine", Kind::Primary, false)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_create(window, cx))),
@@ -601,7 +630,7 @@ pub fn welcome_card(action: impl IntoElement) -> Div {
 }
 
 /// Install instructions for the current OS, with "open docs" and "check again" buttons.
-pub fn install_guidance<T: 'static>(engine: &Entity<Engine>, cx: &Context<T>) -> Div {
+pub fn install_guidance<T: 'static>(engine: &Entity<Engine>, cx: &Context<'_, T>) -> Div {
     let (how, command) = if cfg!(target_os = "macos") {
         (
             "Install with Homebrew, or download the installer from podman.io:",
@@ -639,7 +668,7 @@ pub fn install_guidance<T: 'static>(engine: &Entity<Engine>, cx: &Context<T>) ->
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())
-            .font_family("Menlo")
+            .font_family(crate::ui::MONO)
             .text_xs()
             .child(command),
     )
@@ -656,13 +685,13 @@ pub fn install_guidance<T: 'static>(engine: &Entity<Engine>, cx: &Context<T>) ->
                     false,
                 )
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                    cx.open_url("https://podman.io/docs/installation")
+                    cx.open_url("https://podman.io/docs/installation");
                 })),
             )
             .child(
-                button("podman-recheck", "Check again", Kind::Subtle, false).on_click(cx.listener(
-                    move |_, _: &ClickEvent, _, cx| engine.update(cx, |e, cx| e.refresh(cx)),
-                )),
+                button("podman-recheck", "Check again", Kind::Subtle, false).on_click(
+                    cx.listener(move |_, _: &ClickEvent, _, cx| engine.update(cx, Engine::refresh)),
+                ),
             ),
     )
 }

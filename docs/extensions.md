@@ -22,8 +22,8 @@ Open the **Extensions** page:
 - **Install from image** pulls an OCI image through the Podman engine, exports it (`podman save`
   semantics, `docker-archive`; `oci-archive` with gzip layers also works) and unpacks the `/extension`
   tree of every layer, in order, honouring whiteouts, into the extensions directory. This is the same
-  layout Podman Desktop extension images use (`/extension/package.json` + files). zstd layers are
-  not supported yet. The engine must be running to install from an image.
+  layout Podman Desktop extension images use (`/extension/package.json` + files). Layers may be gzip,
+  zstd (decoded in pure Rust, capped like gzip) or uncompressed. The engine must be running to install from an image.
 - **Disable / Enable** deactivates or reactivates an extension and remembers the choice.
 - **Uninstall** (asks to confirm) deactivates the extension and deletes its folder.
 - Dropping a folder into the extensions directory and pressing **Reload** still works.
@@ -74,16 +74,67 @@ container details page; entries for `dashboard/image` appear on every image row.
 with the container or image (the engine's JSON object) as its first argument. `title` overrides the
 command's own title. Entries whose command the extension never registered are hidden.
 
+An entry can carry a `when` clause, evaluated for each row, to show it only where it applies:
+
+```json
+"dashboard/container": [
+  { "command": "acme.shell", "title": "Open shell", "when": "containerState == 'running'" },
+  { "command": "acme.logs", "when": "containerLabel.acme.managed == 'true' && !isWindows" }
+]
+```
+
+A clause is a boolean expression: `'text'` / `"text"`, number, `true` and `false` literals; context
+keys; `==`, `!=`, `<`, `<=`, `>`, `>=`; `!`, `&&`, `||` (loosest) and parentheses. A key that is not
+in the context is undefined: falsy, equal to nothing, so `missing != 'x'` holds. A bare value is
+truthy when it is `true`, a non-empty string or a non-zero number. A clause that does not parse
+hides its entry (the reason is on `ExtensionInfo::menus`).
+
+Context keys for every menu: `os` (`windows`, `macos`, `linux`), `isWindows`, `isMac`, `isLinux`.
+
+| Menu | Keys |
+| --- | --- |
+| `dashboard/container` | `containerName`, `containerImage`, `containerState` (`running`, `paused`, `created`, `exited` or `other`), `containerRunning`, `containerPod`, `containerLabel.<label name>` |
+| `dashboard/image` | `imageName`, `imageId`, `imageSize` (bytes), `imageInUse`, `imageDangling` |
+
 ### Status area
 
 `window.createStatusBarItem()` items are shown in the sidebar footer. Set `item.command` to make an
-item clickable, and `item.tooltip` for hover text. GPUI 0.2 has no system tray API, so there is no
-tray icon; the footer is the status/tray area for now.
+item clickable, and `item.tooltip` for hover text. The footer is always available; for the system
+tray (macOS and Windows; Linux has none), see below.
+
+### Tray menu items
+
+`tray.registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` adds an entry to the
+system tray menu, between the Podman machine toggles and **Quit Skie**, ordered by extension and then
+`id`. Clicking it runs `command` (default: the item's `id`) from the same extension. Setting
+`checked` to `true` or `false` makes it a check item. Registering an `id` again replaces the entry.
+The call returns a disposable with `update({ label, enabled, checked, visible, command })` to change
+the entry later and `dispose()` to remove it. A disabled item cannot be clicked, and an extension's
+items disappear when it is disabled, uninstalled or reloaded.
+
+```js
+const toggle = api.tray.registerMenuItem({ id: 'proxy', label: 'Use proxy', checked: false });
+api.commands.registerCommand('proxy', () => {
+  toggle.update({ checked: !state.on });
+});
+```
+
+Tray items are not available to WASM guests yet.
 
 ### Providers on the Dashboard
 
 Providers created by extensions appear in a **Providers** card on the Dashboard with their status,
 their container connections and, when the extension registered a lifecycle, Start/Stop buttons.
+
+### Suggested registries
+
+`registry.suggestRegistry({ name, url })` offers a registry on the **Registries** page (Credentials
+tab, "Suggested by extensions"); clicking it fills the *Registry* field so the user only adds a
+username and password. `url` is the registry host (`ghcr.io`, `registry.example.com:5000`), not a
+URL with a scheme; a bad value throws. Calling it again with the same host replaces the entry, the
+returned disposable withdraws it, and deactivating the extension removes everything it suggested.
+Extensions never see or set credentials: those stay in the system keychain. WASM guests call
+`suggest-registry(name, url)` / `remove-registry-suggestion(url)`.
 
 ## JavaScript API (subset of `@podman-desktop/api`)
 
@@ -94,6 +145,8 @@ their container connections and, when the extension registered a lifecycle, Star
 | `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage` |
 | `provider` | `createProvider({ id, name, status })` returning `{ status, updateStatus, onDidUpdateStatus, registerLifecycle({ start, stop, status? }), registerContainerProviderConnection({ name, status(), endpoint: { socketPath } }), setContainerProviderConnectionFactory, dispose }` |
 | `configuration` | `getConfiguration(section?)` with `get(key, default)`, `has`, `update`; `onDidChangeConfiguration` (events have `affectsConfiguration(section)`) |
+| `registry` | `suggestRegistry({ name, url })` returning a disposable |
+| `tray` | `registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` returning a disposable with `update(patch)` |
 | `env` | `isMac`, `isLinux`, `isWindows`, `openExternal` |
 | top level | `Disposable`, `EventEmitter`, `version` |
 
@@ -109,12 +162,16 @@ and promises work; the host pumps the job queue. See `crates/skie-extensions/tes
 A WASM extension is a WebAssembly *component* implementing the `extension` world in
 [`crates/skie-wasm/wit/extension.wit`](../crates/skie-wasm/wit/extension.wit):
 
-- **imports** `host` (log, show-message, register-command, set-status-item, open-external,
+- **imports** `host` (log, show-message, register-command, set-status-item, set-tray-item, open-external,
   get-configuration, register-provider, update-provider-status, register-connection,
   register-lifecycle, dispose-provider) and `engine` (list-containers/images/pods/volumes/networks,
   start/stop/restart/delete-container, pull-image; list calls return the engine's JSON);
 - **exports** `activate`, `deactivate`, `execute-command(id, args-json)` and
-  `provider-lifecycle(provider-id, action)`.
+  `provider-lifecycle(provider-id, action)` and `configuration-changed(key)` (called after the user,
+  or any extension, changes a configuration key; read the new value with `get-configuration`).
+  `set-tray-item` is `tray.registerMenuItem` for guests: a record with `id`, `label`, `enabled`,
+  `checked` (none = plain item), `command` (empty = the id) and `visible` (false removes it).
+  The WIT package is `skie:extension@0.2.0`; guests built against 0.1.0 must add the new export.
 
 Manifest: `"wasm": "./extension.wasm"` instead of `"main"`; `contributes` works exactly as for JS.
 Commands declared in `contributes.commands` are registered by calling `register-command` from
@@ -147,6 +204,5 @@ arguments beyond the JSON array passed to `execute-command`.
 
 ## Not yet supported
 
-Registry/auth providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
-Node built-ins, the Podman Desktop catalog, a system tray icon, `when` clauses in menus, zstd image
-layers.
+Authentication providers (`authentication.*`), registry credential providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
+Node built-ins, the Podman Desktop catalog.

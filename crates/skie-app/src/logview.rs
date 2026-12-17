@@ -76,6 +76,10 @@ impl LogView {
     }
 
     /// Appends raw log bytes, splitting them into lines.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "indices come from `find`/`position` over the same buffer"
+    )]
     pub fn push(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while let Some(nl) = rest.iter().position(|&b| b == b'\n') {
@@ -220,7 +224,8 @@ mod tests {
         let mut v = LogView::new();
         let big: String = (0..MAX_LINES + TRIM_BLOCK + 5)
             .map(|i| format!("l{i}\n"))
-            .collect();
+            .collect::<Vec<_>>()
+            .concat();
         v.push(big.as_bytes());
         assert_eq!(v.len(), MAX_LINES + 5);
         assert_eq!(

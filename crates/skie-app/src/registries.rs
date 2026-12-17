@@ -1,6 +1,7 @@
 //! The Registries page: image search on Docker Hub / Quay with pull-from-results, plus the
 //! credentials stored in the system keychain that authenticate pulls and pushes.
 
+use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Entity, FontWeight, Window, div, prelude::*};
 use gpui_component::{
     Icon, IconName,
@@ -8,7 +9,7 @@ use gpui_component::{
 };
 use skie_podman::{
     Client,
-    registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult},
+    registry::{RegistryEntry, SearchRegistry, SearchResult},
 };
 
 use crate::{
@@ -21,7 +22,7 @@ use crate::{
 /// Pulls `reference`, authenticating with the stored credential for its registry if there is
 /// one. A keychain failure falls back to an anonymous pull, which still works for public images.
 pub fn pull_with_credentials(client: &Client, reference: &str) -> skie_podman::Result<()> {
-    let auth = Credentials::system()
+    let auth = crate::keychain::credentials()
         .auth_for_reference(reference)
         .ok()
         .flatten();
@@ -60,7 +61,7 @@ pub struct Registries {
 }
 
 impl Registries {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search for an image…"));
         let host =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. quay.io or docker.io"));
@@ -76,7 +77,7 @@ impl Registries {
             search,
             results: SearchState::Idle,
             // Reading the index is a plain file read; the keychain is only touched on use.
-            entries: Credentials::system().list().unwrap_or_default(),
+            entries: crate::keychain::credentials().list().unwrap_or_default(),
             host,
             user,
             pass,
@@ -85,7 +86,7 @@ impl Registries {
         }
     }
 
-    pub fn run_search(&mut self, client: Option<Client>, cx: &mut Context<Self>) {
+    pub fn run_search(&mut self, client: Option<Client>, cx: &mut Context<'_, Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             return;
@@ -102,7 +103,7 @@ impl Registries {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let auth = Credentials::system()
+                    let auth = crate::keychain::credentials()
                         .auth_for(registry.host())
                         .ok()
                         .flatten();
@@ -121,7 +122,7 @@ impl Registries {
         .detach();
     }
 
-    pub fn save_credential(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_credential(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.saving {
             return;
         }
@@ -133,7 +134,7 @@ impl Registries {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Credentials::system().add(&host, &user, &pass) })
+                .spawn(async move { crate::keychain::credentials().add(&host, &user, &pass) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
@@ -146,7 +147,7 @@ impl Registries {
                         for input in [&this.host, &this.user, &this.pass] {
                             input.update(cx, |s, cx| s.set_value("", window, cx));
                         }
-                        this.entries = Credentials::system().list().unwrap_or_default();
+                        this.entries = crate::keychain::credentials().list().unwrap_or_default();
                     }
                     Err(e) => this.notice = Some(Notice::Err(e.to_string())),
                 }
@@ -157,19 +158,19 @@ impl Registries {
         .detach();
     }
 
-    pub fn remove_credential(&mut self, registry: String, cx: &mut Context<Self>) {
+    pub fn remove_credential(&mut self, registry: String, cx: &mut Context<'_, Self>) {
         cx.spawn(async move |this, cx| {
             let name = registry.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { Credentials::system().remove(&name) })
+                .spawn(async move { crate::keychain::credentials().remove(&name) })
                 .await;
             this.update(cx, |this, cx| {
                 this.notice = Some(match result {
                     Ok(()) => Notice::Ok(format!("Removed credentials for {registry}.")),
                     Err(e) => Notice::Err(e.to_string()),
                 });
-                this.entries = Credentials::system().list().unwrap_or_default();
+                this.entries = crate::keychain::credentials().list().unwrap_or_default();
                 cx.notify();
             })
             .ok();
@@ -179,7 +180,7 @@ impl Registries {
 }
 
 impl Skie {
-    pub fn registries_page(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    pub fn registries_page(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let tab_button = |tab: Tab, label: &str| {
             let active = r.tab == tab;
@@ -191,7 +192,7 @@ impl Skie {
                 .py_1()
                 .rounded_md()
                 .text_sm()
-                .cursor_pointer()
+                .clickable()
                 .text_color(if active {
                     theme::text()
                 } else {
@@ -239,7 +240,7 @@ impl Skie {
         )
     }
 
-    fn search_tab(&self, engine: &Engine, cx: &Context<Self>) -> Div {
+    fn search_tab(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let choice = |which: SearchRegistry, label: &str| {
             let active = r.registry == which;
@@ -310,7 +311,7 @@ impl Skie {
                                 t == s.name
                             })
                         });
-                        let name = reference.clone();
+                        let name = reference;
                         table_row()
                             .child(text_cell(cols[0].1, s.name.clone()))
                             .child(text_cell(cols[1].1, s.description.clone()))
@@ -339,7 +340,7 @@ impl Skie {
                                         this.engine.update(cx, |e, cx| {
                                             e.run_op(key, cx, move |c| {
                                                 pull_with_credentials(&c, &name)
-                                            })
+                                            });
                                         });
                                     },
                                 )),
@@ -359,7 +360,7 @@ impl Skie {
             .child(results)
     }
 
-    fn credentials_tab(&self, cx: &Context<Self>) -> Div {
+    fn credentials_tab(&self, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let cols = [
             ("Registry", W::Flex),
@@ -406,6 +407,52 @@ impl Skie {
                 )
                 .child(Input::new(input))
         };
+        let suggestions = self.extensions.read(cx).suggested_registries();
+        let suggested = (!suggestions.is_empty()).then(|| {
+            crate::ui::card()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Suggested by extensions"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(suggestions.into_iter().map(|s| {
+                            let url = s.url.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    button(
+                                        format!("reg-suggest-{}", s.url),
+                                        &format!("{} ({})", s.name, s.url),
+                                        Kind::Subtle,
+                                        false,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            let url = url.clone();
+                                            this.registries.update(cx, |r, cx| {
+                                                r.host.update(cx, |input, cx| {
+                                                    input.set_value(url, window, cx);
+                                                });
+                                            });
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::text_faint())
+                                        .child(format!("from {}", s.extension)),
+                                )
+                        })),
+                )
+        });
         let notice = r.notice.as_ref().map(|n| {
             let (color, text) = match n {
                 Notice::Ok(t) => (theme::green(), t.clone()),
@@ -463,6 +510,7 @@ impl Skie {
                             ),
                     ),
             )
+            .children(suggested)
             .children(notice)
             .child(if rows.is_empty() {
                 empty(
@@ -475,7 +523,7 @@ impl Skie {
     }
 
     /// Starts a search with the current engine connection.
-    pub fn search_registry(&self, cx: &mut Context<Self>) {
+    pub fn search_registry(&self, cx: &mut Context<'_, Self>) {
         let client = self.engine.read(cx).client();
         self.registries.update(cx, |r, cx| r.run_search(client, cx));
     }
