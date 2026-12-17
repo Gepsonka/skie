@@ -5,15 +5,17 @@ Built with [ratatui](https://ratatui.rs).
 
 ## Setup
 
-The engine client, [`skie-podman`](https://github.com/Gepsonka/skie/tree/main/crates/skie-podman),
-is shared with the GUI and is a path dependency on a **sibling checkout**:
+skie-tui is a crate in the [Skie](https://github.com/Gepsonka/skie) workspace and shares its
+engine, Kubernetes and Quadlet clients (`skie-podman`, `skie-kube`, `skie-quadlet`) with the GUI:
 
 ```sh
 git clone https://github.com/Gepsonka/skie
-git clone https://github.com/Gepsonka/skie-tui
-cd skie-tui
-cargo run
+cd skie
+cargo run -p skie-tui                        # or: cargo build --release -p skie-tui
+cargo install --path crates/skie-tui --locked  # puts skie-tui on PATH (~/.cargo/bin)
 ```
+
+Building it needs none of the GUI's system libraries. Prebuilt archives: see [Updates](#updates).
 
 Podman must be installed and, on macOS and Windows, a machine must be running. The engine is
 found the same way as in the GUI (`CONTAINER_HOST`, then the default machine's socket, then the
@@ -78,37 +80,30 @@ Everything but `main.rs` is testable without a TTY or an engine.
 
 ## Lints and checks
 
-The toolchain is pinned in `rust-toolchain.toml`. Before pushing:
+skie-tui follows the workspace's toolchain (`rust-toolchain.toml`), formatting and lint policy
+(`[workspace.lints]` in the root `Cargo.toml`, `clippy.toml`, `deny.toml`); see the root
+[README](../../README.md#linting). From the repository root:
 
 ```sh
 cargo fmt --all --check
-cargo lint        # clippy, all targets, -D warnings (alias in .cargo/config.toml)
-cargo test
-cargo deny check  # advisories, licenses, bans, sources (needs cargo-deny)
+cargo clippy -p skie-tui --all-targets --locked -- -D warnings
+cargo test -p skie-tui --locked
 ```
 
-A test against a real Podman is opt-in: `cargo test --test live -- --ignored`.
-
-The lint policy lives in `[lints]` in `Cargo.toml` and `clippy.toml`:
-
-- `unsafe_code` is forbidden.
-- Clippy `all` is denied; `pedantic`, `nursery` and `cargo` are on, plus a curated set of
-  restriction lints. Panicking constructs (`unwrap`, `expect`, `panic!`, indexing, unchecked
-  arithmetic) and stray prints (which would corrupt the screen) are flagged outside tests.
-- Every lint that is switched off says why in `Cargo.toml`.
-- CI runs the same gate with warnings as errors on Linux and macOS. Windows builds locally and
-  joins CI once skie's `main` has the named-pipe transport.
+A test against a real Podman is opt-in: `cargo test -p skie-tui --test live -- --ignored`.
+Stray prints would corrupt the screen, so `print_stdout` is flagged outside tests, as are
+panicking constructs (`unwrap`, `expect`, `panic!`, indexing).
 
 ## Updates
 
-Releases are built by `.github/workflows/release.yml` when a `v*` tag matching the version in
-`Cargo.toml` is pushed: one archive per platform, `skie-tui-<version>-<target>.tar.gz` (`.zip`
-on Windows) for `x86_64`/`aarch64-unknown-linux-gnu`, `x86_64`/`aarch64-apple-darwin` and
-`x86_64-pc-windows-msvc`, plus `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`. Pull
-requests that touch the workflow (and manual runs) build every archive without releasing. The
-skie checkout it builds against is `main`, or the `SKIE_REF` repository variable. Windows is
-built on a best-effort basis until skie's `main` has the named-pipe transport: if that build
-fails, the release goes out without the `.zip` and the run says so.
+A release has one archive per platform, `skie-tui-<version>-<target>.tar.gz` (`.zip` on
+Windows) for `x86_64`/`aarch64-unknown-linux-gnu`, `x86_64`/`aarch64-apple-darwin` and
+`x86_64-pc-windows-msvc`, each holding a `skie-tui-<version>-<target>/` folder with the executable
+and this README, plus `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`.
+
+These archives are not yet part of Skie's own release workflow (`.github/workflows/release.yml`);
+until they are, installed copies keep checking the releases of the former
+[Gepsonka/skie-tui](https://github.com/Gepsonka/skie-tui/releases) repository.
 
 **Checking** is off by default. Press `U` to check once, or turn on the check at startup:
 
@@ -135,20 +130,12 @@ in. The new version runs from the next start. It refuses, and says why, when:
   winget, Chocolatey) or to `cargo install`, or is a development build under `target/`;
 - the executable or its folder is not writable by you.
 
-**One-time key setup** (the repository owner, once; never commit the private key):
-
-```sh
-openssl genpkey -algorithm ed25519 -out skie-tui-update.pem      # keep it secret and backed up
-openssl pkey -in skie-tui-update.pem -pubout -outform DER | tail -c 32 | base64 >> update-key.pub
-gh secret set SKIE_TUI_UPDATE_SIGNING_KEY --repo Gepsonka/skie-tui < skie-tui-update.pem
-```
-
-Commit `update-key.pub`. The publish job signs with the secret (`openssl pkeyutl -sign -rawin`,
-base64 of the raw signature) and verifies the result against `update-key.pub` before creating the
-release, so it refuses to publish if the two do not match, or if the key file has a key and the
-secret is missing. Without either, releases still go out but installed copies only report them.
-Changing the key later strands every installed copy on its version, so treat the private key like
-a code-signing certificate.
+**Signing key**: `update-key.pub` holds the public half (base64 of the 32 raw Ed25519 bytes) and
+is empty for now, so copies only report new releases. Skie's GUI auto-update (in review) uses the same
+scheme (`crates/skie-release/update-key.pub`, Ed25519 over `SHA256SUMS.txt`), so once the archives ship
+with Skie's release, one key and one `SHA256SUMS.txt` will cover both apps. Changing the key later
+strands every installed copy on its version, so treat the private key like a code-signing
+certificate.
 
 ## Kubernetes
 
