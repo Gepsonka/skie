@@ -4,7 +4,7 @@
 //! `kubectl` process bound to `127.0.0.1` only; dropping [`Forwards`] (or quitting Skie) stops them.
 
 use std::{
-    io::{BufRead as _, BufReader},
+    io::{self, BufRead as _, BufReader},
     net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
@@ -135,6 +135,28 @@ pub fn args(
     ])
 }
 
+/// `ETXTBSY`: the executable is still open for writing somewhere.
+const TEXT_FILE_BUSY: i32 = 26;
+
+/// Spawns `command`, retrying briefly while the executable is "text file busy".
+///
+/// On Linux, exec fails with `ETXTBSY` when any process still holds the binary open for
+/// writing. That happens right after the file is written if another thread forks at that
+/// moment, since the child inherits the write descriptor until it execs. It clears in
+/// milliseconds.
+fn spawn_retrying_busy(command: &mut Command) -> io::Result<Child> {
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if e.raw_os_error() == Some(TEXT_FILE_BUSY) && attempts < 10 => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Starts `kubectl port-forward` with `bin` and waits until it reports it is forwarding.
 /// Blocking (up to `READY_TIMEOUT`): call it from a background thread.
 ///
@@ -159,13 +181,12 @@ pub fn spawn(
     let local = free_port(preferred_local)?;
     let mut command = Command::new(bin);
     skie_podman::process::no_console(&mut command);
-    let mut child = command
+    command
         .args(args(target, kind, name, local, remote)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Error::Io)?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_retrying_busy(&mut command).map_err(Error::Io)?;
     // Both were configured as piped above, so this only guards against the impossible.
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
