@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs, Wrap};
 
-use crate::app::App;
+use crate::app::{App, UpdateStatus};
 use crate::engine::Connection;
 use crate::page::Page;
 
@@ -32,9 +32,13 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
     .areas(frame.area());
 
     let titles = Page::ALL.iter().map(|page| Line::from(page.title()));
+    let mut block = Block::bordered().title(" skie ");
+    if let Some(update) = update_badge(app.update_status()) {
+        block = block.title_top(update);
+    }
     let tabs = Tabs::new(titles)
         .select(app.page().index())
-        .block(Block::bordered().title(" skie "))
+        .block(block)
         .highlight_style(
             Style::new()
                 .fg(Color::Cyan)
@@ -97,6 +101,27 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Networks => lists::networks(app, frame, area),
         Page::Kubernetes | Page::Machines | Page::Quadlets => {}
     }
+}
+
+/// A quiet note in the top-right corner while a newer release is known about.
+fn update_badge(status: &UpdateStatus) -> Option<Line<'static>> {
+    let text = match status {
+        UpdateStatus::Idle | UpdateStatus::Checking => return None,
+        UpdateStatus::Available(available) if available.refusal.is_none() => {
+            format!(
+                " skie-tui {} is out · U installs it ",
+                available.info.version
+            )
+        }
+        UpdateStatus::Available(available) => {
+            format!(" skie-tui {} is out ", available.info.version)
+        }
+        UpdateStatus::Installing(available) => {
+            format!(" updating to {}… ", available.info.version)
+        }
+        UpdateStatus::Installed(version) => format!(" {version} installed · restart to use it "),
+    };
+    Some(Line::styled(text, Style::new().fg(Color::Yellow)).right_aligned())
 }
 
 /// The notice if there is one, else the connection state.
@@ -918,6 +943,36 @@ mod tests {
             !text.contains("start / stop / restart"),
             "container keys are not shown: {text}"
         );
+    }
+
+    #[test]
+    fn a_known_update_is_a_quiet_note_in_the_corner() {
+        use crate::update::{Available, UpdateInfo, UpdateReport};
+        let (commands, _inbox) = mpsc::channel();
+        let (updates, _requests) = mpsc::channel();
+        let mut app = App::new(commands).with_updates(updates);
+        assert!(!screen(&app, 120, 10).contains("is out"));
+        let found = |refusal: Option<&str>| UpdateReport::Checked {
+            explicit: false,
+            result: Ok(Some(Available {
+                info: UpdateInfo {
+                    version: "0.2.0".to_owned(),
+                    url: "u".to_owned(),
+                    assets: Vec::new(),
+                },
+                refusal: refusal.map(str::to_owned),
+            })),
+        };
+        app.handle_update(found(None));
+        let text = screen(&app, 120, 10);
+        assert!(
+            text.contains("skie-tui 0.2.0 is out · U installs it"),
+            "{text}"
+        );
+        app.handle_update(found(Some("managed by dpkg")));
+        let text = screen(&app, 120, 10);
+        assert!(text.contains("skie-tui 0.2.0 is out"), "{text}");
+        assert!(!text.contains("U installs it"), "{text}");
     }
 
     #[test]

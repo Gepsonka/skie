@@ -21,6 +21,7 @@ use crate::page::Page;
 use crate::quadlet_worker::QuadletCommand;
 use crate::quadlets::QuadletsState;
 use crate::ui;
+use crate::update::{Available, UpdateReport, UpdateRequest};
 use crate::{networks, pods, volumes};
 
 /// A one-line message about something that just happened.
@@ -30,6 +31,22 @@ pub struct Notice {
     pub text: String,
     /// Whether it reports a failure.
     pub is_error: bool,
+}
+
+/// Where the update check and self-update stand.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    /// Nothing known: no check has run, or the last one found nothing.
+    #[default]
+    Idle,
+    /// Asking GitHub for the latest release.
+    Checking,
+    /// A newer release exists.
+    Available(Available),
+    /// Downloading, verifying and installing it.
+    Installing(Available),
+    /// This version was installed; it runs from the next start.
+    Installed(String),
 }
 
 /// A form being filled in, and what it will create.
@@ -75,6 +92,10 @@ pub struct App {
     pending_edit: Option<PendingEdit>,
     /// Stops the terminal reader while an editor owns the terminal.
     reader: Option<ReaderPause>,
+    /// Where the update check and self-update stand.
+    update: UpdateStatus,
+    /// The update thread, if this app may check for updates at all.
+    updates: Option<Sender<UpdateRequest>>,
 }
 
 impl App {
@@ -101,7 +122,29 @@ impl App {
             commands,
             pending_edit: None,
             reader: None,
+            update: UpdateStatus::Idle,
+            updates: None,
         }
+    }
+
+    /// The same application, sending update checks and installs to `updates` (the thread from
+    /// [`crate::update::spawn_worker`]). Without it, `U` only explains that updates are off.
+    #[must_use]
+    pub fn with_updates(mut self, updates: Sender<UpdateRequest>) -> Self {
+        self.updates = Some(updates);
+        self
+    }
+
+    /// Ask for the quiet startup check (the user opted in to it).
+    pub fn check_for_updates_quietly(&mut self) {
+        if self.request_update(UpdateRequest::Check { explicit: false }) {
+            self.update = UpdateStatus::Checking;
+        }
+    }
+
+    /// Where the update check and self-update stand.
+    pub const fn update_status(&self) -> &UpdateStatus {
+        &self.update
     }
 
     /// The same application, able to hand the terminal to an editor: `reader` is paused for
@@ -207,6 +250,7 @@ impl App {
                 Ok(AppEvent::Terminal(Ok(_))) => {}
                 Ok(AppEvent::Terminal(Err(error))) => return Err(error),
                 Ok(AppEvent::Engine(msg)) => self.handle_msg(msg),
+                Ok(AppEvent::Update(report)) => self.handle_update(report),
                 // Every sender is gone: nothing can ever arrive again.
                 Err(_) => break,
             }
@@ -344,6 +388,127 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Fold a report from the update thread into the state.
+    pub fn handle_update(&mut self, report: UpdateReport) {
+        match report {
+            UpdateReport::Checked { explicit, result } => match result {
+                Ok(Some(available)) => {
+                    if explicit {
+                        self.notice = Some(Notice {
+                            text: available_text(&available),
+                            is_error: false,
+                        });
+                    }
+                    self.update = UpdateStatus::Available(available);
+                }
+                Ok(None) => {
+                    self.update = UpdateStatus::Idle;
+                    if explicit {
+                        self.notice = Some(Notice {
+                            text: format!(
+                                "skie-tui {} is the latest release",
+                                crate::update::CURRENT_VERSION
+                            ),
+                            is_error: false,
+                        });
+                    }
+                }
+                // A failed startup check is not worth interrupting anyone for.
+                Err(error) => {
+                    self.update = UpdateStatus::Idle;
+                    if explicit {
+                        self.notice = Some(Notice {
+                            text: error,
+                            is_error: true,
+                        });
+                    }
+                }
+            },
+            UpdateReport::Installed(Ok(version)) => {
+                self.notice = Some(Notice {
+                    text: format!(
+                        "Installed skie-tui {version}: quit and start it again to use it"
+                    ),
+                    is_error: false,
+                });
+                self.update = UpdateStatus::Installed(version);
+            }
+            UpdateReport::Installed(Err(error)) => {
+                self.notice = Some(Notice {
+                    text: error,
+                    is_error: true,
+                });
+                if let UpdateStatus::Installing(available) = std::mem::take(&mut self.update) {
+                    self.update = UpdateStatus::Available(available);
+                }
+            }
+        }
+    }
+
+    /// `U`: check for a newer release, or install the one already found.
+    fn update_key(&mut self) {
+        let notice = match &self.update {
+            _ if self.updates.is_none() => {
+                Err("Updates are not available in this session".to_owned())
+            }
+            UpdateStatus::Idle => {
+                if self.request_update(UpdateRequest::Check { explicit: true }) {
+                    self.update = UpdateStatus::Checking;
+                    Ok("Checking for a newer skie-tui…".to_owned())
+                } else {
+                    Err("The update thread has stopped".to_owned())
+                }
+            }
+            UpdateStatus::Checking => Ok("Still checking for a newer skie-tui…".to_owned()),
+            UpdateStatus::Available(available) => {
+                if let Some(reason) = &available.refusal {
+                    Err(format!(
+                        "skie-tui {} cannot update itself: {reason}. Get it from {}",
+                        available.info.version, available.info.url
+                    ))
+                } else {
+                    let available = available.clone();
+                    self.install_update(available)
+                }
+            }
+            UpdateStatus::Installing(available) => Ok(format!(
+                "Still installing skie-tui {}…",
+                available.info.version
+            )),
+            UpdateStatus::Installed(version) => Ok(format!(
+                "skie-tui {version} is installed: quit and start it again to use it"
+            )),
+        };
+        self.notice = Some(match notice {
+            Ok(text) => Notice {
+                text,
+                is_error: false,
+            },
+            Err(text) => Notice {
+                text,
+                is_error: true,
+            },
+        });
+    }
+
+    /// Start installing `available`; the notice to show.
+    fn install_update(&mut self, available: Available) -> Result<String, String> {
+        let version = available.info.version.clone();
+        if self.request_update(UpdateRequest::Install(available.info.clone())) {
+            self.update = UpdateStatus::Installing(available);
+            Ok(format!("Downloading and verifying skie-tui {version}…"))
+        } else {
+            Err("The update thread has stopped".to_owned())
+        }
+    }
+
+    /// Hand `request` to the update thread; `false` if there is none (any more).
+    fn request_update(&self, request: UpdateRequest) -> bool {
+        self.updates
+            .as_ref()
+            .is_some_and(|updates| updates.send(request).is_ok())
     }
 
     /// The open detail view, if it is the one `session` belongs to. Chunks from a stream that
@@ -558,6 +723,7 @@ impl App {
     fn handle_global_key(&mut self, key: KeyEvent) {
         match (key.code, key.modifiers) {
             (KeyCode::Char('q') | KeyCode::Esc, _) => self.should_quit = true,
+            (KeyCode::Char('U'), _) => self.update_key(),
             (KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h'), _) => {
                 self.show_page(self.page.previous());
             }
@@ -580,6 +746,18 @@ impl App {
                 is_error: true,
             });
         }
+    }
+}
+
+/// What to say when a newer release is found.
+fn available_text(available: &Available) -> String {
+    let version = &available.info.version;
+    match &available.refusal {
+        None => format!("skie-tui {version} is available: press U to install it"),
+        Some(reason) => format!(
+            "skie-tui {version} is available ({}), but this copy cannot update itself: {reason}",
+            available.info.url
+        ),
     }
 }
 
@@ -1471,5 +1649,140 @@ mod tests {
             app.notice().is_some_and(|note| note.is_error),
             "the failure is surfaced"
         );
+    }
+
+    fn release(version: &str, refusal: Option<&str>) -> crate::update::Available {
+        crate::update::Available {
+            info: crate::update::UpdateInfo {
+                version: version.to_owned(),
+                url: format!("https://example.test/{version}"),
+                assets: Vec::new(),
+            },
+            refusal: refusal.map(str::to_owned),
+        }
+    }
+
+    fn updatable_app() -> (App, Receiver<crate::update::UpdateRequest>) {
+        let (commands, _engine) = mpsc::channel();
+        let (updates, requests) = mpsc::channel();
+        (App::new(commands).with_updates(updates), requests)
+    }
+
+    fn shift(character: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::SHIFT)
+    }
+
+    #[test]
+    fn u_checks_then_installs_after_a_second_press() {
+        use crate::app::UpdateStatus;
+        use crate::update::{UpdateReport, UpdateRequest};
+
+        let (mut app, requests) = updatable_app();
+        app.handle_key(shift('U'));
+        assert_eq!(
+            requests.try_recv(),
+            Ok(UpdateRequest::Check { explicit: true })
+        );
+        assert_eq!(app.update_status(), &UpdateStatus::Checking);
+
+        app.handle_update(UpdateReport::Checked {
+            explicit: true,
+            result: Ok(Some(release("0.2.0", None))),
+        });
+        assert!(
+            app.notice()
+                .is_some_and(|note| note.text.contains("press U")),
+            "{:?}",
+            app.notice()
+        );
+        assert!(requests.try_recv().is_err(), "nothing installs unasked");
+
+        app.handle_key(shift('U'));
+        let Ok(UpdateRequest::Install(info)) = requests.try_recv() else {
+            panic!("the second U installs");
+        };
+        assert_eq!(info.version, "0.2.0");
+        assert!(matches!(app.update_status(), UpdateStatus::Installing(_)));
+
+        app.handle_update(UpdateReport::Installed(Ok("0.2.0".to_owned())));
+        assert_eq!(
+            app.update_status(),
+            &UpdateStatus::Installed("0.2.0".to_owned())
+        );
+        assert!(app.notice().is_some_and(|note| !note.is_error));
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_release_on_offer() {
+        use crate::app::UpdateStatus;
+        use crate::update::UpdateReport;
+
+        let (mut app, _requests) = updatable_app();
+        app.handle_update(UpdateReport::Checked {
+            explicit: false,
+            result: Ok(Some(release("0.2.0", None))),
+        });
+        assert_eq!(app.notice(), None, "the startup check stays quiet");
+        app.handle_key(shift('U'));
+        app.handle_update(UpdateReport::Installed(Err(
+            "update rejected: bad signature".to_owned(),
+        )));
+        assert!(app.notice().is_some_and(|note| note.is_error));
+        assert!(matches!(app.update_status(), UpdateStatus::Available(_)));
+    }
+
+    #[test]
+    fn a_copy_that_cannot_replace_itself_says_why_and_installs_nothing() {
+        use crate::update::UpdateReport;
+
+        let (mut app, requests) = updatable_app();
+        app.handle_update(UpdateReport::Checked {
+            explicit: false,
+            result: Ok(Some(release("0.2.0", Some("it was installed by dpkg")))),
+        });
+        app.handle_key(shift('U'));
+        assert!(requests.try_recv().is_err(), "no install request");
+        let notice = app.notice().unwrap();
+        assert!(notice.is_error);
+        assert!(notice.text.contains("dpkg"), "{}", notice.text);
+        assert!(notice.text.contains("https://example.test/0.2.0"));
+    }
+
+    #[test]
+    fn quiet_check_failures_are_not_shown_but_asked_ones_are() {
+        use crate::app::UpdateStatus;
+        use crate::update::UpdateReport;
+
+        let (mut app, _requests) = updatable_app();
+        app.check_for_updates_quietly();
+        assert_eq!(app.update_status(), &UpdateStatus::Checking);
+        app.handle_update(UpdateReport::Checked {
+            explicit: false,
+            result: Err("offline".to_owned()),
+        });
+        assert_eq!(app.notice(), None);
+        assert_eq!(app.update_status(), &UpdateStatus::Idle);
+        app.handle_update(UpdateReport::Checked {
+            explicit: true,
+            result: Err("offline".to_owned()),
+        });
+        assert!(app.notice().is_some_and(|note| note.is_error));
+        app.handle_update(UpdateReport::Checked {
+            explicit: true,
+            result: Ok(None),
+        });
+        assert!(
+            app.notice()
+                .is_some_and(|note| note.text.contains("latest release"))
+        );
+    }
+
+    #[test]
+    fn without_an_update_thread_u_only_explains() {
+        let (mut app, _inbox) = app();
+        app.handle_key(shift('U'));
+        assert!(app.notice().is_some_and(|note| note.is_error));
+        app.check_for_updates_quietly();
+        assert_eq!(app.update_status(), &crate::app::UpdateStatus::Idle);
     }
 }

@@ -5,6 +5,7 @@
 //!
 //! - [`engine`] talks to Podman on background threads and reports back with messages.
 //! - [`app`] owns the state and reacts to key presses and engine messages.
+//! - [`cli`] reads the command line (the TUI, or the `update` subcommands).
 //! - [`containers`] holds the Containers page's selection, filter and prompts.
 //! - [`list`] is the selection, filter and prompt state every list page shares; [`containers`],
 //!   [`images`], [`pods`], [`volumes`] and [`networks`] add each page's rows and actions.
@@ -20,8 +21,10 @@
 //! - [`ui`] turns that state into widgets; it never mutates anything.
 //! - [`event`] merges terminal input and engine reports into one stream.
 //! - [`page`] lists the top-level pages the tab bar switches between.
+//! - [`update`] checks for newer releases and, when asked, replaces this executable with one.
 
 pub mod app;
+pub mod cli;
 pub mod cluster_worker;
 pub mod containers;
 pub mod detail;
@@ -44,4 +47,5 @@ pub mod pods;
 pub mod quadlet_worker;
 pub mod quadlets;
 pub mod ui;
+pub mod update;
 pub mod volumes;

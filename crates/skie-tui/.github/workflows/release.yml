@@ -1,0 +1,285 @@
+name: Release
+
+# Push a tag like v0.2.0 to build skie-tui and attach it to a GitHub release:
+#   skie-tui-<v>-x86_64-unknown-linux-gnu.tar.gz     skie-tui-<v>-aarch64-unknown-linux-gnu.tar.gz
+#   skie-tui-<v>-x86_64-apple-darwin.tar.gz          skie-tui-<v>-aarch64-apple-darwin.tar.gz
+#   skie-tui-<v>-x86_64-pc-windows-msvc.zip
+#   SHA256SUMS.txt and SHA256SUMS.txt.sig (Ed25519, checked by `skie-tui update` / `U`)
+# Each archive holds one folder, skie-tui-<v>-<target>/, with the executable and the README.
+# The tag must match the version in Cargo.toml; a tag with a hyphen (v0.2.0-rc.1) makes a
+# prerelease, which installed copies never offer. Pushing the tag is the only trigger that
+# publishes anything: pull requests that touch this workflow and manual runs build every archive
+# as a workflow artifact and stop there.
+#
+# skie-podman and friends are path dependencies on a sibling checkout of Gepsonka/skie (see
+# Cargo.toml), checked out at SKIE_REF: the workflow_dispatch input, else the repository variable
+# SKIE_REF, else main.
+#
+# Windows is best effort until skie's main has the named-pipe transport skie-podman needs there
+# (until then point SKIE_REF at a branch that has it): a failed Windows build does not stop the
+# release, which then ships without the .zip, and the publish job says so. Once Windows builds
+# from main, drop `continue-on-error` below and add `windows` to the publish job's checks.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "build.rs"
+      - "update-key.pub"
+  workflow_dispatch:
+    inputs:
+      skie_ref:
+        description: "Gepsonka/skie branch, tag or commit to build against (default: vars.SKIE_REF, else main)"
+        required: false
+        default: ""
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  SKIE_REF: ${{ inputs.skie_ref || vars.SKIE_REF || 'main' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: skie-tui
+
+jobs:
+  version:
+    runs-on: ubicloud-standard-2
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: skie-tui
+      - id: v
+        name: Read the version and check it against the tag
+        run: |
+          # The first `version = "..."` in Cargo.toml is the [package] one.
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "::error::no version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+          echo "Building skie-tui $version against Gepsonka/skie@$SKIE_REF"
+
+  unix:
+    name: build (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 images, so the binaries need no newer glibc than 2.35.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubicloud-standard-8-ubuntu-2204
+            native: true
+          - target: aarch64-unknown-linux-gnu
+            runner: ubicloud-standard-8-arm-ubuntu-2204
+            native: true
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            native: true
+          # Cross-compiled on the Apple silicon runner; it cannot run there without Rosetta.
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            native: false
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: skie-tui
+      - uses: actions/checkout@v4
+        with:
+          repository: Gepsonka/skie
+          ref: ${{ env.SKIE_REF }}
+          path: skie
+      # rust-toolchain.toml pins the toolchain; rustup installs it, plus the target.
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: skie-tui
+          key: ${{ matrix.target }}
+      # Not --locked: the lockfile depends on the sibling skie checkout (see .cargo/config.toml).
+      - name: Build
+        run: cargo build --release --target "$TARGET"
+      - name: Check the binary
+        run: |
+          bin="target/$TARGET/release/skie-tui"
+          file "$bin"
+          if [ "${{ matrix.native }}" = "true" ]; then
+            out="$("$bin" --version)"
+            echo "$out"
+            if [ "$out" != "skie-tui $VERSION" ]; then
+              echo "::error::expected 'skie-tui $VERSION'"
+              exit 1
+            fi
+          fi
+      - name: Pack
+        run: |
+          name="skie-tui-$VERSION-$TARGET"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/$name" dist
+          cp "target/$TARGET/release/skie-tui" README.md "$stage/$name/"
+          tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
+          tar -tzvf "dist/$name.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: skie-tui/dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: build (x86_64-pc-windows-msvc)
+    needs: version
+    runs-on: windows-latest
+    # Best effort: see the note at the top of this file.
+    continue-on-error: true
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: skie-tui
+      - uses: actions/checkout@v4
+        with:
+          repository: Gepsonka/skie
+          ref: ${{ env.SKIE_REF }}
+          path: skie
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: skie-tui
+      - name: Build
+        run: cargo build --release --target "$TARGET"
+      - name: Check the binary
+        run: |
+          out="$("target/$TARGET/release/skie-tui.exe" --version | tr -d '\r')"
+          echo "$out"
+          if [ "$out" != "skie-tui $VERSION" ]; then
+            echo "::error::expected 'skie-tui $VERSION'"
+            exit 1
+          fi
+      - name: Pack
+        run: |
+          # Windows' own bsdtar (System32), the same tool the self-update unpacks with; Git
+          # Bash's GNU tar on PATH cannot write .zip.
+          name="skie-tui-$VERSION-$TARGET"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/$name" dist
+          cp "target/$TARGET/release/skie-tui.exe" README.md "$stage/$name/"
+          bsdtar="$(cygpath "$SYSTEMROOT")/System32/tar.exe"
+          "$bsdtar" -a -c -f "dist/$name.zip" -C "$stage" "$name"
+          "$bsdtar" -t -v -f "dist/$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.TARGET }}
+          path: skie-tui/dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    # Only for tag pushes; pull requests and manual runs stop at the workflow artifacts.
+    # `always()` so a failed best-effort Windows build does not skip this job; the version and
+    # every Unix build must have succeeded.
+    needs: [version, unix, windows]
+    if: >-
+      ${{ always() && startsWith(github.ref, 'refs/tags/v')
+        && needs.version.result == 'success' && needs.unix.result == 'success' }}
+    runs-on: ubicloud-standard-2
+    permissions:
+      contents: write   # create the release and upload its assets
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: update-key.pub
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Check the archives
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+                        x86_64-apple-darwin aarch64-apple-darwin; do
+            if [ ! -f "artifacts/skie-tui-$VERSION-$target.tar.gz" ]; then
+              echo "::error::skie-tui-$VERSION-$target.tar.gz is missing"
+              exit 1
+            fi
+          done
+          if [ ! -f "artifacts/skie-tui-$VERSION-x86_64-pc-windows-msvc.zip" ]; then
+            echo "::warning::the Windows build failed: this release has no Windows archive"
+          fi
+          ls -l artifacts
+      - name: Checksums
+        working-directory: artifacts
+        run: sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Sign the checksums
+        env:
+          SKIE_TUI_UPDATE_SIGNING_KEY: ${{ secrets.SKIE_TUI_UPDATE_SIGNING_KEY }}
+        run: |
+          # skie-tui installs an update only if SHA256SUMS.txt carries a valid Ed25519 signature
+          # from the key whose public half it has compiled in (update-key.pub).
+          pub="$(grep -v '^#' update-key.pub | tr -d '[:space:]' || true)"
+          if [ -z "$SKIE_TUI_UPDATE_SIGNING_KEY" ]; then
+            if [ -n "$pub" ]; then
+              echo "::error::update-key.pub has a key but the SKIE_TUI_UPDATE_SIGNING_KEY secret is missing"
+              exit 1
+            fi
+            echo "::warning::no SKIE_TUI_UPDATE_SIGNING_KEY: installed copies will report this release but not install it"
+            exit 0
+          fi
+          if [ -z "$pub" ]; then
+            echo "::error::SKIE_TUI_UPDATE_SIGNING_KEY is set but update-key.pub has no key"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SKIE_TUI_UPDATE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in artifacts/SHA256SUMS.txt \
+            -out "$RUNNER_TEMP/sig.bin"
+          base64 -w0 "$RUNNER_TEMP/sig.bin" > artifacts/SHA256SUMS.txt.sig
+          # Prove the signature verifies with the public key the binaries ship, before
+          # publishing anything: a DER SubjectPublicKeyInfo is a fixed 12-byte Ed25519 prefix
+          # followed by the 32 raw key bytes.
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$pub" | base64 -d; } \
+            > "$RUNNER_TEMP/pub.der"
+          openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -rawin \
+            -in artifacts/SHA256SUMS.txt -sigfile "$RUNNER_TEMP/sig.bin"
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" artifacts/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "skie-tui $VERSION" \
+            --generate-notes \
+            "${prerelease[@]}"

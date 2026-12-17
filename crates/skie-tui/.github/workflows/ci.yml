@@ -76,3 +76,14 @@ jobs:
         with:
           manifest-path: skie-tui/Cargo.toml
           command: check
+
+  workflows:
+    # actionlint also runs shellcheck over every `run:` script.
+    name: actionlint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: raven-actions/actionlint@v2
