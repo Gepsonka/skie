@@ -16,7 +16,7 @@ env:
 jobs:
   fmt:
     name: rustfmt
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the toolchain (and rustfmt/clippy components); rustup installs it.
@@ -40,11 +40,15 @@ jobs:
 
   check:
     name: clippy + test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        include:
+          - os: macos
+            runner: macos-latest
+          - os: linux
+            runner: ubicloud-standard-8
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux build dependencies

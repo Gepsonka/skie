@@ -35,7 +35,7 @@ env:
 
 jobs:
   version:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
@@ -110,10 +110,10 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: ubicloud-standard-8-ubuntu-2204
             appimagetool: appimagetool-x86_64.AppImage
           - arch: aarch64
-            runner: ubuntu-22.04-arm
+            runner: ubicloud-standard-8-arm-ubuntu-2204
             appimagetool: appimagetool-aarch64.AppImage
     runs-on: ${{ matrix.runner }}
     steps:
@@ -215,7 +215,7 @@ jobs:
     # Only for real tag pushes; manual dry runs stop at the workflow artifacts above.
     needs: [version, macos, linux, windows]
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     permissions:
       contents: write   # create the release and upload assets
     steps:

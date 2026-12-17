@@ -45,7 +45,11 @@ esac
 ENTITLEMENTS="$REPO_ROOT/packaging/macos/entitlements.plist"
 
 KEYCHAIN=""
-cleanup() { [[ -n "$KEYCHAIN" ]] && security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true; }
+cleanup() {
+  if [[ -n "$KEYCHAIN" ]]; then
+    security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+  fi
+}
 trap cleanup EXIT
 
 if [[ -n "${APPLE_CERTIFICATE:-}" && -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
@@ -142,5 +146,7 @@ log "submitting to the Apple notary service (this can take a few minutes)"
 xcrun notarytool submit "$SUBMIT" "${NOTARY[@]}" --wait
 xcrun stapler staple "$TARGET"
 xcrun stapler validate "$TARGET"
-[[ "$MODE" == "app" ]] && spctl --assess --type execute --verbose=2 "$TARGET" || true
+if [[ "$MODE" == "app" ]]; then
+  spctl --assess --type execute --verbose=2 "$TARGET" || true
+fi
 log "notarized and stapled $TARGET"

@@ -78,6 +78,13 @@ the MSI with Authenticode; `signtool` is found in the Windows SDK if it is not o
 
 ## GitHub Actions
 
+Linux jobs run on [Ubicloud](https://www.ubicloud.com/docs/github-actions-integration/quickstart)
+runners (`ubicloud-standard-2` for light jobs, `ubicloud-standard-8` for anything that compiles the
+workspace; the release builds use the Ubuntu 22.04 images, x64 and arm64, so the packages work on
+older distributions). They need the **Ubicloud Managed Runners** GitHub App installed for this
+repository; until it is, those jobs wait in the queue. Ubicloud has no macOS or Windows runners, so
+those jobs stay on GitHub-hosted runners. New labels must also be added to `.github/actionlint.yaml`.
+
 - `.github/workflows/ci.yml`: rustfmt, clippy (`-D warnings`) and tests on macOS, Linux and Windows
   for every push to `main` and every pull request.
 - `.github/workflows/release.yml`: on a `v*` tag, checks the tag against the Cargo.toml version,
