@@ -1,0 +1,8 @@
+# Runner labels actionlint should accept besides GitHub's own: the Linux jobs run on Ubicloud
+# (https://www.ubicloud.com/docs/github-actions-integration/runner-types).
+self-hosted-runner:
+  labels:
+    - ubicloud-standard-2
+    - ubicloud-standard-8
+    - ubicloud-standard-8-ubuntu-2204
+    - ubicloud-standard-8-arm-ubuntu-2204
