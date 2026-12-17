@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -377,7 +377,10 @@ pub fn wait_until(
     what: &str,
     mut done: impl FnMut(&mut TestAppContext) -> bool,
 ) {
-    for _ in 0..400 {
+    // A real-time deadline, not an iteration count: the fake CLI runs as real processes,
+    // and a busy Windows runner can take several seconds to start each one.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
         cx.run_until_parked();
         if done(cx) {
             return;
