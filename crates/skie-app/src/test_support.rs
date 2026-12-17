@@ -382,7 +382,17 @@ pub fn assert_fake_podman() {
 pub fn wait_until(
     cx: &mut TestAppContext,
     what: &str,
+    done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    wait_until_explained(cx, what, done, String::new);
+}
+
+/// [`wait_until`], adding `explain()` to the timeout message (say, what did happen instead).
+pub fn wait_until_explained(
+    cx: &mut TestAppContext,
+    what: &str,
     mut done: impl FnMut(&mut TestAppContext) -> bool,
+    explain: impl FnOnce() -> String,
 ) {
     // A real-time deadline, not an iteration count: the fake CLI runs as real processes,
     // and a busy Windows runner can take several seconds to start each one.
@@ -396,7 +406,7 @@ pub fn wait_until(
         cx.executor().advance_clock(Duration::from_millis(50));
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("timed out waiting for: {what}");
+    panic!("timed out waiting for: {what}\n{}", explain());
 }
 
 pub fn wait_connected(cx: &mut TestAppContext, engine: &Entity<Engine>) {
