@@ -59,11 +59,13 @@ pub enum InstallKind {
 
 impl InstallKind {
     /// Whether an update can be installed automatically for this kind of installation.
+    #[must_use]
     pub const fn is_managed(&self) -> bool {
         !matches!(self, Self::Unmanaged(_))
     }
 
     /// Whether installing needs no prompt (no administrator password, no UAC).
+    #[must_use]
     pub const fn installs_silently(&self) -> bool {
         matches!(self, Self::MacBundle(_) | Self::AppImage(_))
     }
@@ -92,6 +94,7 @@ pub fn detect() -> InstallKind {
 }
 
 /// Pure half of [`detect`].
+#[must_use]
 pub fn classify(
     os: &str,
     exe: &Path,
@@ -146,6 +149,7 @@ fn package_owner(exe: &Path) -> Option<PackageOwner> {
 }
 
 /// The release asset to install for `kind` on CPU `arch` (`std::env::consts::ARCH`).
+#[must_use]
 pub fn pick_asset<'a>(
     kind: &InstallKind,
     version: &str,
@@ -177,6 +181,7 @@ pub fn pick_asset<'a>(
 }
 
 /// The compiled-in release public key, if one has been set.
+#[must_use]
 pub fn public_key() -> Option<VerifyingKey> {
     parse_public_key(PUBLIC_KEY_FILE)
 }
@@ -218,6 +223,7 @@ pub fn verify_checksums(
 }
 
 /// The SHA-256 (lower-case hex) listed for `file` in a `sha256sum` output.
+#[must_use]
 pub fn listed_hash(checksums: &str, file: &str) -> Option<String> {
     checksums.lines().find_map(|line| {
         let (hash, name) = line.split_once(char::is_whitespace)?;
@@ -337,9 +343,11 @@ fn download(url: &str, to: &Path) -> Result<(), UpdateError> {
     fs::rename(&partial, to).map_err(|e| UpdateError::Request(e.to_string()))
 }
 
-/// Installs a prepared update. With `restart`, the new version starts once this process exits;
-/// without it (installing on quit) nothing is started. The caller should quit right after this
-/// returns `Ok`: on Windows the installer only runs once Skie has exited.
+/// Installs a prepared update.
+///
+/// With `restart`, the new version starts once this process exits; without it (installing on
+/// quit) nothing is started. The caller should quit right after this returns `Ok`: on Windows the
+/// installer only runs once Skie has exited.
 ///
 /// # Errors
 ///
@@ -558,6 +566,7 @@ fn msi_after_exit(_pid: u32, _msi: &Path, _restart: bool) -> Result<(), UpdateEr
 }
 
 /// One line for the Settings page: how this copy updates itself, or why it cannot.
+#[must_use]
 pub fn describe(kind: &InstallKind) -> String {
     match kind {
         InstallKind::MacBundle(_) => "This app bundle replaces itself, then restarts.".into(),
@@ -572,6 +581,7 @@ pub fn describe(kind: &InstallKind) -> String {
 }
 
 /// Where updates are downloaded (`~/.skie/updates`).
+#[must_use]
 pub fn download_dir() -> PathBuf {
     crate::data_dir().join("updates")
 }
