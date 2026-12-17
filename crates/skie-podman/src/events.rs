@@ -75,6 +75,7 @@ pub struct Event {
 
 impl Event {
     /// Parses one line of the stream. Returns `None` for blank or malformed lines.
+    #[must_use]
     pub fn parse(line: &str) -> Option<Self> {
         let line = line.trim();
         if line.is_empty() {
@@ -85,6 +86,7 @@ impl Event {
         (!ev.kind.is_empty() || !ev.action.is_empty() || !ev.status.is_empty()).then_some(ev)
     }
 
+    #[must_use]
     pub fn event_kind(&self) -> EventKind {
         match self.kind.as_str() {
             "container" => EventKind::Container,
@@ -98,6 +100,7 @@ impl Event {
     }
 
     /// The action, falling back to the legacy `status` field.
+    #[must_use]
     pub fn action(&self) -> &str {
         if self.action.is_empty() {
             &self.status
@@ -117,6 +120,7 @@ impl Event {
 
     /// Whether this event can change anything the list pages show. Exec sessions, attach and
     /// mount bookkeeping fire often and never alter the lists.
+    #[must_use]
     pub fn affects_lists(&self) -> bool {
         match self.event_kind() {
             EventKind::System => self.action() == "refresh",
@@ -146,6 +150,11 @@ pub struct EventStream {
 
 impl Client {
     /// Opens the event stream (all objects, from now on).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, the request cannot be written, the
+    /// response headers are malformed or cut short, or Podman answers with a non-2xx status.
     pub fn events(&self) -> Result<EventStream> {
         EventStream::open(
             self.socket(),
@@ -223,6 +232,11 @@ impl EventStream {
     }
 
     /// Blocks up to `IDLE_TICK` for the next event. `Err` means the stream is over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error once the stream is over: Podman closed it or ended the chunked body, the
+    /// connection failed, or the event data is malformed.
     pub fn next_event(&mut self) -> Result<Next> {
         let mut buf = [0_u8; 8192];
         loop {

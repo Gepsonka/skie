@@ -5,9 +5,8 @@
     cargo install cargo-wix
     cargo wix -p skie-app -N        (from the repo root, on Windows)
 
-  See packaging/README.md. NOTE: Skie on Windows additionally needs a named-pipe transport in
-  skie-podman before it can talk to Podman (see PLAN.md, "Windows"); this installer is ready
-  ahead of that work and has not been exercised on a Windows machine yet.
+  See packaging/README.md. The release workflow (.github/workflows/release.yml) builds it on
+  every v* tag and unpacks the result with `msiexec /a` to check that it carries skie.exe.
 
   The UpgradeCode GUID must never change between releases. Component GUIDs are fixed for the
   same reason.

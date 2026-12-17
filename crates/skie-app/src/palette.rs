@@ -12,7 +12,7 @@
 use crate::ui::Clickable as _;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, KeyBinding, KeyDownEvent, MouseButton,
-    Subscription, Window, actions, div, prelude::*, px,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
@@ -25,7 +25,7 @@ use crate::{
     ui::eid,
 };
 
-actions!(
+actions_eq!(
     skie,
     [
         OpenPalette,
@@ -118,6 +118,11 @@ pub struct Match {
     pub positions: Vec<usize>,
 }
 
+/// `n` as an `i32` for scoring, saturating (texts are far shorter than `i32::MAX`).
+fn to_i32(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
 /// Case-insensitive subsequence match of `query` against `text`, returning the best-scoring
 /// alignment. Consecutive runs, word starts and early matches score higher; gaps cost a little.
 /// Whitespace in the query is ignored. `None` if `query` is not a subsequence of `text`.
@@ -130,29 +135,31 @@ pub struct Match {
     reason = "mirrors the scoring recurrence step by step"
 )]
 pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
-    let q: Vec<char> = query
+    let needle: Vec<char> = query
         .chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect();
-    if q.is_empty() {
+    if needle.is_empty() {
         return Some(Match {
             score: 0,
             positions: Vec::new(),
         });
     }
-    let t: Vec<char> = text.chars().collect();
-    let lower: Vec<char> = t
+    let hay: Vec<char> = text.chars().collect();
+    let hay_lower: Vec<char> = hay
         .iter()
         .map(|c| c.to_lowercase().next().unwrap_or(*c))
         .collect();
-    let (n, m) = (t.len(), q.len());
-    if m > n {
+    let (hay_len, needle_len) = (hay.len(), needle.len());
+    if needle_len > hay_len {
         return None;
     }
 
     let word_start = |j: usize| -> bool {
-        j == 0 || !t[j - 1].is_alphanumeric() || (t[j - 1].is_lowercase() && t[j].is_uppercase())
+        j == 0
+            || !hay[j - 1].is_alphanumeric()
+            || (hay[j - 1].is_lowercase() && hay[j].is_uppercase())
     };
     let char_score = |j: usize| -> i32 {
         let mut s = 10;
@@ -166,28 +173,28 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
     };
 
     const NONE: i32 = i32::MIN / 2;
-    // best[i][j]: best score with q[i] matched at t[j]; from[i][j]: where q[i-1] matched.
-    let mut best = vec![vec![NONE; n]; m];
-    let mut from = vec![vec![usize::MAX; n]; m];
-    for j in 0..n {
-        if lower[j] == q[0] {
+    // best[i][j]: best score with needle[i] matched at hay[j]; from[i][j]: where needle[i-1] matched.
+    let mut best = vec![vec![NONE; hay_len]; needle_len];
+    let mut from = vec![vec![usize::MAX; hay_len]; needle_len];
+    for j in 0..hay_len {
+        if hay_lower[j] == needle[0] {
             // Starting later in the text costs a little (capped).
-            best[0][j] = char_score(j) - (j as i32).min(6);
+            best[0][j] = char_score(j) - to_i32(j).min(6);
         }
     }
-    for i in 1..m {
+    for i in 1..needle_len {
         // Running max over k <= j-2 of best[i-1][k] + k, so skipping g chars costs g.
         let mut run_val = NONE;
         let mut run_at = usize::MAX;
-        for j in i..n {
+        for j in i..hay_len {
             if j >= 2 {
                 let k = j - 2;
-                if best[i - 1][k] > NONE && best[i - 1][k] + k as i32 > run_val {
-                    run_val = best[i - 1][k] + k as i32;
+                if best[i - 1][k] > NONE && best[i - 1][k] + to_i32(k) > run_val {
+                    run_val = best[i - 1][k] + to_i32(k);
                     run_at = k;
                 }
             }
-            if lower[j] != q[i] {
+            if hay_lower[j] != needle[i] {
                 continue;
             }
             let mut cand = NONE;
@@ -199,7 +206,7 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
             }
             // Gapped: any earlier predecessor, minus the skipped distance.
             if run_at != usize::MAX {
-                let g = run_val - j as i32 + 1;
+                let g = run_val - to_i32(j) + 1;
                 let s = g + char_score(j);
                 if s > cand {
                     cand = s;
@@ -213,12 +220,12 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
         }
     }
 
-    let (mut j, score) = (0..n)
-        .map(|j| (j, best[m - 1][j]))
+    let (mut j, score) = (0..hay_len)
+        .map(|j| (j, best[needle_len - 1][j]))
         .filter(|(_, s)| *s > NONE)
         .max_by_key(|(j, s)| (*s, std::cmp::Reverse(*j)))?;
-    let mut positions = vec![0; m];
-    for i in (0..m).rev() {
+    let mut positions = vec![0; needle_len];
+    for i in (0..needle_len).rev() {
         positions[i] = j;
         if i > 0 {
             j = from[i][j];
@@ -226,7 +233,7 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
     }
     // Favor shorter candidates when everything else is equal.
     Some(Match {
-        score: score * 4 - (n as i32 - m as i32).min(40) / 4,
+        score: score * 4 - (to_i32(hay_len) - to_i32(needle_len)).min(40) / 4,
         positions,
     })
 }
@@ -519,8 +526,14 @@ impl Skie {
         if let Some(p) = &mut self.palette
             && !hits.is_empty()
         {
-            let n = hits.len() as isize;
-            p.selected = (p.selected as isize + delta).rem_euclid(n) as usize;
+            let len = hits.len();
+            let step = delta.unsigned_abs() % len;
+            let current = p.selected % len;
+            p.selected = if delta >= 0 {
+                (current + step) % len
+            } else {
+                (current + len - step) % len
+            };
             cx.notify();
         }
     }
@@ -595,7 +608,7 @@ impl Skie {
         }
     }
 
-    pub fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
+    pub fn refresh_all(&self, cx: &mut Context<'_, Self>) {
         self.engine.update(cx, Engine::refresh);
         self.extensions.update(cx, Extensions::refresh_list);
     }
@@ -646,6 +659,7 @@ impl Skie {
         let selected = palette.selected.min(hits.len().saturating_sub(1));
         let start = (selected + 1).saturating_sub(VISIBLE_ROWS);
 
+        let neon = theme::is_neon();
         let rows =
             hits.iter()
                 .enumerate()
@@ -662,10 +676,27 @@ impl Skie {
                         .gap_3()
                         .px_3()
                         .h(px(34.))
-                        .rounded_md()
-                        .clickable()
-                        .when(active, |d| d.bg(theme::surface_hover()))
-                        .hover(|s| s.bg(theme::surface_hover()))
+                        .map(|d| {
+                            if neon {
+                                // Like the sidebar: the selected command is outlined in lavender;
+                                // every row keeps a 2px border so nothing shifts.
+                                d.rounded(px(9.))
+                                    .border_2()
+                                    .border_color(if active {
+                                        theme::accent()
+                                    } else {
+                                        gpui::rgba(0)
+                                    })
+                                    .clickable_outlined()
+                                    .when(active, |d| d.bg(theme::row_hover()))
+                                    .hover(|s| s.bg(theme::row_hover()))
+                            } else {
+                                d.rounded_md()
+                                    .clickable()
+                                    .when(active, |d| d.bg(theme::surface_hover()))
+                                    .hover(|s| s.bg(theme::surface_hover()))
+                            }
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.palette_accept(Some(row), window, cx);
                         }))
@@ -717,9 +748,10 @@ impl Skie {
                         .flex()
                         .flex_col()
                         .w(px(600.))
-                        .rounded_lg()
+                        .when(neon, |d| d.rounded(px(16.)))
+                        .when(!neon, Styled::rounded_lg)
                         .bg(theme::surface())
-                        .border_1()
+                        .border_2()
                         .border_color(theme::border())
                         .shadow_lg()
                         .overflow_hidden()
@@ -730,7 +762,7 @@ impl Skie {
                         .child(
                             div()
                                 .p_2()
-                                .border_b_1()
+                                .border_b_2()
                                 .border_color(theme::border())
                                 .child(Input::new(&palette.input).appearance(false)),
                         )

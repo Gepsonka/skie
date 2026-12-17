@@ -4,7 +4,7 @@
 //! `kubectl` process bound to `127.0.0.1` only; dropping [`Forwards`] (or quitting Skie) stops them.
 
 use std::{
-    io::{BufRead as _, BufReader},
+    io::{self, BufRead as _, BufReader},
     net::TcpListener,
     path::Path,
     process::{Child, Command, Stdio},
@@ -34,10 +34,12 @@ pub struct Forward {
 }
 
 impl Forward {
+    #[must_use]
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.local)
     }
 
+    #[must_use]
     pub fn label(&self) -> String {
         format!("{}/{}", self.kind.kubectl(), self.name)
     }
@@ -50,6 +52,7 @@ pub struct ServicePort {
 }
 
 /// The TCP ports in a service's `ports` summary (`"80:30080/TCP, 53/UDP"` → `[80]`).
+#[must_use]
 pub fn tcp_ports(summary: &str) -> Vec<ServicePort> {
     summary
         .split(',')
@@ -70,6 +73,7 @@ pub fn tcp_ports(summary: &str) -> Vec<ServicePort> {
 
 /// The local port to try first for `remote`: itself when unprivileged, else shifted up so
 /// `80` becomes `8080` and `443` becomes `8443`.
+#[must_use]
 pub const fn suggested_local(remote: u16) -> u16 {
     if remote >= 1024 {
         remote
@@ -79,6 +83,10 @@ pub const fn suggested_local(remote: u16) -> u16 {
 }
 
 /// `preferred` if it is free on 127.0.0.1, else any free port the OS hands out.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if neither `preferred` nor an OS-assigned port can be bound.
 pub fn free_port(preferred: u16) -> Result<u16> {
     let try_bind =
         |p: u16| TcpListener::bind(("127.0.0.1", p)).map(|l| l.local_addr().map(|a| a.port()));
@@ -92,6 +100,11 @@ pub fn free_port(preferred: u16) -> Result<u16> {
 }
 
 /// The arguments for forwarding `local` to `remote` of one object.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] if `kind` cannot be port-forwarded (only pods, services and deployments
+/// can), `name` is not a valid object name, or `target` has no namespace.
 pub fn args(
     target: &Target,
     kind: ResourceKind,
@@ -122,12 +135,36 @@ pub fn args(
     ])
 }
 
+/// `ETXTBSY`: the executable is still open for writing somewhere.
+const TEXT_FILE_BUSY: i32 = 26;
+
+/// Spawns `command`, retrying briefly while the executable is "text file busy".
+///
+/// On Linux, exec fails with `ETXTBSY` when any process still holds the binary open for
+/// writing. That happens right after the file is written if another thread forks at that
+/// moment, since the child inherits the write descriptor until it execs. It clears in
+/// milliseconds.
+fn spawn_retrying_busy(command: &mut Command) -> io::Result<Child> {
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if e.raw_os_error() == Some(TEXT_FILE_BUSY) && attempts < 10 => {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Starts `kubectl port-forward` with `bin` and waits until it reports it is forwarding.
 /// Blocking (up to `READY_TIMEOUT`): call it from a background thread.
-#[allow(
-    clippy::expect_used,
-    reason = "stdout and stderr were configured as piped when the command was built"
-)]
+///
+/// # Errors
+///
+/// Fails if the arguments are invalid (see [`args`]), no local port is free, `bin` cannot be
+/// started, or kubectl does not report forwarding within `READY_TIMEOUT` (the error then carries
+/// its stderr).
 pub fn spawn(
     bin: &Path,
     id: u64,
@@ -144,15 +181,20 @@ pub fn spawn(
     let local = free_port(preferred_local)?;
     let mut command = Command::new(bin);
     skie_podman::process::no_console(&mut command);
-    let mut child = command
+    command
         .args(args(target, kind, name, local, remote)?)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Error::Io)?;
-    let stdout = child.stdout.take().expect("piped");
-    let stderr = child.stderr.take().expect("piped");
+        .stderr(Stdio::piped());
+    let mut child = spawn_retrying_busy(&mut command).map_err(Error::Io)?;
+    // Both were configured as piped above, so this only guards against the impossible.
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(Error::Invalid(
+            "kubectl port-forward has no output pipes".into(),
+        ));
+    };
 
     // Report the first "Forwarding from…" line; keep draining so kubectl never blocks on a
     // full pipe (it logs every connection).
@@ -221,10 +263,12 @@ impl Forwards {
         self.items.push((forward, child));
     }
 
+    #[must_use]
     pub fn list(&self) -> Vec<Forward> {
         self.items.iter().map(|(f, _)| f.clone()).collect()
     }
 
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

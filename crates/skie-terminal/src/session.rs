@@ -34,6 +34,11 @@ pub struct Session {
 impl Session {
     /// Creates the exec and attaches to it. Blocks on the engine, so call it off the UI thread.
     /// Output and the closing notice arrive on the returned receiver.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the engine refuses to create the exec (for example, the container is not
+    /// running) or the attach request to start it fails.
     #[allow(
         clippy::indexing_slicing,
         reason = "`n` is the byte count the read just returned, so it is within the buffer"

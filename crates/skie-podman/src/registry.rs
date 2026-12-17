@@ -7,6 +7,7 @@
 
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -46,6 +47,7 @@ impl std::fmt::Debug for RegistryAuth {
 
 impl RegistryAuth {
     /// The value of `X-Registry-Auth`: URL-safe base64 of the Docker `AuthConfig` JSON.
+    #[must_use]
     pub fn header_value(&self) -> String {
         let json = serde_json::json!({
             "username": self.username,
@@ -58,6 +60,7 @@ impl RegistryAuth {
 
 /// Canonical registry host: strips scheme, path and case, and folds Docker Hub's many aliases
 /// into `docker.io`.
+#[must_use]
 pub fn normalize_registry(input: &str) -> String {
     let s = input.trim().to_lowercase();
     let s = s
@@ -74,6 +77,7 @@ pub fn normalize_registry(input: &str) -> String {
 }
 
 /// The registry an image reference lives on (`nginx` -> `docker.io`).
+#[must_use]
 pub fn registry_of(reference: &str) -> String {
     normalize_registry(&qualify_image_ref(reference))
 }
@@ -96,11 +100,13 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
+    #[must_use]
     pub const fn is_official(&self) -> bool {
         !self.official.is_empty()
     }
 
     /// What to pass to a pull: the name, with the tag when the registry reported one.
+    #[must_use]
     pub fn pull_reference(&self) -> String {
         if self.tag.is_empty() {
             self.name.clone()
@@ -133,6 +139,7 @@ pub enum SearchRegistry {
 }
 
 impl SearchRegistry {
+    #[must_use]
     pub const fn host(self) -> &'static str {
         match self {
             Self::DockerHub => "docker.io",
@@ -141,6 +148,7 @@ impl SearchRegistry {
     }
 
     /// The `term` Podman expects: registry-qualified for everything except Docker Hub.
+    #[must_use]
     pub fn term(self, query: &str) -> String {
         let q = query.trim();
         // The user may have typed a qualified term already.
@@ -165,6 +173,11 @@ fn stream_error(body: &[u8]) -> Option<String> {
 
 impl Client {
     /// `GET /libpod/images/search`. `auth` is only needed for private/rate-limited registries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
     pub fn search_images(
         &self,
         registry: SearchRegistry,
@@ -189,6 +202,11 @@ impl Client {
 
     /// Pulls `reference`, sending `auth` as `X-Registry-Auth` when given. Blocks until done.
     /// `tls_verify = false` allows plain-HTTP / self-signed registries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the pull reports an in-band error (as [`Error::Api`]).
     pub fn pull_image_with_auth(
         &self,
         reference: &str,
@@ -203,16 +221,20 @@ impl Client {
         let header = auth.map(RegistryAuth::header_value);
         let headers: Vec<(&str, &str)> = header.iter().map(|h| (AUTH_HEADER, h.as_str())).collect();
         let resp = self.send_with_headers("POST", &target, &headers, None, NETWORK_TIMEOUT)?;
-        match stream_error(&resp.body) {
-            Some(message) => Err(Error::Api {
+        stream_error(&resp.body).map_or(Ok(()), |message| {
+            Err(Error::Api {
                 status: 500,
                 message,
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 
     /// Pushes local image `name` to `destination` (defaults to `name`), authenticating with `auth`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the push reports an in-band error (as [`Error::Api`]).
     pub fn push_image_with_auth(
         &self,
         name: &str,
@@ -225,18 +247,17 @@ impl Client {
             url_encode(name)
         );
         if let Some(dest) = destination {
-            target.push_str(&format!("&destination={}", url_encode(dest)));
+            let _ = write!(target, "&destination={}", url_encode(dest));
         }
         let header = auth.map(RegistryAuth::header_value);
         let headers: Vec<(&str, &str)> = header.iter().map(|h| (AUTH_HEADER, h.as_str())).collect();
         let resp = self.send_with_headers("POST", &target, &headers, None, NETWORK_TIMEOUT)?;
-        match stream_error(&resp.body) {
-            Some(message) => Err(Error::Api {
+        stream_error(&resp.body).map_or(Ok(()), |message| {
+            Err(Error::Api {
                 status: 500,
                 message,
-            }),
-            None => Ok(()),
-        }
+            })
+        })
     }
 }
 
@@ -246,12 +267,27 @@ impl Client {
 
 /// A place that holds secrets, keyed by an account string.
 pub trait SecretStore: Send + Sync {
+    /// Stores `secret` for `account`, replacing any previous one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store cannot save the secret.
     fn set(&self, account: &str, secret: &str) -> Result<()>;
+    /// The secret for `account`, if one is stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store cannot be read; a missing secret is `Ok(None)`.
     fn get(&self, account: &str) -> Result<Option<String>>;
+    /// Removes the secret for `account`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the store cannot delete the secret.
     fn delete(&self, account: &str) -> Result<()>;
 }
 
-fn keychain_error(e: keyring::Error) -> Error {
+fn keychain_error(e: &keyring::Error) -> Error {
     // keyring errors never contain the secret itself.
     Error::Keychain(e.to_string())
 }
@@ -264,23 +300,25 @@ impl SecretStore for KeyringStore {
     fn set(&self, account: &str, secret: &str) -> Result<()> {
         keyring::Entry::new(KEYCHAIN_SERVICE, account)
             .and_then(|e| e.set_password(secret))
-            .map_err(keychain_error)
+            .map_err(|e| keychain_error(&e))
     }
 
     fn get(&self, account: &str) -> Result<Option<String>> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(keychain_error)?;
+        let entry =
+            keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| keychain_error(&e))?;
         match entry.get_password() {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(keychain_error(e)),
+            Err(e) => Err(keychain_error(&e)),
         }
     }
 
     fn delete(&self, account: &str) -> Result<()> {
-        let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(keychain_error)?;
+        let entry =
+            keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| keychain_error(&e))?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(keychain_error(e)),
+            Err(e) => Err(keychain_error(&e)),
         }
     }
 }
@@ -331,6 +369,7 @@ pub struct Credentials<S: SecretStore = KeyringStore> {
 
 impl Credentials<KeyringStore> {
     /// The default location: `$SKIE_HOME/registries.json` or `~/.skie/registries.json`.
+    #[must_use]
     pub fn system() -> Self {
         Self::new(default_index_path(), KeyringStore)
     }
@@ -352,11 +391,21 @@ impl<S: SecretStore> Credentials<S> {
         }
     }
 
+    /// The saved registry logins, without their passwords.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index file exists but cannot be read or is not valid JSON.
     pub fn list(&self) -> Result<Vec<RegistryEntry>> {
         read_index(&self.index)
     }
 
     /// Saves (or replaces) the credential for `registry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] if the registry, username or password is empty; otherwise an
+    /// error if the secret store refuses the password or the index file cannot be read or written.
     pub fn add(&self, registry: &str, username: &str, password: &str) -> Result<RegistryEntry> {
         let registry = normalize_registry(registry);
         let username = username.trim();
@@ -381,6 +430,12 @@ impl<S: SecretStore> Credentials<S> {
         Ok(entry)
     }
 
+    /// Forgets the credential for `registry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the secret store cannot delete the password, or the index file cannot be
+    /// read or written.
     pub fn remove(&self, registry: &str) -> Result<()> {
         let registry = normalize_registry(registry);
         self.store.delete(&registry)?;
@@ -390,6 +445,11 @@ impl<S: SecretStore> Credentials<S> {
     }
 
     /// The credential for `registry`, if one is stored (and its secret still exists).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index file cannot be read or parsed, or the secret store cannot be
+    /// read.
     pub fn auth_for(&self, registry: &str) -> Result<Option<RegistryAuth>> {
         let registry = normalize_registry(registry);
         let Some(entry) = read_index(&self.index)?
@@ -406,6 +466,11 @@ impl<S: SecretStore> Credentials<S> {
     }
 
     /// The credential for the registry an image reference points at.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index file cannot be read or parsed, or the secret store cannot be
+    /// read.
     pub fn auth_for_reference(&self, reference: &str) -> Result<Option<RegistryAuth>> {
         self.auth_for(&registry_of(reference))
     }

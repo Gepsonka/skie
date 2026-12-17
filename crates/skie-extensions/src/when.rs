@@ -39,6 +39,7 @@ impl Value {
 pub struct Context(BTreeMap<String, Value>);
 
 impl Context {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -68,6 +69,12 @@ pub struct When {
 }
 
 impl When {
+    /// Parses a `when` clause.
+    ///
+    /// # Errors
+    ///
+    /// A [`ParseError`] with the position of the first unexpected character or token, or of an
+    /// unterminated expression.
     pub fn parse(source: &str) -> Result<Self, ParseError> {
         let tokens = tokenize(source)?;
         let mut parser = Parser {
