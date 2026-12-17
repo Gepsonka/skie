@@ -52,10 +52,10 @@ impl LogView {
     }
 
     pub fn line(&self, ix: usize) -> String {
-        match self.lines.get(ix) {
-            Some(l) => l.clone(),
-            None => strip_ansi(&String::from_utf8_lossy(&self.partial)),
-        }
+        self.lines.get(ix).map_or_else(
+            || strip_ansi(&String::from_utf8_lossy(&self.partial)),
+            Clone::clone,
+        )
     }
 
     /// Index of the longest row, or `None` when empty.

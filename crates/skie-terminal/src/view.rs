@@ -7,8 +7,8 @@
 
 use futures::StreamExt as _;
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardItem, Context, Element, ElementId, Entity, FocusHandle,
-    Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
+    App, BorderStyle, Bounds, ClipboardItem, Context, Edges, Element, ElementId, Entity,
+    FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
     ScrollWheelEvent, SharedString, StrikethroughStyle, Style, Styled as _, Task, TextRun,
@@ -25,6 +25,28 @@ use crate::{
 const FONT_FAMILY: &str = crate::MONO_FONT;
 const FONT_SIZE: f32 = 12.5;
 const PADDING: f32 = 8.0;
+
+/// A grid dimension as `u16`, the type the TTY size uses; grids never get anywhere near that big.
+fn grid_u16(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
+/// A cell count or index as `f32`, for pixel maths. Goes through `u16` (see [`grid_u16`]) so the
+/// conversion is lossless.
+fn cells_f32(n: usize) -> f32 {
+    f32::from(grid_u16(n))
+}
+
+/// How many whole cells of size `cell` fit in `len` pixels.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "flooring a pixel quotient to a cell count is the point; `as` saturates, and \
+              callers clamp the result to the grid"
+)]
+fn whole_cells(len: f32, cell: f32) -> usize {
+    (len / cell) as usize
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
@@ -58,7 +80,7 @@ impl TerminalView {
         client: Client,
         container: impl Into<String>,
         palette: Palette,
-        cx: &mut Context<'_, Self>,
+        cx: &Context<'_, Self>,
     ) -> Self {
         Self {
             client,
@@ -78,6 +100,7 @@ impl TerminalView {
 
     /// The visible screen as text, one line per row with trailing blanks trimmed. For tests and
     /// accessibility tooling; the view paints from the same grid.
+    #[must_use]
     pub fn screen_text(&self) -> String {
         let snapshot = self.emu.snapshot();
         (0..self.emu.rows())
@@ -87,6 +110,7 @@ impl TerminalView {
     }
 
     /// Whether the shell session has ended (or never could start).
+    #[must_use]
     pub fn is_closed(&self) -> bool {
         self.state == State::Closed
     }
@@ -97,7 +121,7 @@ impl TerminalView {
         if resized {
             self.emu.resize(cols, rows);
             if let Some(session) = &self.session {
-                session.resize(cols as u16, rows as u16);
+                session.resize(grid_u16(cols), grid_u16(rows));
             }
         }
         if self.state == State::Idle {
@@ -108,9 +132,9 @@ impl TerminalView {
         }
     }
 
-    fn connect(&mut self, cx: &mut Context<'_, Self>) {
+    fn connect(&mut self, cx: &Context<'_, Self>) {
         self.state = State::Connecting;
-        let (cols, rows) = (self.emu.cols() as u16, self.emu.rows() as u16);
+        let (cols, rows) = (grid_u16(self.emu.cols()), grid_u16(self.emu.rows()));
         let (client, container) = (self.client.clone(), self.container.clone());
         self.session_task = Some(cx.spawn(async move |this, cx| {
             let started = cx
@@ -135,7 +159,7 @@ impl TerminalView {
                     this.state = State::Running;
                     // The window may have been resized while connecting.
                     if let Some(s) = &this.session {
-                        s.resize(this.emu.cols() as u16, this.emu.rows() as u16);
+                        s.resize(grid_u16(this.emu.cols()), grid_u16(this.emu.rows()));
                     }
                     cx.notify();
                 })
@@ -192,12 +216,12 @@ impl TerminalView {
         self.emu.scroll_to_bottom();
     }
 
-    fn reconnect(&mut self, cx: &mut Context<'_, Self>) {
+    fn reconnect(&mut self, cx: &Context<'_, Self>) {
         self.session = None;
         self.connect(cx);
     }
 
-    fn send(&mut self, bytes: Vec<u8>) {
+    fn send(&self, bytes: Vec<u8>) {
         if let Some(s) = &self.session {
             s.write(bytes);
         }
@@ -253,8 +277,8 @@ impl TerminalView {
         let x = f32::from(pos.x - self.origin.x).max(0.0);
         let y = f32::from(pos.y - self.origin.y).max(0.0);
         let (cw, ch) = (f32::from(w), f32::from(h));
-        let col = (x / cw) as usize;
-        let row = (y / ch) as usize;
+        let col = whole_cells(x, cw);
+        let row = whole_cells(y, ch);
         (
             col.min(self.emu.cols() - 1),
             row.min(self.emu.rows() - 1),
@@ -266,11 +290,16 @@ impl TerminalView {
         let line_height = self.cell.1;
         let dy = f32::from(ev.delta.pixel_delta(line_height).y) / f32::from(line_height);
         self.scroll_remainder += dy;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the whole-line part of a scroll delta; `as` saturates on absurd values"
+        )]
         let lines = self.scroll_remainder.trunc() as i32;
         if lines == 0 {
             return;
         }
-        self.scroll_remainder -= lines as f32;
+        // Keep the fractional part for the next event (`fract` is `self - self.trunc()`).
+        self.scroll_remainder = self.scroll_remainder.fract();
         let modes = self.emu.modes();
         if modes.alt_screen && modes.alternate_scroll {
             // Full-screen programs (less, vim) have no scrollback: translate to arrow keys.
@@ -441,8 +470,8 @@ impl Element for TerminalElement {
             .advance(font_id, font_size, 'm')
             .map_or(px(7.5), |s| s.width);
         let cell_h = (font_size * 1.32).round();
-        let cols = ((f32::from(bounds.size.width) / f32::from(cell_w)) as usize).max(2);
-        let rows = ((f32::from(bounds.size.height) / f32::from(cell_h)) as usize).max(1);
+        let cols = whole_cells(f32::from(bounds.size.width), f32::from(cell_w)).max(2);
+        let rows = whole_cells(f32::from(bounds.size.height), f32::from(cell_h)).max(1);
         let origin = bounds.origin;
         self.view.update(cx, |view, cx| {
             view.cell = (cell_w, cell_h);
@@ -485,7 +514,7 @@ impl Element for TerminalElement {
         }
 
         for row in 0..snap.rows {
-            let y = prepaint.origin.y + ch * row as f32;
+            let y = prepaint.origin.y + ch * cells_f32(row);
             let cells = &snap.cells[row * snap.cols..(row + 1) * snap.cols];
 
             // Backgrounds: merge runs of equal colour into one quad.
@@ -498,8 +527,8 @@ impl Element for TerminalElement {
                 }
                 if bg != default_bg {
                     let b = Bounds {
-                        origin: point(prepaint.origin.x + cw * start as f32, y),
-                        size: size(cw * (col - start) as f32, ch),
+                        origin: point(prepaint.origin.x + cw * cells_f32(start), y),
+                        size: size(cw * cells_f32(col - start), ch),
                     };
                     window.paint_quad(fill(b, to_hsla(bg)));
                 }
@@ -539,7 +568,7 @@ impl Element for TerminalElement {
                     Some(if wide { cw * 2.0 } else { cw }),
                 );
                 let _ = shaped.paint(
-                    point(prepaint.origin.x + cw * start as f32, y),
+                    point(prepaint.origin.x + cw * cells_f32(start), y),
                     ch,
                     window,
                     cx,
@@ -550,15 +579,18 @@ impl Element for TerminalElement {
         if let Some(cur) = snap.cursor {
             let b = Bounds {
                 origin: point(
-                    prepaint.origin.x + cw * cur.col as f32,
-                    prepaint.origin.y + ch * cur.row as f32,
+                    prepaint.origin.x + cw * cells_f32(cur.col),
+                    prepaint.origin.y + ch * cells_f32(cur.row),
                 ),
                 size: size(cw, ch),
             };
             let color = to_hsla(palette.cursor);
             match (cur.shape, prepaint.focused) {
                 (Cursor::Block, false) => {
-                    window.paint_quad(outline(b, color, BorderStyle::Solid));
+                    // gpui's `outline` is 1px; Skie draws every outline at 2px.
+                    let mut ring = outline(b, color, BorderStyle::Solid);
+                    ring.border_widths = Edges::all(px(2.));
+                    window.paint_quad(ring);
                 }
                 (Cursor::Block, true) => {}
                 (Cursor::Underline, _) => window.paint_quad(fill(

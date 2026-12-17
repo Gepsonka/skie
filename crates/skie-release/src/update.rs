@@ -2,15 +2,15 @@
 //!
 //! The check is a single `GET https://api.github.com/repos/<repo>/releases/latest`, performed by
 //! shelling out to `curl` (present on macOS, every mainstream Linux, and Windows 10+), which
-//! avoids bundling a TLS stack just for one request. The result only drives a notice in the UI;
-//! Skie never downloads or installs the update itself.
+//! avoids bundling a TLS stack just for one request. The result drives a notice in the UI and,
+//! when automatic updates are on, [`crate::autoupdate`], which downloads and installs it.
 
 use std::{cmp::Ordering, process::Command};
 
 use serde::Deserialize;
 
 /// Repository the releases API is queried for. Override with `SKIE_UPDATE_REPO=owner/name`.
-pub const DEFAULT_REPO: &str = "skie-app/skie";
+pub const DEFAULT_REPO: &str = "Gepsonka/skie";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -18,6 +18,15 @@ pub struct UpdateInfo {
     pub version: String,
     /// Human-facing release page.
     pub url: String,
+    /// Files attached to the release (installers, `SHA256SUMS.txt` and its signature).
+    pub assets: Vec<Asset>,
+}
+
+/// One file attached to a release.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    pub browser_download_url: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,6 +35,12 @@ pub enum UpdateError {
     Request(String),
     /// The response was not a release object.
     Parse(String),
+    /// This installation cannot be updated automatically (or the release lacks its installer).
+    Unsupported(String),
+    /// The download could not be proven to come from the release workflow.
+    Verify(String),
+    /// The verified installer could not be applied.
+    Install(String),
 }
 
 impl std::fmt::Display for UpdateError {
@@ -33,6 +48,9 @@ impl std::fmt::Display for UpdateError {
         match self {
             Self::Request(e) => write!(f, "update check failed: {e}"),
             Self::Parse(e) => write!(f, "unexpected release response: {e}"),
+            Self::Unsupported(e) => write!(f, "cannot update automatically: {e}"),
+            Self::Verify(e) => write!(f, "update rejected: {e}"),
+            Self::Install(e) => write!(f, "update failed: {e}"),
         }
     }
 }
@@ -47,21 +65,21 @@ struct Release {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
 }
 
 /// Asks GitHub whether a release newer than `current` (e.g. `env!("CARGO_PKG_VERSION")`) exists.
 /// Blocking: call it from a background thread/executor.
+///
+/// # Errors
+///
+/// [`UpdateError::Request`] if `curl` cannot be run or the request fails (network error,
+/// timeout, or an HTTP error status); [`UpdateError::Parse`] if the response is not a release.
 pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let repo = std::env::var("SKIE_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_owned());
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let mut curl = Command::new("curl");
-    #[cfg(windows)]
-    {
-        // Skie has no console in release builds; do not let curl open one.
-        use std::os::windows::process::CommandExt as _;
-        curl.creation_flags(0x0800_0000);
-    }
-    let output = curl
+    let output = curl()
         .args([
             "--silent",
             "--show-error",
@@ -85,7 +103,27 @@ pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError
     newer_release(&output.stdout, current)
 }
 
+/// A `curl` command that never opens a console window on Windows.
+pub(crate) fn curl() -> Command {
+    #[cfg_attr(
+        not(windows),
+        expect(unused_mut, reason = "only Windows adjusts the command")
+    )]
+    let mut curl = Command::new("curl");
+    #[cfg(windows)]
+    {
+        // Skie has no console in release builds; do not let curl open one.
+        use std::os::windows::process::CommandExt as _;
+        curl.creation_flags(0x0800_0000);
+    }
+    curl
+}
+
 /// Pure half of the check: decide from a releases API body whether it announces a newer version.
+///
+/// # Errors
+///
+/// [`UpdateError::Parse`] if `body` is not a GitHub release JSON object.
 pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, UpdateError> {
     let release: Release =
         serde_json::from_slice(body).map_err(|e| UpdateError::Parse(e.to_string()))?;
@@ -97,12 +135,14 @@ pub fn newer_release(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, U
         (compare_versions(&version, current) == Ordering::Greater).then_some(UpdateInfo {
             version,
             url: release.html_url,
+            assets: release.assets,
         }),
     )
 }
 
 /// Compares dotted numeric versions (`1.2.10 > 1.2.9`); a pre-release suffix (`-rc1`) sorts
 /// before the plain release, and non-numeric components count as 0.
+#[must_use]
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     fn split(v: &str) -> (Vec<u64>, bool) {
         let v = v.trim().trim_start_matches('v');
@@ -155,6 +195,15 @@ mod tests {
         assert_eq!(info.url, "https://example.test/r/v0.2.0");
         assert_eq!(newer_release(body, "0.2.0").unwrap(), None);
         assert_eq!(newer_release(body, "0.3.0").unwrap(), None);
+    }
+
+    #[test]
+    fn keeps_the_release_assets() {
+        let body = br#"{"tag_name":"v0.2.0","html_url":"u","assets":[
+            {"name":"SHA256SUMS.txt","browser_download_url":"https://example.test/SHA256SUMS.txt"}]}"#;
+        let info = newer_release(body, "0.1.0").unwrap().unwrap();
+        assert_eq!(info.assets.len(), 1);
+        assert_eq!(info.assets[0].name, "SHA256SUMS.txt");
     }
 
     #[test]

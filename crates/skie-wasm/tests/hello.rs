@@ -80,7 +80,7 @@ fn activate_registers_commands_status_and_provider() {
             "{expected} in {names:?}"
         );
     }
-    let calls = calls.lock().unwrap();
+    let calls = calls.lock().unwrap().clone();
     assert!(
         calls
             .iter()
@@ -166,7 +166,7 @@ fn invalid_components_fail_to_load() {
 fn tray_items_reach_the_host_with_the_id_as_default_command() {
     let (mut ext, calls) = load();
     ext.activate().unwrap();
-    let calls = calls.lock().unwrap();
+    let calls = calls.lock().unwrap().clone();
     let tray: Vec<_> = calls.iter().filter(|(n, _)| n == "trayItem").collect();
     assert_eq!(tray.len(), 2);
     assert_eq!(tray[0].1["id"], "hello-wasm.say");
@@ -184,7 +184,7 @@ fn configuration_changes_are_delivered_to_the_guest() {
     ext.configuration_changed("unrelated.key").unwrap();
     assert!(calls.lock().unwrap().is_empty());
     ext.configuration_changed("hello-wasm.greeting").unwrap();
-    let calls = calls.lock().unwrap();
+    let calls = calls.lock().unwrap().clone();
     assert!(
         calls
             .iter()

@@ -22,13 +22,13 @@ futures = "0.3"
 gpui.workspace = true
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"
-dirs = "5"
+dirs = "6"
 serde.workspace = true
 serde_json.workspace = true
 skie-extensions = { version = "0.1.0", path = "../skie-extensions" }
 skie-kube.workspace = true
 skie-podman.workspace = true
-skie-quadlet = { path = "../skie-quadlet" }
+skie-quadlet.workspace = true
 skie-release = { version = "0.1.0", path = "../skie-release" }
 skie-terminal = { path = "../skie-terminal" }
 

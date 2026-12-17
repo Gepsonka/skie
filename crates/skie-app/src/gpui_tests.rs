@@ -21,7 +21,9 @@ use crate::{
     app::{Page, Route},
     engine::Connection,
     tasks::TaskState,
-    test_support::{FakePodman, Harness, connected_engine, init_app, open_skie, wait_until},
+    test_support::{
+        FakePodman, Harness, connected_engine, init_app, open_skie, open_skie_first_run, wait_until,
+    },
 };
 
 const WEB: &str = "aaaaaaaaaaaa0000";
@@ -805,6 +807,55 @@ async fn selecting_rows_shows_the_bulk_bar_and_removes_them(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn a_fresh_settings_file_opens_the_setup_screen_until_continue(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie_first_run(cx, &fake);
+    assert_eq!(route(&h, &mut vcx), Route::Setup);
+    assert!(!cx.read(|cx| crate::settings::get(cx).setup_done));
+
+    // The checks run in the background and fill the list, optional items included.
+    wait_until(cx, "setup checks to finish", |cx| {
+        h.skie
+            .read_with(cx, |s, _| s.setup.checks.is_some() && !s.setup.checking)
+    });
+    let checks = h
+        .skie
+        .read_with(&vcx, |s, _| s.setup.checks.clone().unwrap());
+    let ids: Vec<_> = checks.iter().map(|c| c.id).collect();
+    assert_eq!(
+        ids,
+        ["podman", "engine", "quadlets", "compose", "kubernetes"]
+    );
+    assert!(
+        checks
+            .iter()
+            .filter(|c| c.optional)
+            .all(|c| c.id != "podman")
+    );
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("setup-row-kubernetes").is_some());
+    assert!(vcx.debug_bounds("setup-summary").is_some());
+
+    click(&mut vcx, "setup-continue");
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Dashboard));
+    assert!(cx.read(|cx| crate::settings::get(cx).setup_done));
+}
+
+#[gpui::test]
+async fn setup_can_be_run_again_from_settings(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    // Settings that finished setup open on the startup page.
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Dashboard));
+    go(&h, &mut vcx, Route::Page(Page::Settings));
+    // The button sits near the bottom of the page: make the window tall enough to show it.
+    vcx.simulate_resize(gpui::size(gpui::px(1180.), gpui::px(2400.)));
+    vcx.run_until_parked();
+    click(&mut vcx, "settings-run-setup");
+    assert_eq!(route(&h, &mut vcx), Route::Setup);
+}
+
+#[gpui::test]
 async fn appearance_choice_updates_the_settings(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
@@ -906,7 +957,7 @@ async fn an_unnamed_pod_is_rejected(cx: &mut TestAppContext) {
     let (h, mut vcx) = open_skie(cx, &fake);
     go(&h, &mut vcx, Route::PodCreate);
     h.skie
-        .update_in(&mut vcx, super::app::Skie::submit_pod_create);
+        .update_in(&mut vcx, |s, window, cx| s.submit_pod_create(window, cx));
     vcx.run_until_parked();
     assert!(!fake.saw("POST /libpod/pods/create"));
 }
@@ -1686,6 +1737,7 @@ async fn deleting_from_the_pod_page_removes_it_and_returns_to_the_list(cx: &mut 
 
 // ---- Window chrome ---------------------------------------------------------------------------
 
+// Not on macOS, where the system draws the traffic lights instead.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
 async fn title_bar_offers_minimise_maximise_and_close(cx: &mut TestAppContext) {

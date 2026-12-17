@@ -52,6 +52,12 @@ fn runtime_err(e: impl std::fmt::Display) -> Error {
 /// The host side of the bridge. `name` and the JSON shapes match the JS bridge in
 /// `skie-extensions` (`log`, `message`, `registerCommand`, `statusBar`, `listContainers`, …).
 pub trait HostApi: Send {
+    /// Handles one guest call.
+    ///
+    /// # Errors
+    ///
+    /// The message to hand back to the guest when the call fails (unknown `name`, bad `args`,
+    /// or the operation itself failing).
     fn call(&self, name: &str, args: Value) -> Result<Value, String>;
 }
 
@@ -62,6 +68,11 @@ pub struct WasmRuntime {
 }
 
 impl WasmRuntime {
+    /// Creates the engine, with fuel metering on.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if wasmtime rejects the configuration (e.g. an unsupported host).
     pub fn new() -> Result<Self, Error> {
         let mut config = Config::new();
         config.consume_fuel(true);
@@ -70,11 +81,21 @@ impl WasmRuntime {
     }
 
     /// Compiles the component at `path` and instantiates it (without activating).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] if the file cannot be read; otherwise as for [`Self::load_bytes`].
     pub fn load(&self, path: &Path, host: Box<dyn HostApi>) -> Result<WasmExtension, Error> {
         let bytes = std::fs::read(path).map_err(|e| Error::Io(path.display().to_string(), e))?;
         self.load_bytes(&bytes, host)
     }
 
+    /// Compiles and instantiates a component from its bytes (without activating).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if `bytes` is not a valid component, it imports something the host
+    /// does not provide, or instantiation fails.
     pub fn load_bytes(&self, bytes: &[u8], host: Box<dyn HostApi>) -> Result<WasmExtension, Error> {
         let component = Component::new(&self.engine, bytes).map_err(runtime_err)?;
         let mut linker = Linker::<Ctx>::new(&self.engine);
@@ -111,6 +132,11 @@ impl WasmExtension {
         let _ = self.store.set_fuel(FUEL_PER_CALL);
     }
 
+    /// Calls the guest's `activate`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory), or [`Error::Guest`] with the message the extension returned.
     pub fn activate(&mut self) -> Result<(), Error> {
         self.refuel();
         self.instance
@@ -125,6 +151,10 @@ impl WasmExtension {
     }
 
     /// Runs a registered command. `args_json` is a JSON array of arguments.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory), or [`Error::Guest`] with the message the extension returned.
     pub fn execute_command(&mut self, id: &str, args_json: &str) -> Result<(), Error> {
         self.refuel();
         self.instance
@@ -134,6 +164,10 @@ impl WasmExtension {
     }
 
     /// Starts or stops a provider (`action` is `start` or `stop`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory), or [`Error::Guest`] with the message the extension returned.
     pub fn provider_lifecycle(&mut self, provider_id: &str, action: &str) -> Result<(), Error> {
         self.refuel();
         self.instance
@@ -143,6 +177,10 @@ impl WasmExtension {
     }
 
     /// Tells the guest that configuration key `key` changed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory).
     pub fn configuration_changed(&mut self, key: &str) -> Result<(), Error> {
         self.refuel();
         self.instance

@@ -1,0 +1,5 @@
+# skie-tui release signing public key: base64 of the 32 raw Ed25519 public key bytes.
+# Releases sign SHA256SUMS.txt with the matching private key (repository secret
+# SKIE_TUI_UPDATE_SIGNING_KEY); skie-tui only installs updates whose checksums verify against
+# this key. Until a key is added below, self-update is disabled (the update notice still works).
+# How to create one: README.md, "Updates".

@@ -11,6 +11,11 @@ use crate::{
 impl Client {
     /// Exports an image as an uncompressed `docker-archive` tar, held in memory. Meant for small
     /// images such as extension bundles; the call can take a while for big ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status. The 300 s timeout also applies.
     pub fn save_image(&self, reference: &str) -> Result<Vec<u8>> {
         let reference = qualify_image_ref(reference);
         let resp = self.send_with_timeout(

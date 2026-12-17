@@ -59,7 +59,8 @@ impl Skie {
                         )
                     };
                     if !failed.is_empty() {
-                        msg.push_str(&format!(" Failed: {}", failed.join("; ")));
+                        msg.push_str(" Failed: ");
+                        msg.push_str(&failed.join("; "));
                     }
                     this.res.notice = Some(msg);
                     cx.notify();
@@ -212,7 +213,7 @@ impl Skie {
             &[(ResTab::Summary, "Summary"), (ResTab::Inspect, "Inspect")],
         );
         let body = if self.res.tab == ResTab::Inspect {
-            self.text_panel(
+            Self::text_panel(
                 cx,
                 "vol-inspect",
                 &self.res.inspect,
@@ -310,7 +311,7 @@ impl Skie {
         )
     }
 
-    pub fn submit_volume_create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub fn submit_volume_create(&self, window: &Window, cx: &mut Context<'_, Self>) {
         let Some(form) = &self.res.volume_form else {
             return;
         };

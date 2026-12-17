@@ -60,7 +60,7 @@ pub struct Extensions {
 }
 
 impl Extensions {
-    pub fn new(engine: EngineProvider, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(engine: EngineProvider, cx: &Context<'_, Self>) -> Self {
         let dir = default_extensions_dir();
         let (host, events) = ExtensionHost::start(dir.clone(), engine);
         let task = Self::drain_events(events, cx);
@@ -97,7 +97,7 @@ impl Extensions {
     }
 
     /// Polls the host's event channel; cheap (a non-blocking `try_recv` every 150 ms).
-    fn drain_events(events: Receiver<HostEvent>, cx: &mut Context<'_, Self>) -> Task<()> {
+    fn drain_events(events: Receiver<HostEvent>, cx: &Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
                 let mut batch = Vec::new();

@@ -1,14 +1,32 @@
 name: Release
 
-# Push a tag like v0.2.0 to build every artifact and attach it to a GitHub release.
-# Pushing the tag is the only trigger; nothing is published from branches or pull requests.
-# Signing/notarization secrets are optional: without them macOS artifacts are ad-hoc signed.
-# See packaging/README.md for the secret names.
+# Push a tag like v0.2.0 to build every installer and attach it to a GitHub release:
+#   macOS    Skie-<v>-universal.dmg (drag to Applications) and Skie-<v>-universal.pkg (installer)
+#   Linux    .deb, .rpm and .AppImage for x86_64 and aarch64
+#   Windows  Skie-<v>-x86_64.msi
+# The tag must match the version in Cargo.toml ([workspace.package]); a tag with a hyphen
+# (v0.2.0-rc.1) makes a prerelease. Pushing the tag is the only trigger that publishes anything.
+# Pull requests that touch packaging, and manual runs (workflow_dispatch), are dry runs: they
+# build and upload every installer as a workflow artifact and create no release.
+# Signing/notarization secrets are optional: without them macOS artifacts are ad-hoc signed,
+# the .pkg and the .msi are unsigned. SKIE_UPDATE_SIGNING_KEY signs SHA256SUMS.txt for automatic
+# updates. See packaging/README.md for the secret names.
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:   # dry run: builds and uploads workflow artifacts, creates no release
+  # Packaging changes are proven by building every installer in the pull request (no release).
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "packaging/**"
+      - "crates/skie-app/wix/**"
+      - "crates/skie-app/build.rs"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -17,80 +35,100 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  macos:
-    runs-on: macos-latest
+  version:
+    runs-on: ubicloud-standard-2
+    outputs:
+      version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - id: v
+        name: Read the version and check it against the tag
+        run: |
+          # shellcheck source=/dev/null
+          source packaging/lib.sh
+          version="$(skie_version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+          echo "Building Skie $version"
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+      APPLE_INSTALLER_CERTIFICATE: ${{ secrets.APPLE_INSTALLER_CERTIFICATE }}
+      APPLE_INSTALLER_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERTIFICATE_PASSWORD }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      - name: Write the notarization API key
+        run: |
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          fi
       - name: Build universal Skie.app
         run: ARCH=universal packaging/macos/build-app.sh
       - name: Sign and notarize the app
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: packaging/macos/sign-notarize.sh app
+      - name: Build, sign and notarize the disk image
         run: |
-          if [ -n "$APPLE_API_KEY_P8" ]; then
-            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
-            printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
-          fi
-          packaging/macos/sign-notarize.sh app
-      - name: Build, sign and notarize the DMG
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: |
-          if [ -n "$APPLE_API_KEY_P8" ]; then
-            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
-            printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
-          fi
           packaging/macos/make-dmg.sh
           packaging/macos/sign-notarize.sh dmg
-      - uses: actions/upload-artifact@v4
+      - name: Build, sign and notarize the installer package
+        run: |
+          packaging/macos/make-pkg.sh
+          packaging/macos/sign-notarize.sh pkg
+      - name: Remove the notarization API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*.pkg
           if-no-files-found: error
 
   linux:
     name: linux (${{ matrix.arch }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: ubicloud-standard-8-ubuntu-2204
             appimagetool: appimagetool-x86_64.AppImage
           - arch: aarch64
-            runner: ubuntu-22.04-arm
+            runner: ubicloud-standard-8-arm-ubuntu-2204
             appimagetool: appimagetool-aarch64.AppImage
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config clang curl \
+            build-essential pkg-config clang curl rpm \
             libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
             libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev libzstd-dev
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
       - name: Install nfpm and appimagetool
@@ -104,12 +142,23 @@ jobs:
           echo "$HOME/bin" >> "$GITHUB_PATH"
       - name: Build .deb and .rpm
         run: packaging/linux/build-packages.sh
+      - name: Check the packages
+        run: |
+          # grep -c reads all of its input, so the producer never dies of SIGPIPE under pipefail.
+          for deb in dist/*.deb; do
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb" | grep -c ' \./usr/bin/skie$' >/dev/null
+          done
+          for rpm in dist/*.rpm; do
+            rpm -qip "$rpm"
+            rpm -qlp "$rpm" | grep -cx '/usr/bin/skie' >/dev/null
+          done
       - name: Build AppImage
         env:
           SKIP_BUILD: "1"
           APPIMAGE_EXTRACT_AND_RUN: "1"   # runners have no FUSE
         run: packaging/linux/build-appimage.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
           path: |
@@ -118,20 +167,46 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
-  # The named-pipe transport is in and the app runs on Windows, but the MSI itself (cargo-wix, WiX 3)
-  # has not been built end to end yet. Enable the job by setting the repository variable
-  # SKIE_BUILD_WINDOWS=true once a dry run (workflow_dispatch) produces a good installer.
   windows:
-    if: ${{ vars.SKIE_BUILD_WINDOWS == 'true' }}
+    needs: version
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo install cargo-wix --locked
-      - run: ./packaging/windows/build-msi.ps1
+      - name: Install the WiX 3 toolset and cargo-wix
         shell: pwsh
-      - uses: actions/upload-artifact@v4
+        run: |
+          # cargo-wix drives WiX 3 (candle/light); newer runner images no longer ship it.
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            choco install wixtoolset --version 3.14.1 --no-progress -y
+          }
+          $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3*" -Directory |
+            Sort-Object Name | Select-Object -Last 1
+          if (-not $wix) { throw 'WiX 3 toolset not found after install' }
+          "WIX=$($wix.FullName)\" >> $env:GITHUB_ENV
+          "$($wix.FullName)\bin" >> $env:GITHUB_PATH
+          cargo install cargo-wix --version 0.3.9 --locked
+      - name: Build the MSI
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./packaging/windows/build-msi.ps1
+      - name: Check the MSI
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem dist\*.msi | Select-Object -First 1
+          if (-not $msi) { throw 'no MSI in dist' }
+          # An administrative install unpacks the MSI without installing it: proves it is valid
+          # and actually carries skie.exe.
+          $out = Join-Path $env:RUNNER_TEMP 'msi-extract'
+          $p = Start-Process msiexec.exe -ArgumentList '/a', "`"$($msi.FullName)`"", '/qn', "TARGETDIR=`"$out`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a failed with $($p.ExitCode)" }
+          $exe = Get-ChildItem $out -Recurse -Filter skie.exe | Select-Object -First 1
+          if (-not $exe) { throw 'skie.exe is not in the MSI' }
+          Write-Host "MSI OK: $($msi.Name) carries $($exe.FullName)"
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist/*.msi
@@ -139,24 +214,61 @@ jobs:
 
   publish:
     # Only for real tag pushes; manual dry runs stop at the workflow artifacts above.
-    needs: [macos, linux, windows]
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.macos.result == 'success' && needs.linux.result == 'success' && needs.windows.result != 'failure' }}
-    runs-on: ubuntu-latest
+    needs: [version, macos, linux, windows]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubicloud-standard-2
     permissions:
       contents: write   # create the release and upload assets
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: crates/skie-release/update-key.pub
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
       - name: Checksums
         working-directory: artifacts
         run: sha256sum -- * > SHA256SUMS.txt
+      - name: Sign the checksums for automatic updates
+        env:
+          SKIE_UPDATE_SIGNING_KEY: ${{ secrets.SKIE_UPDATE_SIGNING_KEY }}
+        run: |
+          # The app installs an update only if SHA256SUMS.txt carries a valid Ed25519 signature
+          # from the key whose public half is compiled in (crates/skie-release/update-key.pub).
+          pub="$(grep -v '^#' crates/skie-release/update-key.pub | tr -d '[:space:]' || true)"
+          if [ -z "$SKIE_UPDATE_SIGNING_KEY" ]; then
+            if [ -n "$pub" ]; then
+              echo "::error::update-key.pub has a key but the SKIE_UPDATE_SIGNING_KEY secret is missing"
+              exit 1
+            fi
+            echo "::warning::no SKIE_UPDATE_SIGNING_KEY: this release cannot be installed by automatic updates"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SKIE_UPDATE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in artifacts/SHA256SUMS.txt -out "$RUNNER_TEMP/sig.bin"
+          base64 -w0 "$RUNNER_TEMP/sig.bin" > artifacts/SHA256SUMS.txt.sig
+          # Prove the signature verifies with the public key the app ships, before publishing.
+          if [ -z "$pub" ]; then
+            echo "::error::SKIE_UPDATE_SIGNING_KEY is set but crates/skie-release/update-key.pub has no key"
+            exit 1
+          fi
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$pub" | base64 -d; } \
+            > "$RUNNER_TEMP/pub.der"
+          openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -rawin \
+            -in artifacts/SHA256SUMS.txt -sigfile "$RUNNER_TEMP/sig.bin"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" artifacts/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Skie ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+            --title "Skie $VERSION" \
+            --generate-notes \
+            "${prerelease[@]}"

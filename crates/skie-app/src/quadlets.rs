@@ -146,7 +146,7 @@ impl QuadletsView {
         Backend::detect(running)
     }
 
-    fn shell(&self, backend: Backend, cx: &Context<'_, Self>) -> Arc<dyn Shell> {
+    fn shell(backend: Backend, cx: &Context<'_, Self>) -> Arc<dyn Shell> {
         #[cfg(test)]
         if let Some(o) = cx.try_global::<ShellOverride>() {
             return Arc::clone(&o.0);
@@ -158,16 +158,16 @@ impl QuadletsView {
     /// Runs `work` against the quadlets on a background thread. `done` is skipped if the backend
     /// changed in the meantime.
     fn spawn<T: Send + 'static>(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        &self,
+        window: &Window,
+        cx: &Context<'_, Self>,
         work: impl FnOnce(Quadlets<Dyn>) -> skie_quadlet::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<'_, Self>) + 'static,
     ) {
         let Some(backend) = self.backend(cx) else {
             return;
         };
-        let shell = self.shell(backend, cx);
+        let shell = Self::shell(backend, cx);
         let epoch = self.epoch;
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -186,7 +186,7 @@ impl QuadletsView {
     }
 
     /// Loads the list the first time the page is shown, and again if the backend changed.
-    fn ensure_loaded(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn ensure_loaded(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let backend = self.backend(cx);
         if backend != self.loaded_for {
             self.loaded_for.clone_from(&backend);
@@ -200,7 +200,7 @@ impl QuadletsView {
         }
     }
 
-    fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn refresh(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         self.loading = true;
         self.spawn(
             window,
@@ -217,7 +217,7 @@ impl QuadletsView {
     /// Runs a mutating action, reports the outcome and refreshes the list.
     fn mutate(
         &mut self,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
         ok_message: String,
         work: impl FnOnce(Quadlets<Dyn>) -> skie_quadlet::Result<()> + Send + 'static,
@@ -291,7 +291,7 @@ impl QuadletsView {
         cx.notify();
     }
 
-    fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn set_tab(&mut self, tab: Tab, window: &Window, cx: &mut Context<'_, Self>) {
         let Mode::Edit { unit, .. } = self.mode.clone() else {
             return;
         };
@@ -307,9 +307,9 @@ impl QuadletsView {
     }
 
     fn load_detail(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        &self,
+        window: &Window,
+        cx: &Context<'_, Self>,
         work: impl FnOnce(Quadlets<Dyn>) -> skie_quadlet::Result<String> + Send + 'static,
     ) {
         let tab = self.tab;
@@ -326,7 +326,7 @@ impl QuadletsView {
         self.editor.read(cx).value().to_string()
     }
 
-    fn create(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn create(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let base = self.name.read(cx).value().trim().to_owned();
         let file = format!("{base}.{}", self.create_kind.ext());
         if let Err(e) = model::validate_name(&file) {
@@ -357,7 +357,7 @@ impl QuadletsView {
         );
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn save(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let Mode::Edit { name, .. } = self.mode.clone() else {
             return;
         };
@@ -375,12 +375,11 @@ impl QuadletsView {
             move |q| {
                 q.save(&name, &text, false)?;
                 // Surface what Podman's generator thinks of it.
-                match q.diagnostics(&name)?.first() {
-                    Some(problem) => Err(skie_quadlet::Error::Failed(format!(
+                q.diagnostics(&name)?.first().map_or(Ok(()), |problem| {
+                    Err(skie_quadlet::Error::Failed(format!(
                         "Saved, but Podman reports: {problem}"
-                    ))),
-                    None => Ok(()),
-                }
+                    )))
+                })
             },
             |_, _, _| {},
         );
@@ -390,7 +389,7 @@ impl QuadletsView {
         &mut self,
         q: &Quadlet,
         action: UnitAction,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
         let unit = q.unit_name.clone();
@@ -415,7 +414,7 @@ impl QuadletsView {
         );
     }
 
-    fn delete(&mut self, q: &Quadlet, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn delete(&mut self, q: &Quadlet, window: &Window, cx: &mut Context<'_, Self>) {
         if self.armed_delete.as_deref() != Some(q.name.as_str()) {
             self.armed_delete = Some(q.name.clone());
             cx.notify();
@@ -574,8 +573,8 @@ impl QuadletsView {
                     .py_1()
                     .rounded_md()
                     .text_xs()
-                    .clickable()
-                    .border_1()
+                    .clickable_outlined()
+                    .border_2()
                     .when(selected, |d| {
                         d.bg(theme::accent())
                             .border_color(theme::accent())
@@ -606,7 +605,7 @@ impl QuadletsView {
             .child(
                 card()
                     .child(field("Type", kinds))
-                    .child(field("Name", Input::new(&self.name)))
+                    .child(field("Name", Input::new(&self.name).border_2()))
                     .child(
                         div()
                             .text_xs()
@@ -632,7 +631,7 @@ impl QuadletsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(Input::new(&self.editor)),
+                    .child(Input::new(&self.editor).border_2()),
             )
             .children(problems.iter().take(4).map(|p| {
                 div()
