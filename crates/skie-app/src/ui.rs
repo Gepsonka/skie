@@ -43,6 +43,9 @@ pub fn page(
     actions: impl IntoElement,
     body: impl IntoElement,
 ) -> Div {
+    // Pastel neon's page header is larger and airier: a 30px title, a 14px subtitle, 40px side
+    // margins and more room above the body.
+    let neon = theme::is_neon();
     div()
         .flex()
         .flex_col()
@@ -57,24 +60,29 @@ pub fn page(
                 .justify_between()
                 // Wraps (title above the actions) when large text leaves no room for both.
                 .gap_x_3()
-                .px_6()
-                .py_2()
+                .when(neon, |d| d.px_10().pt_6().pb_4().gap_y_2())
+                .when(!neon, |d| d.px_6().py_2())
                 .min_h(rems(4.))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .min_w_0()
+                        .when(neon, Styled::gap_1)
                         .child(
                             div()
-                                .text_xl()
+                                .when(neon, Styled::text_3xl)
+                                .when(!neon, Styled::text_xl)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title.to_owned()),
                         )
-                        .children(
-                            subtitle
-                                .map(|s| div().text_xs().text_color(theme::text_dim()).child(s)),
-                        ),
+                        .children(subtitle.map(|s| {
+                            div()
+                                .when(neon, Styled::text_sm)
+                                .when(!neon, Styled::text_xs)
+                                .text_color(theme::text_dim())
+                                .child(s)
+                        })),
                 )
                 .child(actions),
         )
@@ -84,23 +92,25 @@ pub fn page(
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .px_6()
-                .pb_6()
-                .gap_3()
+                .when(neon, |d| d.px_10().pb_8().gap_4())
+                .when(!neon, |d| d.px_6().pb_6().gap_3())
                 .child(body),
         )
 }
 
 pub fn card() -> Div {
+    let neon = theme::is_neon();
     div()
         .flex()
         .flex_col()
         .gap_2()
         .p_4()
-        .rounded_lg()
+        // Pastel neon: rounder (16px) and outlined with the quieter divider.
+        .when(neon, |d| d.px_5().rounded(px(16.)))
+        .when(!neon, Styled::rounded_lg)
         .bg(theme::surface())
         .border_2()
-        .border_color(theme::border())
+        .border_color(theme::divider())
 }
 
 /// A status label. Dark and light draw a coloured dot and text; pastel neon draws an outlined
@@ -114,8 +124,8 @@ pub fn badge(text: impl Into<String>, color: Rgba) -> Div {
                 .flex()
                 .flex_none()
                 .items_center()
-                .px_2()
-                .py_0p5()
+                .px(px(10.))
+                .py(px(1.))
                 .rounded_full()
                 .border_2()
                 .border_color(color)
@@ -146,6 +156,23 @@ pub fn glow(color: Rgba) -> Vec<gpui::BoxShadow> {
         blur_radius: px(14.),
         spread_radius: px(0.),
     }]
+}
+
+/// A 10px status dot. `lit` (a running engine or machine) adds pastel neon's soft glow; a grey
+/// (stopped) dot is drawn as a ring under pastel neon, as in the machine cards.
+pub fn status_dot(color: Rgba, lit: bool) -> Div {
+    let d = div().size(px(10.)).flex_none().rounded_full();
+    if theme::is_neon() && color == theme::gray() {
+        return d.border_2().border_color(color);
+    }
+    d.bg(color).when(lit && theme::is_neon(), |d| {
+        d.shadow(vec![gpui::BoxShadow {
+            color: gpui::Hsla::from(color).opacity(0.7),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(10.),
+            spread_radius: px(0.),
+        }])
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,7 +270,7 @@ fn neon_button(
         .debug_selector(move || selector)
         .px_3()
         .py_1()
-        .rounded_md()
+        .rounded(px(9.))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
@@ -332,36 +359,50 @@ pub fn table_min_width(cols: &[(&str, W)], extra: f32) -> f32 {
 
 pub fn table_header(cols: &[(&str, W)]) -> Div {
     let min_width = table_min_width(cols, 0.);
+    let neon = theme::is_neon();
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(rems(2.))
+        // Pastel neon: a taller header in the dim (not faint) text, semibold.
+        .h(rems(if neon { 2.5 } else { 2. }))
         .min_w(rems(min_width))
         .px_3()
         .border_b_2()
         .border_color(theme::border())
         .text_xs()
-        .text_color(theme::text_faint())
+        .when(neon, |d| {
+            d.text_color(theme::text_dim())
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!neon, |d| d.text_color(theme::text_faint()))
         .children(cols.iter().map(|(title, w)| cell(*w, title.to_uppercase())))
 }
 
 pub fn table_row() -> Div {
+    let neon = theme::is_neon();
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(rems(2.75))
+        .h(rems(if neon { 3. } else { 2.75 }))
         .px_3()
         .text_sm()
         .border_b_2()
-        .border_color(theme::border())
+        .border_color(theme::divider())
+        // Pastel neon highlights the row under the pointer.
+        .when(neon, |d| d.hover(|s| s.bg(theme::row_hover())))
 }
 
 /// A scrollable table body. `id` must be unique per page. Scrolls sideways when the window (or
 /// the text size) leaves less room than the columns need, and vertically through the rows.
-pub fn table(id: &'static str, mut header: Div, rows: Vec<Div>) -> Div {
+pub fn table(id: &'static str, mut header: Div, mut rows: Vec<Div>) -> Div {
     let min_width = header.style().min_size.width;
+    let neon = theme::is_neon();
+    // Pastel neon: the card's own outline closes the table, so the last row draws no rule.
+    if neon && let Some(last) = rows.last_mut() {
+        last.style().border_widths.bottom = Some(px(0.).into());
+    }
     let mut grid = div()
         .flex()
         .flex_col()
@@ -374,10 +415,11 @@ pub fn table(id: &'static str, mut header: Div, rows: Vec<Div>) -> Div {
         .flex_col()
         .flex_1()
         .min_h_0()
-        .rounded_lg()
+        .when(neon, |d| d.rounded(px(16.)))
+        .when(!neon, Styled::rounded_lg)
         .bg(theme::surface())
         .border_2()
-        .border_color(theme::border())
+        .border_color(theme::divider())
         .overflow_hidden()
         .child(
             div()

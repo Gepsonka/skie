@@ -102,10 +102,19 @@ colors! {
     amber = 0x00d2_9922 / 0x008b_5d00 / 0x00ff_f38a,
     red = 0x00f8_554d / 0x00c9_222e / 0x00ff_9ecf,
     gray = 0x0087_8f9a / 0x0060_6873 / 0x008a_8a99,
+    // Two more state colours from the pastel neon design: sky for work in progress and info
+    // ("Pulling", running tasks, rootless), peach for a secondary highlight (rootful, volumes).
+    info = 0x0058_a6ff / 0x000a_5bc4 / 0x008a_d8ff,
+    peach = 0x00f0_883e / 0x00a4_4a00 / 0x00ff_b38a,
     // The keyboard focus ring: the accent in dark and light, mint in pastel neon.
     focus = 0x0092_7aff / 0x0062_46e8 / 0x008d_ffcf,
     // Pastel neon's row hover and active-item fill, between `surface` and `surface_hover`.
     row_hover = 0x0025_252c / 0x00e9_e9f1 / 0x0016_161a,
+    // Card outlines and the rules between table rows: `border` in dark and light; pastel neon draws
+    // them a step quieter than control outlines, which keep `border`.
+    divider = 0x002a_2a32 / 0x00d9_d9e2 / 0x001b_1b20,
+    // A stronger outline for controls that carry no fill when off (pastel neon's switches).
+    border_strong = 0x003a_3a44 / 0x00b4_b4c0 / 0x003a_3a44,
 }
 
 /// gpui-component draws inputs, popovers and scrollbars from its own theme. Its dark theme is
@@ -116,7 +125,11 @@ pub fn apply_to_components(cx: &mut App) {
         return;
     }
     let hsla = |c: Rgba| -> Hsla { c.into() };
-    let colors = &mut cx.global_mut::<gpui_component::Theme>().colors;
+    let theme = cx.global_mut::<gpui_component::Theme>();
+    // The design's inputs, selects and popovers are rounder: 12px fields, 16px menus.
+    theme.radius = gpui::px(12.);
+    theme.radius_lg = gpui::px(16.);
+    let colors = &mut theme.colors;
     colors.background = hsla(bg());
     colors.foreground = hsla(text());
     colors.muted_foreground = hsla(text_dim());
@@ -186,6 +199,8 @@ mod tests {
             "amber",
             "red",
             "gray",
+            "info",
+            "peach",
         ];
         const SURFACES: &[&str] = &["bg", "surface", "sidebar", "surface_hover", "row_hover"];
         for palette in ALL {
@@ -217,6 +232,19 @@ mod tests {
         }
     }
 
+    /// Pastel neon also fills with its state colours: the lemon Tasks count, a switch that is on
+    /// (mint, black knob).
+    #[test]
+    fn neon_labels_on_state_fills_meet_wcag_aa() {
+        for fill in ["green", "amber", "info", "peach"] {
+            let ratio = contrast(
+                token("on_accent", Palette::Neon),
+                token(fill, Palette::Neon),
+            );
+            assert!(ratio >= 4.5, "on_accent on {fill} (Neon): {ratio:.2}:1");
+        }
+    }
+
     /// The subtle button's label on its resting and hover fills.
     #[test]
     fn subtle_button_labels_meet_wcag_aa() {
@@ -237,6 +265,35 @@ mod tests {
                 assert!(
                     ratio >= 3.0,
                     "focus on {surface} ({palette:?}): {ratio:.2}:1"
+                );
+            }
+        }
+    }
+
+    /// `border_strong` outlines a switch that is off; it must stand out more than a plain border.
+    /// (The off switch's knob is `gray`, which the text test already holds to 4.5:1.)
+    #[test]
+    fn strong_border_outranks_border() {
+        for palette in ALL {
+            let strong = contrast(token("border_strong", palette), token("surface", palette));
+            let plain = contrast(token("border", palette), token("surface", palette));
+            assert!(
+                strong > plain,
+                "border_strong ({palette:?}): {strong:.2} vs {plain:.2}"
+            );
+        }
+    }
+
+    /// Dividers are decoration, not text, but must still show against the card and page they
+    /// separate.
+    #[test]
+    fn dividers_show_on_cards_and_the_page() {
+        for palette in ALL {
+            for surface in ["bg", "surface", "sidebar"] {
+                let ratio = contrast(token("divider", palette), token(surface, palette));
+                assert!(
+                    ratio >= 1.05,
+                    "divider on {surface} ({palette:?}): {ratio:.2}:1"
                 );
             }
         }

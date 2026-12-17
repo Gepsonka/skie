@@ -44,7 +44,7 @@ pub fn title_bar(window: &Window) -> Div {
         .h(px(HEIGHT))
         .bg(theme::sidebar())
         .border_b_2()
-        .border_color(theme::border())
+        .border_color(theme::divider())
         .child(
             div()
                 .id("title-drag")
