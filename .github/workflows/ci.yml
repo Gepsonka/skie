@@ -18,7 +18,7 @@ jobs:
     name: rustfmt
     runs-on: ubicloud-standard-2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # rust-toolchain.toml pins the toolchain (and rustfmt/clippy components); rustup installs it.
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo fmt --all --check
@@ -30,7 +30,7 @@ jobs:
     name: clippy + test (windows-latest)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
@@ -50,7 +50,7 @@ jobs:
           - os: linux
             runner: ubicloud-standard-8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
