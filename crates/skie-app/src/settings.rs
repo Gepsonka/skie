@@ -12,7 +12,7 @@ use std::{
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, Global, IntoElement, Render, Subscription,
-    Window, WindowAppearance, div, prelude::*,
+    Window, WindowAppearance, div, prelude::*, px,
 };
 use gpui_component::{
     Theme, ThemeMode,
@@ -410,13 +410,67 @@ fn toggle(
                         .child(hint.to_owned()),
                 ),
         )
-        .child(
-            div().flex_none().debug_selector(move || selector).child(
-                Switch::new(eid(id.to_owned()))
-                    .checked(on)
-                    .on_click(handler),
-            ),
-        )
+        .child(div().flex_none().debug_selector(move || selector).map(|d| {
+            if theme::is_neon() {
+                d.child(neon_switch(id, on, handler))
+            } else {
+                d.child(
+                    Switch::new(eid(id.to_owned()))
+                        .checked(on)
+                        .on_click(handler),
+                )
+            }
+        }))
+}
+
+/// Pastel neon's switch: a 2px outline with a grey knob when off, a mint fill with a black knob
+/// when on. gpui-component's `Switch` cannot draw an outline or a per-state knob colour.
+fn neon_switch(
+    id: &str,
+    on: bool,
+    handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(eid(id.to_owned()))
+        .flex()
+        .items_center()
+        .when(on, Styled::justify_end)
+        .w(px(48.))
+        .h(px(28.))
+        .px(px(3.))
+        .rounded_full()
+        .border_2()
+        .clickable_outlined()
+        .when(on, |d| {
+            d.bg(theme::green())
+                .border_color(theme::green())
+                .shadow(ui::glow(theme::green()))
+        })
+        .when(!on, |d| d.border_color(theme::border_strong()))
+        .child(div().size(px(18.)).rounded_full().bg(if on {
+            theme::on_accent()
+        } else {
+            theme::gray()
+        }))
+        .on_click(move |_, window, cx| handler(&!on, window, cx))
+}
+
+/// The frame around a row of [`chip`]s: pastel neon draws them as one segmented control (a 2px
+/// outline on the page background); the other themes space them apart.
+fn chip_group() -> Div {
+    let mut d = div().flex().flex_wrap();
+    if theme::is_neon() {
+        // Hug the segments instead of stretching across the card.
+        d.style().align_self = Some(gpui::AlignSelf::FlexStart);
+        d.gap_1()
+            .p(px(3.))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(theme::border())
+            .bg(theme::bg())
+    } else {
+        d.gap_2()
+    }
 }
 
 /// A selectable pill, used for single-choice settings.
@@ -436,7 +490,21 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
                 .border_color(theme::accent())
                 .text_color(theme::on_accent())
         })
-        .when(!selected, |d| {
+        .when(theme::is_neon(), |d| {
+            // A segment of the group's outline: no border of its own until focused.
+            d.rounded(px(9.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| {
+                    if selected {
+                        d.shadow(ui::glow(theme::accent()))
+                    } else {
+                        d.border_color(gpui::rgba(0))
+                            .text_color(theme::text_dim())
+                            .hover(|s| s.bg(theme::row_hover()).text_color(theme::text()))
+                    }
+                })
+        })
+        .when(!selected && !theme::is_neon(), |d| {
             d.bg(theme::surface())
                 .border_color(theme::border())
                 .text_color(theme::text())
@@ -446,13 +514,15 @@ fn chip(id: String, label: &str, selected: bool) -> gpui::Stateful<Div> {
 }
 
 fn section(title: &str, hint: &str) -> Div {
-    card().gap_3().child(
+    let neon = theme::is_neon();
+    card().gap_3().when(neon, Styled::gap_4).child(
         div()
             .flex()
             .flex_col()
             .gap_0p5()
             .child(
                 div()
+                    .when(neon, Styled::text_lg)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
@@ -484,7 +554,7 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let s = get(cx).clone();
 
-        let appearance = div().flex().gap_2().children(Appearance::ALL.map(|a| {
+        let appearance = chip_group().children(Appearance::ALL.map(|a| {
             chip(
                 format!("appearance-{}", a.label()),
                 a.label(),
@@ -497,33 +567,26 @@ impl Render for SettingsView {
             }))
         }));
 
-        let poll = div()
-            .flex()
-            .gap_2()
-            .children(Settings::POLL_CHOICES.map(|secs| {
-                chip(
-                    format!("poll-{secs}"),
-                    &format!("{secs}s"),
-                    s.poll_interval_secs == secs,
-                )
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    update(cx, |s| s.poll_interval_secs = secs);
-                    cx.notify();
-                }))
-            }));
+        let poll = chip_group().children(Settings::POLL_CHOICES.map(|secs| {
+            chip(
+                format!("poll-{secs}"),
+                &format!("{secs}s"),
+                s.poll_interval_secs == secs,
+            )
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                update(cx, |s| s.poll_interval_secs = secs);
+                cx.notify();
+            }))
+        }));
 
-        let startup = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(Page::ALL.map(|p| {
-                chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
-                    cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        update(cx, |s| p.slug().clone_into(&mut s.startup_page));
-                        cx.notify();
-                    }),
-                )
-            }));
+        let startup = chip_group().children(Page::ALL.map(|p| {
+            chip(format!("startup-{}", p.slug()), p.label(), s.startup() == p).on_click(
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    update(cx, |s| p.slug().clone_into(&mut s.startup_page));
+                    cx.notify();
+                }),
+            )
+        }));
 
         let bg_toggle =
             |id: &'static str, label: &str, hint: &str, on: bool, set: fn(&mut Settings, bool)| {
