@@ -202,7 +202,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     fs::write(&tmp, contents)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     }
     fs::rename(&tmp, path)?;
@@ -333,7 +333,7 @@ mod tests {
         );
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600

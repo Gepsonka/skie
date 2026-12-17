@@ -6,6 +6,13 @@ use std::process::Command;
 ///
 /// Release builds on Windows use the GUI subsystem, so Skie has no console of its own and every
 /// child process that is a console program would otherwise flash a new window. A no-op elsewhere.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "const only off Windows; the Windows body calls CommandExt::creation_flags"
+    )
+)]
 pub fn no_console(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {

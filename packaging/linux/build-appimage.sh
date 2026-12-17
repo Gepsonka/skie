@@ -10,6 +10,7 @@
 # xkbcommon, fontconfig) come from the host because they must match the host's graphics drivers.
 # Environment: SKIP_BUILD=1 reuses target/release/skie.
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/../lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 
 [[ "$(uname -s)" == "Linux" ]] || die "build the AppImage on Linux"

@@ -48,6 +48,13 @@ impl Global for Core {}
 // ---------------------------------------------------------------------------------------------
 
 /// What a tray menu entry does.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(
+        dead_code,
+        reason = "only the tray uses it, and this platform has none (tests still do)"
+    )
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
@@ -61,6 +68,13 @@ pub enum TrayAction {
     },
 }
 
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(
+        dead_code,
+        reason = "only the tray uses it, and this platform has none (tests still do)"
+    )
+)]
 impl TrayAction {
     /// The menu item id carrying this action through the platform menu.
     pub fn id(&self) -> String {
@@ -96,6 +110,13 @@ impl TrayAction {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(
+        dead_code,
+        reason = "only the tray uses it, and this platform has none (tests still do)"
+    )
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     /// A disabled, informational line.
@@ -200,10 +221,24 @@ impl TrayModel {
         )
     }
 
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows")),
+        allow(
+            dead_code,
+            reason = "only the tray uses it, and this platform has none (tests still do)"
+        )
+    )]
     pub fn tooltip(&self) -> String {
         format!("Skie — {}", self.status)
     }
 
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows")),
+        allow(
+            dead_code,
+            reason = "only the tray uses it, and this platform has none (tests still do)"
+        )
+    )]
     /// The menu, top to bottom.
     pub fn entries(&self) -> Vec<Entry> {
         let mut out = vec![
@@ -253,6 +288,13 @@ impl TrayModel {
 
 /// RGBA pixels of the tray glyph: a ring, filled in the middle while Podman is running.
 /// macOS draws it as a template (tinted by the menu bar), so it is plain black there.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows")),
+    allow(
+        dead_code,
+        reason = "only the tray uses it, and this platform has none (tests still do)"
+    )
+)]
 pub fn icon_rgba(running: bool) -> (Vec<u8>, u32, u32) {
     const N: u32 = 44;
     let (r, g, b) = if cfg!(target_os = "macos") {
@@ -559,6 +601,13 @@ pub fn start_hidden(args: &[String], tray_active: bool) -> bool {
 pub struct Tray {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     icon: tray_icon::TrayIcon,
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows")),
+        allow(
+            dead_code,
+            reason = "kept so `update` can diff on platforms with a tray"
+        )
+    )]
     shown: TrayModel,
 }
 
@@ -652,17 +701,17 @@ impl Tray {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl Tray {
-    pub fn supported() -> bool {
+    pub const fn supported() -> bool {
         false
     }
 
-    pub fn new(_: &TrayModel) -> Option<Tray> {
+    pub const fn new(_: &TrayModel) -> Option<Self> {
         None
     }
 
-    pub fn update(&mut self, _: &TrayModel) {}
+    pub const fn update(&mut self, _: &TrayModel) {}
 
-    pub fn drain_actions() -> Vec<TrayAction> {
+    pub const fn drain_actions() -> Vec<TrayAction> {
         Vec::new()
     }
 }

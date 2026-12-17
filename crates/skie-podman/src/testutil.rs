@@ -27,7 +27,7 @@ pub fn serve(name: &str, responses: Vec<String>) -> (Client, thread::JoinHandle<
     let handle = thread::spawn(move || {
         let mut seen = Vec::new();
         for response in responses {
-            let (mut conn, ()) = listener.accept().unwrap();
+            let (mut conn, _) = listener.accept().unwrap();
             seen.push(read_request(&mut conn));
             conn.write_all(response.as_bytes()).unwrap();
         }

@@ -99,7 +99,7 @@ impl FakePodman {
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((conn, ())) => {
+                        Ok((conn, _)) => {
                             conn.set_nonblocking(false).ok();
                             let (requests, bodies, routes, typed) = (
                                 Arc::clone(&requests),

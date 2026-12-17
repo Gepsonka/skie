@@ -185,7 +185,7 @@ mod tests {
         let listener = crate::transport::Listener::bind(&path).unwrap();
         let client = Client::new(&path);
         let handle = thread::spawn(move || {
-            let (conn, ()) = listener.accept().unwrap();
+            let (conn, _) = listener.accept().unwrap();
             handler(conn);
             let _ = std::fs::remove_file(&path);
         });

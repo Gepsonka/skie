@@ -479,7 +479,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn preserves_symlinks_and_exec_bits() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
         let dir = temp_context();
         write(dir.path(), "Containerfile", "FROM scratch\n");
         write(dir.path(), "run.sh", "#!/bin/sh\n");

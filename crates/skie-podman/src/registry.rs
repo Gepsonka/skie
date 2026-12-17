@@ -530,7 +530,7 @@ mod tests {
         let listener = crate::transport::Listener::bind(&path).unwrap();
         let client = Client::new(&path);
         let handle = std::thread::spawn(move || {
-            let (mut conn, ()) = listener.accept().unwrap();
+            let (mut conn, _) = listener.accept().unwrap();
             let mut buf = [0_u8; 8192];
             let n = conn.read(&mut buf).unwrap();
             conn.write_all(response.as_bytes()).unwrap();

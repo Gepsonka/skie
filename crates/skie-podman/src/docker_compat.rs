@@ -713,7 +713,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let listener = crate::transport::Listener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
-            let (mut conn, ()) = listener.accept().unwrap();
+            let (mut conn, _) = listener.accept().unwrap();
             let mut buf = [0_u8; 1024];
             let n = conn.read(&mut buf).unwrap();
             let req = String::from_utf8_lossy(&buf[..n]).into_owned();

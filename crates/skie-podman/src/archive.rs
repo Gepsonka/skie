@@ -41,7 +41,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = crate::transport::Listener::bind(&path).unwrap();
         let server = thread::spawn(move || {
-            let (mut conn, ()) = listener.accept().unwrap();
+            let (mut conn, _) = listener.accept().unwrap();
             let mut buf = [0_u8; 4096];
             let n = conn.read(&mut buf).unwrap();
             conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nTARX")

@@ -17,4 +17,10 @@ fo = "fo"
 nd = "nd"
 
 [files]
-extend-exclude = ["Cargo.lock", "*.svg", "crates/skie-wasm/tests/fixtures/**"]
+extend-exclude = [
+    "Cargo.lock",
+    "*.svg",
+    "crates/skie-wasm/tests/fixtures/**",
+    # Third-party source, patched in place (see [patch.crates-io] in Cargo.toml).
+    "vendor/**",
+]

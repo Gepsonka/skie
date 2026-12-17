@@ -6,12 +6,14 @@
 # Environment: SKIP_BUILD=1 reuses target/release/skie; DIST_DIR overrides the output dir.
 # Needs: cargo, nfpm (https://nfpm.goreleaser.com/install/).
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/../lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 
 [[ "$(uname -s)" == "Linux" ]] || die "build Linux packages on Linux"
 need nfpm "https://nfpm.goreleaser.com/install/"
 
-export VERSION="$(skie_version)"
+VERSION="$(skie_version)"
+export VERSION
 case "$(uname -m)" in
   x86_64) export ARCH=amd64 ;;
   aarch64) export ARCH=arm64 ;;

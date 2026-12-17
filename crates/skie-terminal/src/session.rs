@@ -175,7 +175,7 @@ mod tests {
         let handle = thread::spawn(move || {
             let mut seen = Vec::new();
             // 1. create
-            let (mut c, ()) = listener.accept().unwrap();
+            let (mut c, _) = listener.accept().unwrap();
             let req = read_request(&mut c);
             assert!(req.contains(r#""Tty":true"#) && req.contains("TERM=xterm-256color"));
             assert!(req.contains(SHELL_SCRIPT));
@@ -183,7 +183,7 @@ mod tests {
             reply(&mut c, "201 Created", r#"{"Id":"e1"}"#);
             drop(c); // the client's plain requests read until EOF
             // 2. start: hijack, greet, echo one line, then exit the "shell".
-            let (mut c, ()) = listener.accept().unwrap();
+            let (mut c, _) = listener.accept().unwrap();
             let req = read_request(&mut c);
             seen.push(req.lines().next().unwrap().to_owned());
             c.write_all(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$ ")
@@ -192,14 +192,14 @@ mod tests {
             let n = c.read(&mut buf).unwrap();
             c.write_all(&buf[..n]).unwrap();
             // 3. the client asks for a resize while the session is open.
-            let (mut r, ()) = listener.accept().unwrap();
+            let (mut r, _) = listener.accept().unwrap();
             let req = read_request(&mut r);
             seen.push(req.lines().next().unwrap().to_owned());
             reply(&mut r, "201 Created", "");
             drop(r);
             drop(c);
             // 4. after the hangup the client inspects the exec for its exit code.
-            let (mut i, ()) = listener.accept().unwrap();
+            let (mut i, _) = listener.accept().unwrap();
             let req = read_request(&mut i);
             seen.push(req.lines().next().unwrap().to_owned());
             reply(&mut i, "200 OK", r#"{"Running":false,"ExitCode":7}"#);
@@ -243,11 +243,11 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let client = Client::new(&path);
         let server = thread::spawn(move || {
-            let (mut c, ()) = listener.accept().unwrap();
+            let (mut c, _) = listener.accept().unwrap();
             read_request(&mut c);
             reply(&mut c, "201 Created", r#"{"Id":"e1"}"#);
             drop(c);
-            let (mut c, ()) = listener.accept().unwrap();
+            let (mut c, _) = listener.accept().unwrap();
             read_request(&mut c);
             c.write_all(b"HTTP/1.1 101 UPGRADED\r\nUpgrade: tcp\r\n\r\n")
                 .unwrap();
@@ -269,7 +269,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let client = Client::new(&path);
         let server = thread::spawn(move || {
-            let (mut c, ()) = listener.accept().unwrap();
+            let (mut c, _) = listener.accept().unwrap();
             read_request(&mut c);
             reply(
                 &mut c,

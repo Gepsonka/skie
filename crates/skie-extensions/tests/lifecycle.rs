@@ -698,7 +698,7 @@ fn fake_podman(sock: &Path, archive: Vec<u8>) -> thread::JoinHandle<Vec<String>>
     thread::spawn(move || {
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let (mut conn, ()) = listener.accept().unwrap();
+            let (mut conn, _) = listener.accept().unwrap();
             let mut buf = [0_u8; 4096];
             let n = conn.read(&mut buf).unwrap();
             let request = String::from_utf8_lossy(&buf[..n]).into_owned();

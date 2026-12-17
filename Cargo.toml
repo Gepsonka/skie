@@ -11,7 +11,7 @@ members = [
     "crates/skie-quadlet",
 ]
 # Guest fixtures are built for wasm32-wasip2 with their own workspace.
-exclude = ["crates/skie-wasm/tests/fixtures/hello-wasm"]
+exclude = ["crates/skie-wasm/tests/fixtures/hello-wasm", "vendor/xattr"]
 default-members = ["crates/skie-app"]
 
 [workspace.package]
@@ -146,6 +146,12 @@ cast_precision_loss = "allow"
 cast_possible_truncation = "allow"
 cast_sign_loss = "allow"
 cast_possible_wrap = "allow"
+
+# gpui 0.2 pulls xattr 0.2 (via zed-async-tar), which reads `libc::ENOATTR`; libc 0.2.190 removed
+# that alias on Linux, and wasmtime needs libc >= 0.2.190. vendor/xattr is xattr 0.2.3 with the one
+# constant fixed. Drop this once gpui moves to xattr 1.x.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
 
 [profile.dev]
 # GPUI and its dependencies are painfully slow at opt-level 0.

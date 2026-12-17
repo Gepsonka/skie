@@ -594,7 +594,7 @@ mod tests {
         let counter = Arc::clone(&served);
         std::thread::spawn(move || {
             for resp in responses {
-                let Ok((mut conn, ())) = listener.accept() else {
+                let Ok((mut conn, _)) = listener.accept() else {
                     return;
                 };
                 let mut req = [0_u8; 1024];

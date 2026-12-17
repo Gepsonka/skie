@@ -8,6 +8,7 @@
 # Sign + notarize the .app first (sign-notarize.sh app), then build the DMG, then
 # `sign-notarize.sh dmg` to sign, notarize and staple the disk image itself.
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/../lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 
 need hdiutil "part of macOS"

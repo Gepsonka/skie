@@ -1572,7 +1572,7 @@ async fn kubernetes_asks_before_restarting_the_machine(cx: &mut TestAppContext) 
 #[cfg(unix)]
 #[gpui::test]
 async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt as _;
 
     use crate::test_support::fake_kube::FakeKubectl;
     // A stand-in kubectl that reports it is forwarding and then stays alive.
@@ -1589,7 +1589,7 @@ async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppConte
     unsafe { std::env::set_var("SKIE_TEST_KUBECTL", &bin) };
 
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
-    let (_h, mut vcx) = kube_app(cx, kubectl);
+    let (h, mut vcx) = kube_app(cx, kubectl);
     kube_tab(cx, &mut vcx, "Services", "kube-forward-web");
 
     click(&mut vcx, "kube-forward-web");
@@ -1605,7 +1605,7 @@ async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppConte
         "{args}"
     );
 
-    let view = _h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
     assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 1);
 
     // Stopping removes the forward (and its process).

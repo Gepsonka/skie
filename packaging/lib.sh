@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers for the packaging scripts. Source this; do not execute it.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

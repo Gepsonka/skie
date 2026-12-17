@@ -22,7 +22,7 @@ pub fn connect(path: &Path) -> io::Result<Conn> {
 }
 
 #[cfg(windows)]
-pub use win::{Conn, Listener, connect};
+pub use win::{Conn, Listener, PipeAddr, connect};
 
 /// A fresh endpoint for a fake engine in tests. Unix socket paths are limited to ~104 bytes on
 /// macOS, so the unix form stays short; on Windows it is a unique pipe name.
@@ -47,7 +47,14 @@ pub fn test_endpoint(name: &str) -> PathBuf {
 /// Removes a test endpoint created by [`test_endpoint`]. A no-op for pipes, which vanish with
 /// their last handle.
 #[doc(hidden)]
-pub const fn remove_test_endpoint(path: &Path) {
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "const only on Windows; the unix body calls std::fs::remove_file"
+    )
+)]
+pub fn remove_test_endpoint(path: &Path) {
     #[cfg(unix)]
     let _ = std::fs::remove_file(path);
     #[cfg(windows)]
@@ -536,6 +543,12 @@ mod win {
         }
     }
 
+    /// The peer "address" `Listener::accept` returns: named-pipe clients have none. It stands in
+    /// for `UnixListener::accept`'s `SocketAddr` so callers can write `let (conn, _) = ...` on
+    /// every platform.
+    #[derive(Debug, Clone, Copy)]
+    pub struct PipeAddr;
+
     /// Server side of a named pipe, mirroring `UnixListener`: used by the fake engines in tests.
     pub struct Listener {
         name: Vec<u16>,
@@ -586,7 +599,7 @@ mod win {
         }
 
         /// Waits for a client. The second tuple field only mirrors `UnixListener::accept`.
-        pub fn accept(&self) -> io::Result<(Conn, ())> {
+        pub fn accept(&self) -> io::Result<(Conn, PipeAddr)> {
             let nonblocking = self.nonblocking.load(Ordering::Relaxed);
             let conn = {
                 let mut next = self
@@ -624,7 +637,7 @@ mod win {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 Some(create_instance(&self.name, false)?);
-            Ok((conn, ()))
+            Ok((conn, PipeAddr))
         }
     }
 }

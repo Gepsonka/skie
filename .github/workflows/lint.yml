@@ -42,10 +42,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Run natively rather than via EmbarkStudios/cargo-deny-action: its container cannot install
+      # the toolchain pinned in rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@v2
         with:
-          command: check
-          arguments: --locked --hide-inclusion-graph
+          tool: cargo-deny
+      - run: cargo deny --locked check --hide-inclusion-graph
 
   unused-dependencies:
     name: cargo-machete
