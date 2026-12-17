@@ -1,0 +1,1234 @@
+//! The Kubernetes page's state: the kubeconfig contexts, and once one is chosen, a session
+//! browsing its objects.
+//!
+//! Pure, like the other pages. Nothing here contacts a cluster: key presses produce
+//! [`KubeCommand`]s, and engine messages are folded back in with the `apply_*` methods. Until the
+//! user picks a context the only thing read is the kubeconfig file.
+
+use std::borrow::Cow;
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
+use skie_kube::{KubeContext, ResourceKind};
+
+use crate::engine::Command;
+use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
+use crate::list::{ListKey, ListState, Mode, PageKey, Row};
+use crate::local_cluster::LocalCluster;
+
+/// The kinds the page can show, in the order `[` and `]` cycle through them.
+pub const KINDS: [ResourceKind; 5] = [
+    ResourceKind::Pod,
+    ResourceKind::Deployment,
+    ResourceKind::Service,
+    ResourceKind::Node,
+    ResourceKind::Namespace,
+];
+
+/// Something that is being fetched, has arrived, or failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loadable<T> {
+    /// Asked for, not answered yet.
+    Loading,
+    /// Here.
+    Ready(T),
+    /// The request failed.
+    Failed(String),
+}
+
+/// What is known about the kubeconfig.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Config {
+    /// Not read yet; it is read the first time the page is shown.
+    NotLoaded,
+    /// Being read.
+    Loading,
+    /// Read.
+    Loaded {
+        /// Every context.
+        contexts: Vec<KubeContext>,
+        /// The kubeconfig's own idea of the current one (shown, never switched).
+        current: Option<String>,
+        /// Files that could not be read.
+        warnings: Vec<String>,
+        /// Whether `kubectl` was found; without it nothing can be browsed.
+        kubectl_installed: bool,
+    },
+}
+
+/// A connection to one context.
+#[derive(Debug)]
+pub struct Session {
+    context: String,
+    /// The namespace listed, or `None` for all of them.
+    namespace: Option<String>,
+    /// The namespace to return to when "all namespaces" is switched off again.
+    remembered_namespace: String,
+    kind: ResourceKind,
+    items: Loadable<KubeItems>,
+    list: ListState,
+}
+
+impl Session {
+    /// The context's name.
+    #[must_use]
+    pub fn context(&self) -> &str {
+        &self.context
+    }
+
+    /// The namespace shown, or `None` for all.
+    #[must_use]
+    pub fn namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
+    }
+
+    /// The kind shown.
+    #[must_use]
+    pub const fn kind(&self) -> ResourceKind {
+        self.kind
+    }
+
+    /// The objects, once they have arrived.
+    #[must_use]
+    pub const fn items(&self) -> &Loadable<KubeItems> {
+        &self.items
+    }
+
+    /// Selection, filter and prompt state of the object list.
+    #[must_use]
+    pub const fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    fn query(&self) -> KubeQuery {
+        KubeQuery {
+            context: self.context.clone(),
+            namespace: self.namespace.clone(),
+            kind: self.kind,
+        }
+    }
+
+    /// Show a different set of objects: fresh list state, and the old objects are dropped so
+    /// nothing from another kind or namespace is ever shown under the new title.
+    fn show(&mut self, kind: ResourceKind, namespace: Option<String>) -> KubeCommand {
+        self.kind = kind;
+        self.namespace = namespace;
+        self.items = Loadable::Loading;
+        self.list = ListState::default();
+        KubeCommand::List(self.query())
+    }
+}
+
+/// The Kubernetes page.
+#[derive(Debug)]
+pub struct KubeState {
+    local: LocalCluster,
+    config: Config,
+    contexts: ListState,
+    session: Option<Session>,
+}
+
+impl Default for KubeState {
+    fn default() -> Self {
+        Self {
+            local: LocalCluster::default(),
+            config: Config::NotLoaded,
+            contexts: ListState::default(),
+            session: None,
+        }
+    }
+}
+
+/// An object picked in the list, and what a command needs to know about it.
+struct Selected {
+    object: KubeObject,
+    /// A deployment's desired replicas.
+    replicas: Option<u32>,
+}
+
+/// What the Kubernetes page needs from a row.
+trait KubeRow: Row {
+    fn object(&self) -> KubeObject;
+
+    fn replicas(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// Run `$body` with `$rows` bound to the typed slice of whatever kind is loaded, or `$empty`.
+macro_rules! with_rows {
+    ($items:expr, $rows:ident => $body:expr, $empty:expr) => {
+        match $items {
+            Loadable::Ready(KubeItems::Pods($rows)) => $body,
+            Loadable::Ready(KubeItems::Deployments($rows)) => $body,
+            Loadable::Ready(KubeItems::Services($rows)) => $body,
+            Loadable::Ready(KubeItems::Nodes($rows)) => $body,
+            Loadable::Ready(KubeItems::Namespaces($rows)) => $body,
+            Loadable::Loading | Loadable::Failed(_) => $empty,
+        }
+    };
+}
+
+fn selected<T: KubeRow>(list: &ListState, all: &[T]) -> Option<Selected> {
+    list.selected(all).map(|row| Selected {
+        object: row.object(),
+        replicas: row.replicas(),
+    })
+}
+
+fn find<T: KubeRow>(all: &[T], id: &str) -> Option<KubeObject> {
+    all.iter().find(|row| row.id() == id).map(KubeRow::object)
+}
+
+/// `namespace/name`, or just the name for cluster-wide objects.
+fn qualified(namespace: &str, name: &str) -> String {
+    if namespace.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{namespace}/{name}")
+    }
+}
+
+fn matches_any(fields: &[&str], needle: &str) -> bool {
+    fields
+        .iter()
+        .any(|field| field.to_lowercase().contains(needle))
+}
+
+impl Row for KubeContext {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        let server = self.server.as_deref().unwrap_or_default();
+        matches_any(&[&self.name, &self.cluster, &self.user, server], needle)
+    }
+}
+
+impl Row for Pod {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Owned(qualified(&self.namespace, &self.name))
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        matches_any(
+            &[&self.name, &self.namespace, &self.status, &self.node],
+            needle,
+        )
+    }
+}
+
+impl KubeRow for Pod {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: ResourceKind::Pod,
+            namespace: Some(self.namespace.clone()),
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl Row for Deployment {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Owned(qualified(&self.namespace, &self.name))
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        matches_any(&[&self.name, &self.namespace], needle)
+    }
+}
+
+impl KubeRow for Deployment {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: ResourceKind::Deployment,
+            namespace: Some(self.namespace.clone()),
+            name: self.name.clone(),
+        }
+    }
+
+    fn replicas(&self) -> Option<u32> {
+        Some(self.desired)
+    }
+}
+
+impl Row for Service {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Owned(qualified(&self.namespace, &self.name))
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        matches_any(
+            &[
+                &self.name,
+                &self.namespace,
+                &self.kind,
+                &self.cluster_ip,
+                &self.ports,
+            ],
+            needle,
+        )
+    }
+}
+
+impl KubeRow for Service {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: ResourceKind::Service,
+            namespace: Some(self.namespace.clone()),
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl Row for Node {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        matches_any(&[&self.name, &self.roles, &self.version], needle)
+    }
+}
+
+impl KubeRow for Node {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: ResourceKind::Node,
+            namespace: None,
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl Row for Namespace {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.name)
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        matches_any(&[&self.name, &self.status], needle)
+    }
+}
+
+impl KubeRow for Namespace {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: ResourceKind::Namespace,
+            namespace: None,
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl KubeState {
+    /// Skie's own local cluster.
+    #[must_use]
+    pub const fn local(&self) -> &LocalCluster {
+        &self.local
+    }
+
+    /// Skie's own local cluster, for the app to feed its reports to.
+    pub const fn local_mut(&mut self) -> &mut LocalCluster {
+        &mut self.local
+    }
+
+    /// What is known about the kubeconfig.
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Selection and filter state of the context list.
+    #[must_use]
+    pub const fn contexts(&self) -> &ListState {
+        &self.contexts
+    }
+
+    /// The open session, if a context has been chosen.
+    #[must_use]
+    pub const fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// Called whenever the page is shown: the first time, this returns the command that reads the
+    /// kubeconfig.
+    pub fn on_show(&mut self) -> Option<Command> {
+        if self.config == Config::NotLoaded {
+            self.config = Config::Loading;
+            return Some(Command::Kube(KubeCommand::LoadConfig));
+        }
+        None
+    }
+
+    /// The kubeconfig has been read.
+    pub fn apply_config(
+        &mut self,
+        contexts: Vec<KubeContext>,
+        current: Option<String>,
+        warnings: Vec<String>,
+        kubectl_installed: bool,
+    ) {
+        self.config = Config::Loaded {
+            contexts,
+            current,
+            warnings,
+            kubectl_installed,
+        };
+    }
+
+    /// A context answered the namespace listing that opens a session. On success, returns the
+    /// command that lists the first kind of objects.
+    pub fn apply_namespaces(
+        &mut self,
+        context: &str,
+        result: Result<Vec<Namespace>, String>,
+    ) -> Option<Command> {
+        let default = self.default_namespace(context);
+        let session = self
+            .session
+            .as_mut()
+            .filter(|open| open.context == context)?;
+        match result {
+            Err(error) => {
+                session.items = Loadable::Failed(error);
+                None
+            }
+            Ok(namespaces) => {
+                // Prefer the context's own default, then "default", then everything.
+                let has = |wanted: &str| namespaces.iter().any(|found| found.name == wanted);
+                let first = default
+                    .filter(|name| has(name))
+                    .or_else(|| has("default").then(|| "default".to_owned()));
+                if let Some(name) = &first {
+                    name.clone_into(&mut session.remembered_namespace);
+                }
+                let command = session.show(ResourceKind::Pod, first);
+                Some(Command::Kube(command))
+            }
+        }
+    }
+
+    /// A list request was answered. Answers to anything but what is showing now are dropped.
+    pub fn apply_items(&mut self, query: &KubeQuery, result: Result<KubeItems, String>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.query() != *query {
+            return;
+        }
+        session.items = match result {
+            Ok(items) => Loadable::Ready(items),
+            Err(error) => Loadable::Failed(error),
+        };
+    }
+
+    fn default_namespace(&self, context: &str) -> Option<String> {
+        let Config::Loaded { contexts, .. } = &self.config else {
+            return None;
+        };
+        contexts
+            .iter()
+            .find(|found| found.name == context)
+            .and_then(|found| found.namespace.clone())
+    }
+
+    /// Handle one key press.
+    pub fn handle_key(&mut self, key: KeyEvent) -> PageKey {
+        if self.session.is_some() {
+            self.session_key(key)
+        } else {
+            self.contexts_key(key)
+        }
+    }
+
+    fn contexts_key(&mut self, key: KeyEvent) -> PageKey {
+        // Typing a filter must never trigger the cluster keys.
+        if matches!(self.contexts.mode(), Mode::Browsing)
+            && let Some(handled) = self.local.handle_key(key)
+        {
+            return handled;
+        }
+        let Config::Loaded {
+            contexts,
+            kubectl_installed,
+            ..
+        } = &self.config
+        else {
+            return PageKey::Ignored;
+        };
+        match self.contexts.handle_key(key, contexts) {
+            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune | ListKey::Remove { .. } => {
+                PageKey::Handled
+            }
+            ListKey::Refresh => PageKey::Command(Command::Kube(KubeCommand::LoadConfig)),
+            ListKey::Unhandled if key.code == KeyCode::Enter => {
+                if !kubectl_installed {
+                    return PageKey::Handled;
+                }
+                let Some(chosen) = self
+                    .contexts
+                    .selected(contexts)
+                    .map(|found| found.name.clone())
+                else {
+                    return PageKey::Handled;
+                };
+                self.session = Some(Session {
+                    context: chosen.clone(),
+                    namespace: None,
+                    remembered_namespace: "default".to_owned(),
+                    kind: ResourceKind::Pod,
+                    items: Loadable::Loading,
+                    list: ListState::default(),
+                });
+                PageKey::Command(Command::Kube(KubeCommand::Connect { context: chosen }))
+            }
+            ListKey::Unhandled => PageKey::Ignored,
+        }
+    }
+
+    fn session_key(&mut self, key: KeyEvent) -> PageKey {
+        let Some(session) = self.session.as_mut() else {
+            return PageKey::Ignored;
+        };
+        let outcome = with_rows!(
+            &session.items,
+            rows => session.list.handle_key(key, rows),
+            session.list.handle_key::<Pod>(key, &[])
+        );
+        match outcome {
+            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune => PageKey::Handled,
+            ListKey::Refresh => PageKey::Command(Command::Kube(KubeCommand::List(session.query()))),
+            ListKey::Remove { id, .. } => {
+                let object = with_rows!(&session.items, rows => find(rows, &id), None);
+                object.map_or(PageKey::Handled, |object| {
+                    PageKey::Command(Command::Kube(KubeCommand::Delete {
+                        refresh: session.query(),
+                        object,
+                    }))
+                })
+            }
+            ListKey::Unhandled => self.session_own_key(key),
+        }
+    }
+
+    fn session_own_key(&mut self, key: KeyEvent) -> PageKey {
+        let Some(session) = self.session.as_mut() else {
+            return PageKey::Ignored;
+        };
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return PageKey::Ignored;
+        }
+        let picked = with_rows!(&session.items, rows => selected(&session.list, rows), None);
+        match key.code {
+            KeyCode::Char('[') => cycle(session, false),
+            KeyCode::Char(']') => cycle(session, true),
+            KeyCode::Char('a') => {
+                let namespace = match &session.namespace {
+                    Some(current) => {
+                        current.clone_into(&mut session.remembered_namespace);
+                        None
+                    }
+                    None => Some(session.remembered_namespace.clone()),
+                };
+                PageKey::Command(Command::Kube(session.show(session.kind, namespace)))
+            }
+            KeyCode::Char('b') | KeyCode::Backspace => {
+                self.session = None;
+                PageKey::Handled
+            }
+            KeyCode::Enter => match picked {
+                Some(Selected { object, .. }) if object.kind == ResourceKind::Namespace => {
+                    PageKey::Command(Command::Kube(
+                        session.show(ResourceKind::Pod, Some(object.name)),
+                    ))
+                }
+                Some(Selected { object, .. }) if object.kind == ResourceKind::Pod => {
+                    text(session, object, TextView::Logs)
+                }
+                Some(Selected { object, .. }) => text(session, object, TextView::Describe),
+                None => PageKey::Handled,
+            },
+            KeyCode::Char('i') => picked.map_or(PageKey::Handled, |found| {
+                text(session, found.object, TextView::Describe)
+            }),
+            KeyCode::Char('y') => picked.map_or(PageKey::Handled, |found| {
+                text(session, found.object, TextView::Yaml)
+            }),
+            KeyCode::Char('d') => {
+                if picked
+                    .as_ref()
+                    .is_some_and(|found| deletable(&found.object))
+                {
+                    with_rows!(&session.items, rows => session.list.ask_remove(rows), ());
+                }
+                PageKey::Handled
+            }
+            KeyCode::Char('+' | '=') => scale(session, picked, true),
+            KeyCode::Char('-') => scale(session, picked, false),
+            KeyCode::Char('r') => picked
+                .filter(|found| found.object.kind == ResourceKind::Deployment)
+                .map_or(PageKey::Handled, |found| {
+                    PageKey::Command(Command::Kube(KubeCommand::Restart {
+                        refresh: session.query(),
+                        object: found.object,
+                    }))
+                }),
+            _ => PageKey::Ignored,
+        }
+    }
+}
+
+/// Whether Skie offers to delete `object`: never nodes, and never the namespaces a cluster
+/// cannot work without (`default` and the `kube-*` ones).
+fn deletable(object: &KubeObject) -> bool {
+    match object.kind {
+        ResourceKind::Node => false,
+        ResourceKind::Namespace => object.name != "default" && !object.name.starts_with("kube-"),
+        ResourceKind::Pod | ResourceKind::Deployment | ResourceKind::Service => true,
+    }
+}
+
+/// Switch to the next or previous kind.
+fn cycle(session: &mut Session, forward: bool) -> PageKey {
+    let position = KINDS
+        .iter()
+        .position(|kind| *kind == session.kind)
+        .unwrap_or(0);
+    let last = KINDS.len().saturating_sub(1);
+    let next = if !forward {
+        position.checked_sub(1).unwrap_or(last)
+    } else if position >= last {
+        0
+    } else {
+        position.saturating_add(1)
+    };
+    let kind = KINDS.get(next).copied().unwrap_or(ResourceKind::Pod);
+    let namespace = session.namespace.clone();
+    PageKey::Command(Command::Kube(session.show(kind, namespace)))
+}
+
+/// Ask for an object's text; the viewer is keyed by what was asked so a late answer for another
+/// object cannot land in it.
+fn text(session: &Session, object: KubeObject, view: TextView) -> PageKey {
+    let (word, label) = match view {
+        TextView::Yaml => ("yaml", "YAML"),
+        TextView::Describe => ("describe", "Describe"),
+        TextView::Logs => ("logs", "Logs"),
+    };
+    let key = format!(
+        "{word}:{}/{}/{}",
+        session.context,
+        object.namespace.as_deref().unwrap_or(""),
+        object.name
+    );
+    PageKey::Text {
+        id: key.clone(),
+        name: object.name.clone(),
+        label,
+        command: Command::Kube(KubeCommand::Text {
+            context: session.context.clone(),
+            object,
+            view,
+            key,
+        }),
+    }
+}
+
+/// Add or remove one replica of the selected deployment.
+fn scale(session: &Session, picked: Option<Selected>, up: bool) -> PageKey {
+    let Some(Selected {
+        object,
+        replicas: Some(current),
+    }) = picked
+    else {
+        return PageKey::Handled;
+    };
+    let replicas = if up {
+        current.saturating_add(1)
+    } else {
+        current.saturating_sub(1)
+    };
+    if replicas == current {
+        return PageKey::Handled;
+    }
+    PageKey::Command(Command::Kube(KubeCommand::Scale {
+        refresh: session.query(),
+        object,
+        replicas,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use skie_kube::resources::{Deployment, Health, Namespace, Node, Pod, Service};
+    use skie_kube::{KubeContext, ResourceKind};
+
+    use super::{Config, KubeState, Loadable};
+    use crate::engine::Command;
+    use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
+    use crate::list::{Mode, PageKey, Row};
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn context(name: &str, namespace: Option<&str>) -> KubeContext {
+        KubeContext {
+            name: name.to_owned(),
+            cluster: format!("{name}-cluster"),
+            user: format!("{name}-user"),
+            namespace: namespace.map(str::to_owned),
+            server: Some(format!("https://{name}.example:6443")),
+        }
+    }
+
+    fn pod(namespace: &str, name: &str) -> Pod {
+        Pod {
+            name: name.to_owned(),
+            namespace: namespace.to_owned(),
+            status: "Running".to_owned(),
+            health: Health::Ok,
+            ready: "1/1".to_owned(),
+            restarts: 0,
+            node: "n1".to_owned(),
+            created: String::new(),
+        }
+    }
+
+    fn deployment(namespace: &str, name: &str, desired: u32) -> Deployment {
+        Deployment {
+            name: name.to_owned(),
+            namespace: namespace.to_owned(),
+            desired,
+            ready: desired,
+            updated: desired,
+            available: desired,
+            health: Health::Ok,
+            created: String::new(),
+        }
+    }
+
+    fn loaded(kubectl: bool) -> KubeState {
+        let mut state = KubeState::default();
+        state.on_show();
+        state.apply_config(
+            vec![context("dev", Some("apps")), context("prod", None)],
+            Some("dev".to_owned()),
+            Vec::new(),
+            kubectl,
+        );
+        state
+    }
+
+    fn namespaces(names: &[&str]) -> Vec<Namespace> {
+        names
+            .iter()
+            .map(|name| Namespace {
+                name: (*name).to_owned(),
+                status: "Active".to_owned(),
+            })
+            .collect()
+    }
+
+    /// A state with a connected session on `dev`, namespace `apps`, showing `items`.
+    fn connected(items: KubeItems) -> KubeState {
+        let mut state = loaded(true);
+        state.handle_key(key(KeyCode::Enter));
+        state.apply_namespaces("dev", Ok(namespaces(&["default", "apps"])));
+        let kind = match &items {
+            KubeItems::Pods(_) => ResourceKind::Pod,
+            KubeItems::Deployments(_) => ResourceKind::Deployment,
+            KubeItems::Services(_) => ResourceKind::Service,
+            KubeItems::Nodes(_) => ResourceKind::Node,
+            KubeItems::Namespaces(_) => ResourceKind::Namespace,
+        };
+        if let Some(session) = state.session.as_mut() {
+            session.kind = kind;
+        }
+        let query = state.session().expect("session").query();
+        state.apply_items(&query, Ok(items));
+        state
+    }
+
+    fn command(result: PageKey) -> KubeCommand {
+        match result {
+            PageKey::Command(Command::Kube(command)) => command,
+            other => panic!("expected a kube command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_kubeconfig_is_read_once_on_first_show_and_nothing_else_is_contacted() {
+        let mut state = KubeState::default();
+        assert_eq!(
+            state.on_show(),
+            Some(Command::Kube(KubeCommand::LoadConfig)),
+            "first show reads the config"
+        );
+        assert_eq!(state.on_show(), None, "not again while loading");
+        state.apply_config(Vec::new(), None, Vec::new(), true);
+        assert_eq!(state.on_show(), None, "not again once loaded");
+        assert!(
+            state.session().is_none(),
+            "no session, so no cluster was contacted"
+        );
+    }
+
+    #[test]
+    fn keys_do_nothing_until_the_config_is_loaded() {
+        let mut state = KubeState::default();
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter)),
+            PageKey::Ignored,
+            "not loaded"
+        );
+        state.on_show();
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter)),
+            PageKey::Ignored,
+            "loading"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_context_connects_to_exactly_that_context() {
+        let mut state = loaded(true);
+        state.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(
+            command(state.handle_key(key(KeyCode::Enter))),
+            KubeCommand::Connect {
+                context: "prod".to_owned()
+            },
+            "the selected context, not the kubeconfig's current one"
+        );
+        assert_eq!(
+            state.session().map(super::Session::context),
+            Some("prod"),
+            "session opened"
+        );
+    }
+
+    #[test]
+    fn without_kubectl_a_context_cannot_be_opened() {
+        let mut state = loaded(false);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter)),
+            PageKey::Handled,
+            "refused quietly"
+        );
+        assert!(state.session().is_none(), "no session");
+    }
+
+    #[test]
+    fn r_capital_rereads_the_config() {
+        let mut state = loaded(true);
+        assert_eq!(
+            command(state.handle_key(key(KeyCode::Char('R')))),
+            KubeCommand::LoadConfig,
+            "refresh reloads the kubeconfig"
+        );
+    }
+
+    #[test]
+    fn connecting_prefers_the_contexts_default_namespace_then_default_then_all() {
+        let mut state = loaded(true);
+        state.handle_key(key(KeyCode::Enter));
+        let list = state.apply_namespaces("dev", Ok(namespaces(&["default", "apps"])));
+        assert_eq!(
+            list,
+            Some(Command::Kube(KubeCommand::List(KubeQuery {
+                context: "dev".to_owned(),
+                namespace: Some("apps".to_owned()),
+                kind: ResourceKind::Pod,
+            }))),
+            "the context's own default namespace"
+        );
+
+        let mut state = loaded(true);
+        state.handle_key(key(KeyCode::Char('j')));
+        state.handle_key(key(KeyCode::Enter));
+        let list = state.apply_namespaces("prod", Ok(namespaces(&["default", "kube-system"])));
+        assert!(
+            matches!(&list, Some(Command::Kube(KubeCommand::List(query))) if query.namespace.as_deref() == Some("default")),
+            "falls back to \"default\": {list:?}"
+        );
+
+        let mut state = loaded(true);
+        state.handle_key(key(KeyCode::Char('j')));
+        state.handle_key(key(KeyCode::Enter));
+        let list = state.apply_namespaces("prod", Ok(namespaces(&["only-this"])));
+        assert!(
+            matches!(&list, Some(Command::Kube(KubeCommand::List(query))) if query.namespace.is_none()),
+            "otherwise all namespaces: {list:?}"
+        );
+    }
+
+    #[test]
+    fn a_context_that_cannot_be_reached_shows_why_and_can_be_left() {
+        let mut state = loaded(true);
+        state.handle_key(key(KeyCode::Enter));
+        let none = state.apply_namespaces("dev", Err("connection refused".to_owned()));
+        assert_eq!(none, None, "nothing more to ask");
+        assert_eq!(
+            state.session().map(|open| open.items().clone()),
+            Some(Loadable::Failed("connection refused".to_owned())),
+            "the reason is kept"
+        );
+        state.handle_key(key(KeyCode::Char('b')));
+        assert!(state.session().is_none(), "b goes back to the contexts");
+    }
+
+    #[test]
+    fn answers_for_something_no_longer_shown_are_dropped() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        let outdated = KubeQuery {
+            context: "dev".to_owned(),
+            namespace: Some("other".to_owned()),
+            kind: ResourceKind::Pod,
+        };
+        state.apply_items(
+            &outdated,
+            Ok(KubeItems::Pods(vec![pod("other", "intruder")])),
+        );
+        let Some(Loadable::Ready(KubeItems::Pods(pods))) =
+            state.session().map(|open| open.items().clone())
+        else {
+            panic!("expected pods");
+        };
+        assert_eq!(
+            pods[0].name, "web-1",
+            "the outdated answer did not replace the current one"
+        );
+
+        // And an answer arriving after leaving the session is ignored without a panic.
+        state.handle_key(key(KeyCode::Char('b')));
+        state.apply_items(&outdated, Ok(KubeItems::Pods(Vec::new())));
+        state.apply_namespaces("dev", Ok(Vec::new()));
+        assert!(state.session().is_none(), "still out");
+    }
+
+    #[test]
+    fn brackets_cycle_the_kinds_and_clear_the_old_objects() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        let list = command(state.handle_key(key(KeyCode::Char(']'))));
+        assert_eq!(
+            list,
+            KubeCommand::List(KubeQuery {
+                context: "dev".to_owned(),
+                namespace: Some("apps".to_owned()),
+                kind: ResourceKind::Deployment,
+            }),
+            "next kind, same namespace"
+        );
+        assert_eq!(
+            state.session().map(|open| open.items().clone()),
+            Some(Loadable::Loading),
+            "pods are not shown under the deployments title"
+        );
+        let back = command(state.handle_key(key(KeyCode::Char('['))));
+        assert!(
+            matches!(back, KubeCommand::List(query) if query.kind == ResourceKind::Pod),
+            "previous"
+        );
+        let wrapped = command(state.handle_key(key(KeyCode::Char('['))));
+        assert!(
+            matches!(wrapped, KubeCommand::List(query) if query.kind == ResourceKind::Namespace),
+            "wraps to the last kind"
+        );
+    }
+
+    #[test]
+    fn a_toggles_all_namespaces_and_remembers_the_one_it_left() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        let all = command(state.handle_key(key(KeyCode::Char('a'))));
+        assert!(
+            matches!(all, KubeCommand::List(query) if query.namespace.is_none()),
+            "all namespaces"
+        );
+        let back = command(state.handle_key(key(KeyCode::Char('a'))));
+        assert!(
+            matches!(back, KubeCommand::List(query) if query.namespace.as_deref() == Some("apps")),
+            "back to the one it left"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_namespace_selects_it_and_shows_its_pods() {
+        let mut state = connected(KubeItems::Namespaces(namespaces(&["apps", "default"])));
+        let list = command(state.handle_key(key(KeyCode::Enter)));
+        assert_eq!(
+            list,
+            KubeCommand::List(KubeQuery {
+                context: "dev".to_owned(),
+                namespace: Some("apps".to_owned()),
+                kind: ResourceKind::Pod,
+            }),
+            "the first namespace, listing pods"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_pod_opens_its_logs_keyed_by_what_was_asked() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        let PageKey::Text {
+            id,
+            name,
+            label,
+            command,
+        } = state.handle_key(key(KeyCode::Enter))
+        else {
+            panic!("expected a text view");
+        };
+        assert_eq!(
+            (name.as_str(), label),
+            ("web-1", "Logs"),
+            "title and tab label"
+        );
+        assert_eq!(
+            id, "logs:dev/apps/web-1",
+            "key names context, namespace and pod"
+        );
+        assert_eq!(
+            command,
+            Command::Kube(KubeCommand::Text {
+                context: "dev".to_owned(),
+                object: KubeObject {
+                    kind: ResourceKind::Pod,
+                    namespace: Some("apps".to_owned()),
+                    name: "web-1".to_owned(),
+                },
+                view: TextView::Logs,
+                key: id,
+            }),
+            "asks for the pod in its own namespace"
+        );
+    }
+
+    #[test]
+    fn i_describes_and_y_shows_yaml_for_any_object_and_uses_its_own_namespace() {
+        let mut state = connected(KubeItems::Pods(vec![pod("kube-system", "dns")]));
+        // Listing all namespaces must not make a pod's text come from the wrong namespace.
+        state.handle_key(key(KeyCode::Char('a')));
+        let query = state.session().expect("session").query();
+        state.apply_items(&query, Ok(KubeItems::Pods(vec![pod("kube-system", "dns")])));
+        let PageKey::Text { command, label, .. } = state.handle_key(key(KeyCode::Char('y'))) else {
+            panic!("expected a text view");
+        };
+        assert_eq!(label, "YAML", "label");
+        assert!(
+            matches!(&command, Command::Kube(KubeCommand::Text { object, view: TextView::Yaml, .. }) if object.namespace.as_deref() == Some("kube-system")),
+            "{command:?}"
+        );
+        let PageKey::Text { label, .. } = state.handle_key(key(KeyCode::Char('i'))) else {
+            panic!("expected a text view");
+        };
+        assert_eq!(label, "Describe", "i describes");
+    }
+
+    #[test]
+    fn deleting_asks_first_and_names_the_selected_object_in_its_own_namespace() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('d'))),
+            PageKey::Handled,
+            "asks"
+        );
+        assert!(
+            matches!(
+                state.session().map(|open| open.list().mode().clone()),
+                Some(Mode::ConfirmRemove { .. })
+            ),
+            "prompt open"
+        );
+        let expected = KubeCommand::Delete {
+            refresh: state.session().expect("session").query(),
+            object: KubeObject {
+                kind: ResourceKind::Pod,
+                namespace: Some("apps".to_owned()),
+                name: "web-1".to_owned(),
+            },
+        };
+        assert_eq!(
+            command(state.handle_key(key(KeyCode::Char('y')))),
+            expected,
+            "y confirms"
+        );
+    }
+
+    #[test]
+    fn nodes_cannot_be_deleted_and_cancelling_deletes_nothing() {
+        let node = Node {
+            name: "n1".to_owned(),
+            ready: true,
+            health: Health::Ok,
+            roles: "control-plane".to_owned(),
+            version: "v1.31".to_owned(),
+            created: String::new(),
+        };
+        let mut state = connected(KubeItems::Nodes(vec![node]));
+        state.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(
+            state.session().map(|open| open.list().mode().clone()),
+            Some(Mode::Browsing),
+            "no prompt for a node"
+        );
+
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        state.handle_key(key(KeyCode::Char('d')));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('n'))),
+            PageKey::Handled,
+            "n cancels"
+        );
+    }
+
+    #[test]
+    fn system_namespaces_are_never_offered_for_deletion() {
+        let mut state = connected(KubeItems::Namespaces(namespaces(&[
+            "default",
+            "kube-system",
+            "kube-public",
+            "apps",
+        ])));
+        // Sorted: apps, default, kube-public, kube-system.
+        for protected in 1..4 {
+            state.handle_key(key(KeyCode::Char('g')));
+            for _ in 0..protected {
+                state.handle_key(key(KeyCode::Char('j')));
+            }
+            state.handle_key(key(KeyCode::Char('d')));
+            assert_eq!(
+                state.session().map(|open| open.list().mode().clone()),
+                Some(Mode::Browsing),
+                "row {protected} must not be deletable"
+            );
+        }
+        state.handle_key(key(KeyCode::Char('g')));
+        state.handle_key(key(KeyCode::Char('d')));
+        assert!(
+            matches!(
+                state.session().map(|open| open.list().mode().clone()),
+                Some(Mode::ConfirmRemove { .. })
+            ),
+            "an ordinary namespace can be deleted after confirming"
+        );
+    }
+
+    #[test]
+    fn plus_and_minus_scale_a_deployment_by_one_and_stop_at_zero() {
+        let mut state = connected(KubeItems::Deployments(vec![deployment("apps", "web", 2)]));
+        let up = command(state.handle_key(key(KeyCode::Char('+'))));
+        assert!(
+            matches!(up, KubeCommand::Scale { replicas: 3, .. }),
+            "{up:?}"
+        );
+        let down = command(state.handle_key(key(KeyCode::Char('-'))));
+        assert!(
+            matches!(down, KubeCommand::Scale { replicas: 1, .. }),
+            "{down:?}"
+        );
+
+        let mut state = connected(KubeItems::Deployments(vec![deployment("apps", "web", 0)]));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('-'))),
+            PageKey::Handled,
+            "cannot go below zero"
+        );
+
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('+'))),
+            PageKey::Handled,
+            "pods do not scale"
+        );
+    }
+
+    #[test]
+    fn r_restarts_deployments_only() {
+        let mut state = connected(KubeItems::Deployments(vec![deployment("apps", "web", 1)]));
+        assert!(matches!(
+            command(state.handle_key(key(KeyCode::Char('r')))),
+            KubeCommand::Restart { .. }
+        ));
+        let service = Service {
+            name: "web".to_owned(),
+            namespace: "apps".to_owned(),
+            kind: "ClusterIP".to_owned(),
+            cluster_ip: "10.0.0.1".to_owned(),
+            external: String::new(),
+            ports: "80/TCP".to_owned(),
+            created: String::new(),
+        };
+        let mut state = connected(KubeItems::Services(vec![service]));
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('r'))),
+            PageKey::Handled,
+            "services do not restart"
+        );
+    }
+
+    #[test]
+    fn the_filter_matches_namespaces_and_ids_are_namespaced() {
+        let mut state = connected(KubeItems::Pods(vec![
+            pod("apps", "web"),
+            pod("other", "web"),
+        ]));
+        state.handle_key(key(KeyCode::Char('/')));
+        for typed in "other".chars() {
+            state.handle_key(key(KeyCode::Char(typed)));
+        }
+        let Some(session) = state.session() else {
+            panic!("session");
+        };
+        let Loadable::Ready(KubeItems::Pods(pods)) = session.items() else {
+            panic!("pods");
+        };
+        assert_eq!(session.list().visible(pods).len(), 1, "namespace matches");
+        let ids: Vec<String> = pods
+            .iter()
+            .map(|found| Row::id(found).into_owned())
+            .collect();
+        assert_eq!(
+            ids,
+            ["apps/web", "other/web"],
+            "same name in two namespaces stays distinguishable"
+        );
+    }
+
+    #[test]
+    fn config_exposes_what_the_page_needs_to_explain_itself() {
+        let state = loaded(false);
+        assert!(
+            matches!(state.config(), Config::Loaded { kubectl_installed: false, contexts, .. } if contexts.len() == 2),
+            "{:?}",
+            state.config()
+        );
+    }
+}
