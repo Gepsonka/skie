@@ -4,6 +4,12 @@
 //! navigation, general actions, per-container and per-image actions, and the commands
 //! contributed by extensions. [`fuzzy_match`] is the (UI-free, unit-tested) ranking function.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "the fuzzy matcher is a dynamic-programming scorer over `query x text` matrices whose indices are bounded by the loops that build them"
+)]
+
+use crate::ui::Clickable as _;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, KeyBinding, KeyDownEvent, MouseButton,
     Subscription, Window, actions, div, prelude::*, px,
@@ -93,7 +99,7 @@ fn shortcut_for_position(n: usize) -> Option<String> {
     }
 }
 
-pub fn modifier_glyph() -> &'static str {
+pub const fn modifier_glyph() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -115,6 +121,14 @@ pub struct Match {
 /// Case-insensitive subsequence match of `query` against `text`, returning the best-scoring
 /// alignment. Consecutive runs, word starts and early matches score higher; gaps cost a little.
 /// Whitespace in the query is ignored. `None` if `query` is not a subsequence of `text`.
+#[allow(
+    clippy::items_after_statements,
+    reason = "the DP sentinel sits next to the matrices it sizes"
+)]
+#[allow(
+    clippy::useless_let_if_seq,
+    reason = "mirrors the scoring recurrence step by step"
+)]
 pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
     let q: Vec<char> = query
         .chars()
@@ -229,7 +243,7 @@ pub enum ContainerOp {
     Remove,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Go(Route),
     Refresh,
@@ -273,7 +287,7 @@ impl Item {
         self
     }
 
-    fn typed_only(mut self) -> Self {
+    const fn typed_only(mut self) -> Self {
         self.on_empty = false;
         self
     }
@@ -458,7 +472,7 @@ pub struct Palette {
 const VISIBLE_ROWS: usize = 10;
 
 impl Skie {
-    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.palette.is_some() {
             return;
         }
@@ -481,7 +495,7 @@ impl Skie {
         cx.notify();
     }
 
-    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.palette.take().is_some() {
             self.focus.focus(window);
             cx.notify();
@@ -489,7 +503,7 @@ impl Skie {
     }
 
     /// Current query, the item list and the ranked hits.
-    fn palette_hits(&self, cx: &Context<Self>) -> (Vec<Item>, Vec<(usize, Match)>) {
+    fn palette_hits(&self, cx: &Context<'_, Self>) -> (Vec<Item>, Vec<(usize, Match)>) {
         let query = self
             .palette
             .as_ref()
@@ -500,7 +514,7 @@ impl Skie {
         (items, hits)
     }
 
-    fn palette_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn palette_move(&mut self, delta: isize, cx: &mut Context<'_, Self>) {
         let (_, hits) = self.palette_hits(cx);
         if let Some(p) = &mut self.palette
             && !hits.is_empty()
@@ -515,10 +529,10 @@ impl Skie {
         &mut self,
         index: Option<usize>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let (items, hits) = self.palette_hits(cx);
-        let pick = index.or(self.palette.as_ref().map(|p| p.selected));
+        let pick = index.or_else(|| self.palette.as_ref().map(|p| p.selected));
         let command = pick
             .and_then(|i| hits.get(i))
             .map(|(item, _)| items[*item].command.clone());
@@ -528,7 +542,12 @@ impl Skie {
         }
     }
 
-    pub fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         match command {
             Command::Go(route) => self.go(route, window, cx),
             Command::Refresh => self.refresh_all(cx),
@@ -538,10 +557,10 @@ impl Skie {
                 settings::apply_appearance(window, cx);
                 cx.notify();
             }
-            Command::ReloadExtensions => self.extensions.update(cx, |e, cx| e.reload(cx)),
+            Command::ReloadExtensions => self.extensions.update(cx, Extensions::reload),
             Command::PullImage(reference) => {
                 self.engine.update(cx, |e, cx| {
-                    e.run_op("pull", cx, move |c| c.pull_image(&reference))
+                    e.run_op("pull", cx, move |c| c.pull_image(&reference));
                 });
             }
             Command::Container(op, id) => {
@@ -552,13 +571,13 @@ impl Skie {
                         ContainerOp::Stop => c.stop_container(&id),
                         ContainerOp::Restart => c.restart_container(&id),
                         ContainerOp::Remove => c.remove_container(&id, true),
-                    })
+                    });
                 });
             }
             Command::RemoveImage(id) => {
                 let key = format!("image:{id}");
                 self.engine.update(cx, |e, cx| {
-                    e.run_op(key, cx, move |c| c.remove_image(&id, false))
+                    e.run_op(key, cx, move |c| c.remove_image(&id, false));
                 });
             }
             Command::Extension { extension, command } => {
@@ -570,19 +589,19 @@ impl Skie {
     }
 
     /// ⌘1…⌘9: the n-th page of the sidebar.
-    pub fn go_to_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn go_to_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(page) = Page::ALL.get(n) {
             self.go(Route::Page(*page), window, cx);
         }
     }
 
-    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        self.engine.update(cx, |e, cx| e.refresh(cx));
-        self.extensions.update(cx, |e, cx| e.refresh_list(cx));
+    pub fn refresh_all(&mut self, cx: &mut Context<'_, Self>) {
+        self.engine.update(cx, Engine::refresh);
+        self.extensions.update(cx, Extensions::refresh_list);
     }
 
     /// Focuses the search box of the current list page; elsewhere, jumps to Containers first.
-    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let searchable = matches!(
             &self.route,
             Route::Page(
@@ -598,7 +617,12 @@ impl Skie {
 
     /// Key handling while the palette is open (installed as a capture listener so the text input
     /// doesn't swallow the arrow keys).
-    pub fn palette_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn palette_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.palette.is_none() {
             return;
         }
@@ -616,7 +640,7 @@ impl Skie {
         cx.stop_propagation();
     }
 
-    pub fn palette_overlay(&self, cx: &Context<Self>) -> Option<Div> {
+    pub fn palette_overlay(&self, cx: &Context<'_, Self>) -> Option<Div> {
         let palette = self.palette.as_ref()?;
         let (items, hits) = self.palette_hits(cx);
         let selected = palette.selected.min(hits.len().saturating_sub(1));
@@ -639,7 +663,7 @@ impl Skie {
                         .px_3()
                         .h(px(34.))
                         .rounded_md()
-                        .cursor_pointer()
+                        .clickable()
                         .when(active, |d| d.bg(theme::surface_hover()))
                         .hover(|s| s.bg(theme::surface_hover()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -680,9 +704,9 @@ impl Skie {
                 .items_start()
                 .pt(px(90.))
                 .bg(gpui::rgba(if theme::is_dark() {
-                    0x00000066
+                    0x0000_0066
                 } else {
-                    0x1b1b2233
+                    0x1b1b_2233
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -733,7 +757,8 @@ fn highlighted(text: &str, positions: &[usize]) -> Div {
         .children(segments.into_iter().map(|(s, hit)| {
             div()
                 .when(hit, |d| {
-                    d.text_color(theme::accent()).font_weight(FontWeight::BOLD)
+                    d.text_color(theme::accent_text())
+                        .font_weight(FontWeight::BOLD)
                 })
                 .child(s)
         }))
@@ -854,7 +879,7 @@ mod tests {
         let m = modifier_glyph();
         assert_eq!(labels[8], format!("{m}9"));
         assert_eq!(labels[9], format!("{m}0"));
-        assert!(labels[10].ends_with("1") && labels[10].contains('⇧') == cfg!(target_os = "macos"));
+        assert!(labels[10].ends_with('1') && labels[10].contains('⇧') == cfg!(target_os = "macos"));
         let unique: std::collections::HashSet<_> = labels.iter().collect();
         assert_eq!(unique.len(), labels.len(), "labels must be unique");
         assert_eq!(shortcut_for_position(16), None);

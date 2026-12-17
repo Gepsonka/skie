@@ -66,6 +66,26 @@
         return item;
       },
     },
+    tray: {
+      // Adds (or, for an existing id, replaces) an entry in the system tray menu. Clicking it runs
+      // `command` (default: the id). `update({...})` changes it later; `dispose()` removes it.
+      registerMenuItem(item) {
+        const state = Object.assign({ id: '', label: '', enabled: true, visible: true, command: '' }, item || {});
+        const id = String(state.id);
+        const send = () => call('trayItem', {
+          id,
+          label: String(state.label),
+          enabled: state.enabled !== false,
+          checked: state.checked === undefined || state.checked === null ? null : !!state.checked,
+          command: String(state.command || id),
+          visible: state.visible !== false,
+        });
+        send();
+        const handle = new Disposable(() => { state.visible = false; send(); });
+        handle.update = (patch) => { Object.assign(state, patch || {}); send(); };
+        return handle;
+      },
+    },
     containerEngine: {
       listContainers: () => Promise.resolve(call('listContainers')),
       listImages: () => Promise.resolve(call('listImages')),
@@ -94,6 +114,16 @@
         };
       },
       onDidChangeConfiguration: configEvents.event,
+    },
+    registry: {
+      // Offers a registry on the Registries page (`{ name, url }`, `url` is the host). Disposing
+      // withdraws it. Credentials are still entered by the user and kept in the keychain.
+      suggestRegistry(suggestion) {
+        const s = suggestion || {};
+        const url = String(s.url || '');
+        call('suggestRegistry', { name: String(s.name || url), url });
+        return new Disposable(() => call('removeRegistrySuggestion', { url }));
+      },
     },
     provider: {
       createProvider(options) {

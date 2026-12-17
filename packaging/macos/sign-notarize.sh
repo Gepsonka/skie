@@ -20,12 +20,14 @@
 # Other
 #   NOTARIZE=0                 sign only
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/../lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 
 [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"
 need codesign "Xcode command line tools"
 
 MODE="${1:-app}"
+# shellcheck disable=SC2012 # newest .dmg by mtime; the names come from our own build
 case "$MODE" in
   app) TARGET="${2:-$DIST_DIR/Skie.app}" ;;
   dmg) TARGET="${2:-$(ls -t "$DIST_DIR"/Skie-*.dmg 2>/dev/null | head -1)}" ;;
@@ -51,7 +53,8 @@ if [[ -n "${APPLE_CERTIFICATE:-}" && -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]]; th
   security import "$P12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
   rm -f "$P12"
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN" >/dev/null
-  security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+  read -r -a EXISTING_KEYCHAINS <<<"$(security list-keychains -d user | tr -d '"' | xargs)"
+  security list-keychains -d user -s "$KEYCHAIN" "${EXISTING_KEYCHAINS[@]}"
   if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
     APPLE_SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" \
       | awk -F'"' '/Developer ID Application/{print $2; exit}')"

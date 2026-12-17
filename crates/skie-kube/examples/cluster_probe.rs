@@ -1,6 +1,17 @@
 //! `cargo run -p skie-kube --example cluster_probe -- <machine>` creates Skie's local cluster in a
 //! running Podman machine, talks to it with kubectl through a temporary kubeconfig, loads a local
 //! image, then deletes everything it created (including the data volume).
+
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::missing_assert_message,
+    reason = "dev tool: prints its findings and aborts on failure"
+)]
 use std::{process::Command, time::Duration};
 
 use skie_kube::{

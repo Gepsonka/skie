@@ -7,6 +7,14 @@
 //! Everything created is named `skie-test-*` (and labelled `skie-test=1` where prune is used so
 //! it never touches other resources) and is removed again, even when an assertion fails.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration tests: a failed assertion or unwrap is the failure report"
+)]
+
 use skie_podman::{
     Client, NetworkSpec, PodSpec, RunSpec, VolumeSpec,
     machine::{list_machines, socket_candidates},

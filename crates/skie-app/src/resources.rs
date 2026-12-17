@@ -1,7 +1,8 @@
 //! State and helpers shared by the pod, volume and network pages (forms, detail tabs, async
 //! loading, clipboard/save). The pages themselves live in `pods.rs`, `volumes.rs`, `networks.rs`.
 
-use std::{collections::HashSet, path::PathBuf};
+use crate::ui::Clickable as _;
+use std::collections::HashSet;
 
 use gpui::{
     ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, ScrollHandle,
@@ -76,7 +77,11 @@ pub struct Resources {
     tasks: Vec<Task<()>>,
 }
 
-pub fn input(window: &mut Window, cx: &mut Context<Skie>, placeholder: &str) -> Entity<InputState> {
+pub fn input(
+    window: &mut Window,
+    cx: &mut Context<'_, Skie>,
+    placeholder: &str,
+) -> Entity<InputState> {
     let placeholder = placeholder.to_owned();
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
@@ -104,12 +109,15 @@ pub fn form_field(label: &str, hint: &str, input: &Entity<InputState>) -> Div {
 
 /// A checkbox-style toggle row; the caller attaches `on_click`.
 pub fn check(id: impl Into<String>, label: &str, on: bool) -> Stateful<Div> {
+    let id = id.into();
+    let selector = id.clone();
     div()
-        .id(eid(id.into()))
+        .id(eid(id))
+        .debug_selector(move || selector)
         .flex()
         .items_center()
         .gap_2()
-        .cursor_pointer()
+        .clickable()
         .child(
             div()
                 .flex()
@@ -137,7 +145,7 @@ pub fn form_card() -> Div {
 
 impl Skie {
     /// Called from `go()`: builds the forms for a create route and starts loading detail data.
-    pub(crate) fn enter_resource_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn enter_resource_route(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.route.clone() {
             Route::PodCreate => {
                 self.res.pod_form = Some(PodForm {
@@ -177,7 +185,7 @@ impl Skie {
                 });
             }
             Route::Pod(id) => {
-                let i = id.clone();
+                let i = id;
                 self.load(cx, move |c| c.inspect_pod(&i), |r, v| r.inspect = Some(v));
             }
             Route::Volume(name) => {
@@ -226,7 +234,7 @@ impl Skie {
     /// The task is dropped (cancelled) on the next navigation.
     pub(crate) fn load<T: Send + 'static>(
         &mut self,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Client) -> skie_podman::Result<T> + Send + 'static,
         store: impl FnOnce(&mut Resources, Result<T, String>) + 'static,
     ) {
@@ -268,9 +276,9 @@ impl Skie {
         &mut self,
         key: impl Into<String>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         work: impl FnOnce(Client) -> Result<T, E> + Send + 'static,
-        done: impl FnOnce(&mut Skie, T, &mut Window, &mut Context<Skie>) + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<'_, Self>) + 'static,
     ) {
         let Some(client) = self.engine.read(cx).client() else {
             self.toast_error("Podman is not connected", cx);
@@ -308,7 +316,7 @@ impl Skie {
         .detach();
     }
 
-    pub(crate) fn toast_error(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn toast_error(&mut self, msg: impl Into<String>, cx: &mut Context<'_, Self>) {
         let msg = msg.into();
         self.engine.update(cx, |e, cx| {
             e.last_error = Some(msg);
@@ -316,7 +324,7 @@ impl Skie {
         });
     }
 
-    pub fn set_res_tab(&mut self, tab: ResTab, cx: &mut Context<Self>) {
+    pub fn set_res_tab(&mut self, tab: ResTab, cx: &mut Context<'_, Self>) {
         self.res.tab = tab;
         if tab == ResTab::Kube && self.res.kube.is_none() {
             self.load_kube(cx);
@@ -325,7 +333,7 @@ impl Skie {
     }
 
     /// (Re)generates Kubernetes YAML for the pod being viewed.
-    pub fn load_kube(&mut self, cx: &mut Context<Self>) {
+    pub fn load_kube(&mut self, cx: &mut Context<'_, Self>) {
         let Route::Pod(id) = self.route.clone() else {
             return;
         };
@@ -338,17 +346,15 @@ impl Skie {
         );
     }
 
-    pub fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+    pub fn copy_text(&mut self, text: String, cx: &mut Context<'_, Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.res.notice = Some("Copied to the clipboard.".into());
         cx.notify();
     }
 
     /// Asks where to save `text` and writes it there.
-    pub fn save_text(&mut self, suggested: String, text: String, cx: &mut Context<Self>) {
-        let dir = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+    pub fn save_text(&mut self, suggested: String, text: String, cx: &mut Context<'_, Self>) {
+        let dir = skie_podman::home_dir().unwrap_or_else(std::env::temp_dir);
         let picked = cx.prompt_for_new_path(&dir, Some(&suggested));
         let task = cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else {
@@ -363,7 +369,7 @@ impl Skie {
                 match written {
                     Ok(()) => this.res.notice = Some(format!("Saved {}", path.display())),
                     Err(e) => {
-                        this.toast_error(format!("Couldn't save {}: {e}", path.display()), cx)
+                        this.toast_error(format!("Couldn't save {}: {e}", path.display()), cx);
                     }
                 }
                 cx.notify();
@@ -374,7 +380,7 @@ impl Skie {
     }
 
     /// Lets the user pick a YAML file and loads it into the Play Kube editor.
-    pub fn pick_kube_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn pick_kube_file(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -401,7 +407,7 @@ impl Skie {
                         }
                     }
                     Err(e) => {
-                        this.toast_error(format!("Couldn't read {}: {e}", path.display()), cx)
+                        this.toast_error(format!("Couldn't read {}: {e}", path.display()), cx);
                     }
                 }
                 cx.notify();
@@ -412,7 +418,7 @@ impl Skie {
     }
 
     /// The result banner shown above a page's content, if any.
-    pub fn notice_bar(&self, cx: &Context<Self>) -> Option<Div> {
+    pub fn notice_bar(&self, cx: &Context<'_, Self>) -> Option<Div> {
         let text = self.res.notice.clone()?;
         Some(
             div()
@@ -440,7 +446,7 @@ impl Skie {
     }
 
     /// Tab strip for the detail pages.
-    pub fn res_tabs(&self, cx: &Context<Self>, tabs: &[(ResTab, &'static str)]) -> Div {
+    pub fn res_tabs(&self, cx: &Context<'_, Self>, tabs: &[(ResTab, &'static str)]) -> Div {
         div()
             .flex()
             .gap_1()
@@ -452,7 +458,7 @@ impl Skie {
                     .py_1()
                     .rounded_md()
                     .text_sm()
-                    .cursor_pointer()
+                    .clickable()
                     .text_color(if active {
                         theme::text()
                     } else {
@@ -469,10 +475,14 @@ impl Skie {
 
     /// A code viewer for loaded text with Copy / Save… buttons. `left` goes at the start of the
     /// toolbar (e.g. an options toggle). `empty_hint` explains an empty result.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::ref_option,
+        reason = "a view builder: every argument is a distinct piece of page state held by reference"
+    )]
     pub fn text_panel(
         &self,
-        cx: &Context<Self>,
+        cx: &Context<'_, Self>,
         id: &'static str,
         data: &Option<Result<String, String>>,
         scroll: &ScrollHandle,
@@ -503,14 +513,14 @@ impl Skie {
                     .child(
                         button(format!("{id}-copy"), "Copy", Kind::Subtle, !ready).on_click(
                             cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.copy_text(copy_text.clone(), cx)
+                                this.copy_text(copy_text.clone(), cx);
                             }),
                         ),
                     )
                     .child(
                         button(format!("{id}-save"), "Save…", Kind::Subtle, !ready).on_click(
                             cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.save_text(file_name.clone(), save_text.clone(), cx)
+                                this.save_text(file_name.clone(), save_text.clone(), cx);
                             }),
                         ),
                     ),
@@ -535,7 +545,12 @@ impl Skie {
     }
 
     /// "Used by" list for volume / network details: containers link to their detail page.
-    pub fn used_by(&self, cx: &Context<Self>, engine: &crate::engine::Engine, what: &str) -> Div {
+    pub fn used_by(
+        &self,
+        cx: &Context<'_, Self>,
+        engine: &crate::engine::Engine,
+        what: &str,
+    ) -> Div {
         let body = match &self.res.users {
             None => div()
                 .text_sm()
@@ -559,10 +574,10 @@ impl Skie {
                         if known {
                             div()
                                 .id(eid(format!("user-{id}")))
-                                .cursor_pointer()
-                                .text_color(theme::accent_hover())
+                                .clickable()
+                                .text_color(theme::accent_text())
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.go(Route::Container(open.clone()), window, cx)
+                                    this.go(Route::Container(open.clone()), window, cx);
                                 }))
                                 .child(name.clone())
                                 .into_any_element()

@@ -2,9 +2,33 @@
 
 use gpui::{
     Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, prelude::*, px,
+    rems,
 };
 
 use crate::theme;
+
+/// Makes a clickable element usable from the keyboard: Tab reaches it, a ring shows it has focus,
+/// and Enter or Space fire its `on_click` handler (GPUI does that for focused elements). Use it
+/// everywhere instead of a bare `cursor_pointer()`.
+///
+/// The ring is a 2px border with a compensating -2px margin, so focusing never moves anything.
+/// (A box shadow is no good here: GPUI paints it as a filled rectangle behind the element, which
+/// only looks like a ring when the element has an opaque background.) No clickable element sets
+/// its own margin; one that did would lose it while focused.
+pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
+    fn clickable(self) -> Self {
+        self.cursor_pointer().tab_index(0).focus(|style| {
+            // The border grows the box by 2px a side; the matching negative margin keeps
+            // the content and its siblings where they were.
+            style
+                .border_2()
+                .border_color(theme::accent_text())
+                .m(px(-2.))
+        })
+    }
+}
+
+impl<T: StatefulInteractiveElement + Styled> Clickable for T {}
 
 pub fn page(
     title: &str,
@@ -21,14 +45,19 @@ pub fn page(
             div()
                 .flex()
                 .flex_none()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                // Wraps (title above the actions) when large text leaves no room for both.
+                .gap_x_3()
                 .px_6()
-                .h(px(64.))
+                .py_2()
+                .min_h(rems(4.))
                 .child(
                     div()
                         .flex()
                         .flex_col()
+                        .min_w_0()
                         .child(
                             div()
                                 .text_xl()
@@ -76,7 +105,7 @@ pub fn badge(text: impl Into<String>, color: Rgba) -> Div {
         .child(div().text_xs().text_color(color).child(text.into()))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
     Subtle,
@@ -91,10 +120,25 @@ pub fn button(
 ) -> Stateful<Div> {
     let id: SharedString = id.into();
     let selector = id.to_string();
-    let (bg, hover, fg) = match kind {
-        Kind::Primary => (theme::accent(), theme::accent_hover(), theme::on_accent()),
-        Kind::Subtle => (theme::surface_hover(), theme::border(), theme::text()),
-        Kind::Danger => (theme::surface_hover(), theme::red(), theme::text()),
+    let (bg, hover, fg, hover_fg) = match kind {
+        Kind::Primary => (
+            theme::accent(),
+            theme::accent_hover(),
+            theme::on_accent(),
+            theme::on_accent(),
+        ),
+        Kind::Subtle => (
+            theme::surface_hover(),
+            theme::border(),
+            theme::text(),
+            theme::text(),
+        ),
+        Kind::Danger => (
+            theme::surface_hover(),
+            theme::red_fill(),
+            theme::text(),
+            theme::on_accent(),
+        ),
     };
     div()
         .id(ElementId::Name(id))
@@ -109,7 +153,8 @@ pub fn button(
         .child(label.to_owned())
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| {
-            d.cursor_pointer().hover(move |s| s.bg(hover))
+            d.clickable()
+                .hover(move |s| s.bg(hover).text_color(hover_fg))
         })
 }
 
@@ -131,6 +176,9 @@ pub fn empty(title: &str, hint: &str) -> Div {
 }
 
 /// Column width: fixed pixels, or flexible (shares the remaining space).
+/// The narrowest a flexible column gets, in rems.
+const FLEX_MIN_REMS: f32 = 4.5;
+
 #[derive(Clone, Copy)]
 pub enum W {
     Fixed(f32),
@@ -138,10 +186,20 @@ pub enum W {
 }
 
 pub fn cell(w: W, child: impl IntoElement) -> Div {
-    let d = div().flex().items_center().pr_3();
+    // The cell clips its content (for truncation), so it leaves 2px (the focus ring) free around
+    // a button; the left and right paddings still add up to the old 12px.
+    let d = div()
+        .flex()
+        .items_center()
+        .py(px(3.))
+        .pl(px(2.))
+        .pr(px(10.));
     match w {
-        W::Fixed(px_) => d.w(px(px_)).flex_none().overflow_hidden(),
-        W::Flex => d.flex_1().min_w_0().overflow_hidden(),
+        // Widths are in rems (the value is the width in pixels at 100%), so columns grow with
+        // the text instead of cutting it off.
+        W::Fixed(px_) => d.w(rems(px_ / 16.)).flex_none().overflow_hidden(),
+        // Never so narrow that a name or an image reference shrinks to a couple of letters.
+        W::Flex => d.flex_1().min_w(rems(FLEX_MIN_REMS)).overflow_hidden(),
     }
     .child(child)
 }
@@ -150,13 +208,32 @@ pub fn text_cell(w: W, text: impl Into<String>) -> Div {
     cell(w, div().min_w_0().truncate().child(text.into()))
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "shared table helper; not every page builds a header row"
+)]
+/// The narrowest, in rems, a table with these columns may get before it scrolls sideways instead
+/// of squeezing them: fixed columns as declared, flexible ones at their minimum, plus the row
+/// padding. `extra` is any column not in `cols` (a leading checkbox, say), in pixels at 100%.
+pub fn table_min_width(cols: &[(&str, W)], extra: f32) -> f32 {
+    1.5 + extra / 16.
+        + cols
+            .iter()
+            .map(|(_, w)| match w {
+                W::Fixed(px_) => px_ / 16.,
+                W::Flex => FLEX_MIN_REMS,
+            })
+            .sum::<f32>()
+}
+
 pub fn table_header(cols: &[(&str, W)]) -> Div {
+    let min_width = table_min_width(cols, 0.);
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(px(32.))
+        .h(rems(2.))
+        .min_w(rems(min_width))
         .px_3()
         .border_b_1()
         .border_color(theme::border())
@@ -170,15 +247,24 @@ pub fn table_row() -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .h(px(44.))
+        .h(rems(2.75))
         .px_3()
         .text_sm()
         .border_b_1()
         .border_color(theme::border())
 }
 
-/// A scrollable table body. `id` must be unique per page.
-pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
+/// A scrollable table body. `id` must be unique per page. Scrolls sideways when the window (or
+/// the text size) leaves less room than the columns need, and vertically through the rows.
+pub fn table(id: &'static str, mut header: Div, rows: Vec<Div>) -> Div {
+    let min_width = header.style().min_size.width;
+    let mut grid = div()
+        .flex()
+        .flex_col()
+        .h_full()
+        .w_full()
+        .debug_selector(move || format!("{id}-grid"));
+    grid.style().min_size.width = min_width;
     div()
         .flex()
         .flex_col()
@@ -188,16 +274,26 @@ pub fn table(id: &'static str, header: Div, rows: Vec<Div>) -> Div {
         .bg(theme::surface())
         .border_1()
         .border_color(theme::border())
-        .child(header)
+        .overflow_hidden()
         .child(
             div()
-                .id(id)
-                .flex()
-                .flex_col()
+                .id(eid(format!("{id}-x")))
+                .debug_selector(move || format!("{id}-x"))
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .children(rows),
+                .overflow_x_scroll()
+                .child(
+                    grid.child(header).child(
+                        div()
+                            .id(id)
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
+                ),
         )
 }
 
@@ -205,7 +301,7 @@ pub fn eid(id: impl Into<SharedString>) -> ElementId {
     ElementId::Name(id.into())
 }
 
-pub const MONO: &str = "Menlo";
+pub const MONO: &str = skie_terminal::MONO_FONT;
 
 /// Monospace, scrollable text block (logs, JSON). Pass a `ScrollHandle` to control scrolling.
 pub fn code_block(id: &'static str, text: &str, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
@@ -255,6 +351,7 @@ pub fn open_url(url: &str) {
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", "start", ""]);
+        skie_podman::process::no_console(&mut c);
         c
     };
     let _ = cmd.arg(url).spawn();

@@ -1,14 +1,30 @@
-//! Smallest useful Skie WASM extension: registers two commands, a status bar item and a provider.
+//! Smallest useful Skie WASM extension: registers commands, a status bar item, tray items and a
+//! provider, and follows configuration changes.
 
 wit_bindgen::generate!({
     world: "extension",
     path: "../../../wit",
 });
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use skie::extension::{
     engine, host,
-    types::{Level, StatusItem},
+    types::{Level, StatusItem, TrayItem},
 };
+
+static LOUD: AtomicBool = AtomicBool::new(false);
+
+fn show_loud_item() {
+    host::set_tray_item(&TrayItem {
+        id: "hello-wasm.loud".into(),
+        label: "Loud greetings".into(),
+        enabled: true,
+        checked: Some(LOUD.load(Ordering::Relaxed)),
+        command: "hello-wasm.loud".into(),
+        visible: true,
+    });
+}
 
 struct Hello;
 
@@ -24,9 +40,36 @@ impl Guest for Hello {
             command: "hello-wasm.say".into(),
             visible: true,
         });
+        host::register_command("hello-wasm.loud");
+        host::suggest_registry("Hello Registry", "registry.hello.example:5000");
+        host::set_tray_item(&TrayItem {
+            id: "hello-wasm.say".into(),
+            label: "Say hello (WASM)".into(),
+            enabled: true,
+            checked: None,
+            // Empty: the host runs the command named like the id.
+            command: String::new(),
+            visible: true,
+        });
+        show_loud_item();
         host::register_provider("hello-wasm", "Hello WASM", "ready");
         host::register_lifecycle("hello-wasm");
         Ok(())
+    }
+
+    fn configuration_changed(key: String) {
+        if key == "hello-wasm.greeting" {
+            let greeting = host::get_configuration(&key)
+                .map(|v| v.trim_matches('"').to_owned())
+                .unwrap_or_default();
+            host::set_status_item(&StatusItem {
+                id: "main".into(),
+                text: greeting,
+                tooltip: "Provided by the hello-wasm extension".into(),
+                command: "hello-wasm.say".into(),
+                visible: true,
+            });
+        }
     }
 
     fn deactivate() {
@@ -47,6 +90,11 @@ impl Guest for Hello {
                 // The engine returns a JSON array; count its top-level objects cheaply.
                 let count = containers.matches("\"Id\"").count();
                 host::show_message(Level::Info, &format!("{count} containers"));
+                Ok(())
+            }
+            "hello-wasm.loud" => {
+                LOUD.fetch_xor(true, Ordering::Relaxed);
+                show_loud_item();
                 Ok(())
             }
             "hello-wasm.spin" => loop {},

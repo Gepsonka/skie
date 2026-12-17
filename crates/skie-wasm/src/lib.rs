@@ -2,7 +2,7 @@
 //!
 //! WASM extensions are WebAssembly *components* implementing the `extension` world declared in
 //! `wit/extension.wit`. The host API mirrors the JavaScript subset in `skie-extensions`
-//! (commands, messages, status bar, engine calls, configuration, providers).
+//! (commands, messages, status bar, tray items, engine calls, configuration, providers).
 //!
 //! The embedder implements [`HostApi`], a single `call(name, json)` entry point that is the same
 //! bridge the JS host uses, so both kinds of extension share one dispatcher. Every call into guest
@@ -26,7 +26,7 @@ mod bindings {
 
 use bindings::skie::extension::{
     engine as wit_engine, host as wit_host, types as wit_types,
-    types::{Level, StatusItem},
+    types::{Level, StatusItem, TrayItem},
 };
 
 /// Fuel (roughly instructions) a guest may burn per call into it.
@@ -141,6 +141,14 @@ impl WasmExtension {
             .map_err(runtime_err)?
             .map_err(Error::Guest)
     }
+
+    /// Tells the guest that configuration key `key` changed.
+    pub fn configuration_changed(&mut self, key: &str) -> Result<(), Error> {
+        self.refuel();
+        self.instance
+            .call_configuration_changed(&mut self.store, key)
+            .map_err(runtime_err)
+    }
 }
 
 struct Ctx {
@@ -175,7 +183,7 @@ impl Ctx {
     }
 }
 
-fn level_name(level: Level) -> &'static str {
+const fn level_name(level: Level) -> &'static str {
     match level {
         Level::Log => "log",
         Level::Info => "info",
@@ -212,6 +220,25 @@ impl wit_host::Host for Ctx {
                 "text": item.text,
                 "tooltip": item.tooltip,
                 "command": item.command,
+                "visible": item.visible,
+            }),
+        );
+    }
+
+    fn set_tray_item(&mut self, item: TrayItem) {
+        let command = if item.command.is_empty() {
+            item.id.clone()
+        } else {
+            item.command
+        };
+        let _ = self.call(
+            "trayItem",
+            json!({
+                "id": item.id,
+                "label": item.label,
+                "enabled": item.enabled,
+                "checked": item.checked,
+                "command": command,
                 "visible": item.visible,
             }),
         );
@@ -257,6 +284,14 @@ impl wit_host::Host for Ctx {
 
     fn register_lifecycle(&mut self, provider_id: String) {
         let _ = self.call("registerLifecycle", json!({ "provider": provider_id }));
+    }
+
+    fn suggest_registry(&mut self, name: String, url: String) {
+        let _ = self.call("suggestRegistry", json!({ "name": name, "url": url }));
+    }
+
+    fn remove_registry_suggestion(&mut self, url: String) {
+        let _ = self.call("removeRegistrySuggestion", json!({ "url": url }));
     }
 
     fn dispose_provider(&mut self, id: String) {

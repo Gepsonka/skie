@@ -23,6 +23,21 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo fmt --all --check
 
+  windows:
+    # The Windows-only code (named-pipe transport, `cfg(windows)` paths) is invisible to the
+    # macOS/Linux jobs below, so lint and test it on its own runner. The whole workspace suite,
+    # including the GPUI tests, passes on Windows against fake engines on named pipes.
+    name: clippy + test (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
   check:
     name: clippy + test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

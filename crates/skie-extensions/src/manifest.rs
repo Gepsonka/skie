@@ -17,7 +17,7 @@ pub struct Manifest {
     pub display_name: String,
     pub version: String,
     pub description: String,
-    /// CommonJS entry point of a JavaScript extension.
+    /// `CommonJS` entry point of a JavaScript extension.
     pub main: String,
     /// Component-model `.wasm` file of a WASM extension (instead of `main`).
     pub wasm: String,
@@ -48,6 +48,9 @@ pub struct MenuContribution {
     pub command: String,
     /// Overrides the command's own title in this menu.
     pub title: String,
+    /// A `when` clause (see [`crate::when`]); the entry is shown only where it holds. Empty means
+    /// always.
+    pub when: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -109,17 +112,15 @@ impl ConfigProperty {
             return Err(format!("{value} is not one of the allowed values"));
         }
         if let Some(n) = value.as_f64() {
-            if self.minimum.is_some_and(|min| n < min) {
-                return Err(format!(
-                    "{n} is below the minimum {}",
-                    self.minimum.unwrap()
-                ));
+            if let Some(min) = self.minimum
+                && n < min
+            {
+                return Err(format!("{n} is below the minimum {min}"));
             }
-            if self.maximum.is_some_and(|max| n > max) {
-                return Err(format!(
-                    "{n} is above the maximum {}",
-                    self.maximum.unwrap()
-                ));
+            if let Some(max) = self.maximum
+                && n > max
+            {
+                return Err(format!("{n} is above the maximum {max}"));
             }
         }
         Ok(())
@@ -151,7 +152,7 @@ impl Manifest {
         let path = dir.join("package.json");
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let m: Manifest =
+        let m: Self =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if m.name.is_empty() {
             return Err(format!("{}: missing \"name\"", path.display()));
@@ -169,7 +170,7 @@ impl Manifest {
         }
     }
 
-    pub fn kind(&self) -> Kind {
+    pub const fn kind(&self) -> Kind {
         if self.wasm.is_empty() {
             Kind::JavaScript
         } else {

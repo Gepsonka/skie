@@ -13,6 +13,7 @@
 #
 # The bundle is NOT signed here; run packaging/macos/sign-notarize.sh afterwards.
 set -euo pipefail
+# shellcheck source=SCRIPTDIR/../lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
 
 [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"

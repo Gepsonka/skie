@@ -1,7 +1,7 @@
 //! Where quadlet commands run.
 
 use std::{
-    io::Write,
+    io::Write as _,
     process::{Command, Stdio},
 };
 
@@ -47,18 +47,18 @@ pub enum Backend {
 
 impl Backend {
     /// The backend for the platform: a running machine where Podman is remote, else local.
-    pub fn detect(running_machine: Option<&str>) -> Option<Backend> {
+    pub fn detect(running_machine: Option<&str>) -> Option<Self> {
         match running_machine {
-            Some(name) => Some(Backend::Machine(name.to_owned())),
-            None if cfg!(target_os = "linux") => Some(Backend::Local),
+            Some(name) => Some(Self::Machine(name.to_owned())),
+            None if cfg!(target_os = "linux") => Some(Self::Local),
             None => None,
         }
     }
 
     pub fn label(&self) -> String {
         match self {
-            Backend::Local => "this computer".into(),
-            Backend::Machine(n) => format!("machine {n}"),
+            Self::Local => "this computer".into(),
+            Self::Machine(n) => format!("machine {n}"),
         }
     }
 }
@@ -69,7 +69,7 @@ pub struct SystemShell {
 }
 
 impl SystemShell {
-    pub fn new(backend: Backend) -> Self {
+    pub const fn new(backend: Backend) -> Self {
         Self { backend }
     }
 }
@@ -85,9 +85,14 @@ impl Shell for SystemShell {
             Backend::Machine(name) => {
                 let podman = skie_podman::machine::find_podman().ok_or(Error::PodmanNotFound)?;
                 let mut c = Command::new(podman);
+                skie_podman::process::no_console(&mut c);
                 // ssh joins its arguments and hands them to the VM's login shell, so the whole
                 // script travels as one argument.
                 c.args(["machine", "ssh", name, "--", script]);
+                // On Windows, `podman machine ssh` makes OpenSSH write its known-hosts file to a
+                // literal `NUL` file in the working directory, so run it somewhere disposable.
+                #[cfg(windows)]
+                c.current_dir(std::env::temp_dir());
                 c
             }
         };
@@ -98,7 +103,7 @@ impl Shell for SystemShell {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-        let what = format!("{:?}", cmd.get_program());
+        let what = cmd.get_program().to_string_lossy().into_owned();
         let mut child = cmd
             .spawn()
             .map_err(|source| Error::Spawn { what, source })?;

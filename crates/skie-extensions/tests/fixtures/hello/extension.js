@@ -10,6 +10,14 @@ async function activate(context) {
       extensionApi.window.showInformationMessage('You have ' + containers.length + ' containers');
     }),
   );
+  // A system tray entry that runs the same command.
+  context.subscriptions.push(
+    extensionApi.tray.registerMenuItem({ id: 'say', label: 'Say hello', command: 'hello.say' }),
+  );
+  // A registry for the Registries page.
+  context.subscriptions.push(
+    extensionApi.registry.suggestRegistry({ name: 'Hello Registry', url: 'registry.hello.example:5000' }),
+  );
   console.log('hello activated');
 }
 

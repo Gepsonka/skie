@@ -1,6 +1,14 @@
 //! Tests against a real Podman. They create throwaway resources prefixed `skie-live-` and clean
 //! up after themselves. Run with: `cargo test -p skie-podman --test live -- --ignored --test-threads=1`
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "integration tests: a failed assertion or unwrap is the failure report"
+)]
+
 use std::{
     fs,
     path::PathBuf,
@@ -53,7 +61,7 @@ fn stats_report_cpu_and_memory_for_a_busy_container() {
     // Burn CPU so the delta is clearly non-zero.
     let spec = RunSpec {
         image: IMAGE.into(),
-        name: name.clone(),
+        name,
         command: vec!["sh".into(), "-c".into(), "while :; do :; done".into()],
         remove_on_exit: true,
         ..Default::default()
@@ -213,8 +221,7 @@ fn authenticated_push_and_pull() {
                     &format!("http://localhost:{port}/v2/"),
                 ])
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         {
             sleep(Duration::from_millis(500));
         }

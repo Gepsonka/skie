@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use futures::{StreamExt, channel::mpsc};
+use futures::{StreamExt as _, channel::mpsc};
 use gpui::{Context, Task};
 use skie_podman::{
     Client,
@@ -29,7 +29,7 @@ const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// A burst of events (a container start emits several) triggers one refresh.
 const EVENT_DEBOUNCE: Duration = Duration::from_millis(150);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
     Connecting,
     NoPodman,
@@ -87,7 +87,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<'_, Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 // The interval is a user setting, so it is re-read on every tick.
@@ -112,7 +112,7 @@ impl Engine {
         let stop_events = Arc::new(AtomicBool::new(false));
         let (tx, mut rx) = mpsc::unbounded::<Update>();
         {
-            let (shared, stop) = (shared_client.clone(), stop_events.clone());
+            let (shared, stop) = (Arc::clone(&shared_client), Arc::clone(&stop_events));
             let spawned = std::thread::Builder::new()
                 .name("skie-events".into())
                 .spawn(move || {
@@ -124,7 +124,7 @@ impl Engine {
                                 stop.store(true, Ordering::Relaxed);
                             }
                         },
-                    )
+                    );
                 });
             if let Err(e) = spawned {
                 eprintln!("skie: could not start the event thread: {e}; falling back to polling");
@@ -162,7 +162,7 @@ impl Engine {
         }
     }
 
-    fn on_stream_update(&mut self, update: Update, cx: &mut Context<Self>) {
+    fn on_stream_update(&mut self, update: Update, cx: &mut Context<'_, Self>) {
         match update {
             Update::Connected => {
                 self.events_live = true;
@@ -184,7 +184,7 @@ impl Engine {
     }
 
     /// Debounced refresh: collapses an event burst into a single snapshot fetch.
-    fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
+    fn schedule_refresh(&mut self, cx: &mut Context<'_, Self>) {
         if self.refresh_scheduled {
             return;
         }
@@ -206,7 +206,7 @@ impl Engine {
 
     /// A provider closure for the extension host.
     pub fn client_provider(&self) -> skie_extensions::EngineProvider {
-        let shared = self.shared_client.clone();
+        let shared = Arc::clone(&self.shared_client);
         Arc::new(move || shared.lock().ok().and_then(|c| c.clone()))
     }
 
@@ -218,12 +218,12 @@ impl Engine {
         self.busy.contains(key)
     }
 
-    pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+    pub fn dismiss_error(&mut self, cx: &mut Context<'_, Self>) {
         self.last_error = None;
         cx.notify();
     }
 
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         if self.refreshing {
             self.stale = true;
             return;
@@ -257,7 +257,7 @@ impl Engine {
     }
 
     /// Drops the current connection and rediscovers the engine (after settings changed).
-    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+    pub fn reconnect(&mut self, cx: &mut Context<'_, Self>) {
         self.generation += 1;
         self.client = None;
         self.connection = Connection::Connecting;
@@ -269,7 +269,7 @@ impl Engine {
         self.connection = r.connection;
         self.client = r.client;
         if let Ok(mut shared) = self.shared_client.lock() {
-            *shared = self.client.clone();
+            (*shared).clone_from(&self.client);
         }
         if r.podman_version.is_some() {
             self.podman_version = r.podman_version;
@@ -287,11 +287,11 @@ impl Engine {
     /// Runs a blocking engine operation on a background thread, then refreshes.
     /// The operation is recorded as a task, titled from its busy key. Prefer `run_task` with a
     /// readable title; this stays for callers that only have a key.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "kept for callers that only have a busy key")]
     pub fn run_op(
         &mut self,
         key: impl Into<String>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         op: impl FnOnce(Client) -> skie_podman::Result<()> + Send + 'static,
     ) {
         let key = key.into();
@@ -304,7 +304,7 @@ impl Engine {
         &mut self,
         title: impl Into<String>,
         keys: Vec<String>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         op: impl FnOnce(Client) -> Result<(), E> + Send + 'static,
     ) {
         let Some(client) = self.client.clone() else {
@@ -341,7 +341,7 @@ impl Engine {
     pub fn machine_op(
         &mut self,
         key: impl Into<String>,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         op: impl FnOnce() -> skie_podman::Result<()> + Send + 'static,
     ) {
         let key = key.into();
@@ -365,17 +365,17 @@ impl Engine {
         .detach();
     }
 
-    pub fn dismiss_task(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub fn dismiss_task(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         self.tasks.dismiss(id);
         cx.notify();
     }
 
-    pub fn clear_finished_tasks(&mut self, cx: &mut Context<Self>) {
+    pub fn clear_finished_tasks(&mut self, cx: &mut Context<'_, Self>) {
         self.tasks.clear_finished();
         cx.notify();
     }
 
-    pub fn set_machine_running(&mut self, name: String, start: bool, cx: &mut Context<Self>) {
+    pub fn set_machine_running(&mut self, name: String, start: bool, cx: &mut Context<'_, Self>) {
         let key = format!("machine:{name}");
         if !self.busy.insert(key.clone()) {
             return;
@@ -457,7 +457,10 @@ fn poll(previous: Option<Client>, socket_override: Option<PathBuf>) -> PollResul
         .find(|c| c.ping().is_ok());
 
     let Some(client) = client else {
-        let default = machines.iter().find(|m| m.default).or(machines.first());
+        let default = machines
+            .iter()
+            .find(|m| m.default)
+            .or_else(|| machines.first());
         let connection = match default {
             None if machine::machines_supported() => Connection::NoMachine,
             Some(m) if m.starting => Connection::MachineStarting(m.name.clone()),

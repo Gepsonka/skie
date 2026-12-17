@@ -1,4 +1,4 @@
-//! A deliberately tiny blocking HTTP/1.1 client for the Podman unix socket.
+//! A deliberately tiny blocking HTTP/1.1 client for the Podman API socket or named pipe.
 //!
 //! Every request sends `Connection: close`, so the response is simply everything up to EOF.
 //! That keeps framing trivial (no keep-alive state machine) and is plenty for the
@@ -6,13 +6,15 @@
 //! will get their own incremental reader later.
 
 use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
+    io::{Read as _, Write as _},
     path::Path,
     time::Duration,
 };
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    transport,
+};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -82,7 +84,7 @@ fn request_full(
     content_type: &str,
     timeout: Duration,
 ) -> Result<Response> {
-    let mut stream = UnixStream::connect(socket).map_err(|source| Error::Connect {
+    let mut stream = transport::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
         source,
     })?;
@@ -137,14 +139,14 @@ pub(crate) fn parse_response(raw: &[u8]) -> Result<Response> {
             .find(|h| h.name.eq_ignore_ascii_case(name))
             .and_then(|h| std::str::from_utf8(h.value).ok())
     };
-    let rest = &raw[head_len..];
+    let rest = raw.get(head_len..).unwrap_or_default();
     let body = if header("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
         decode_chunked(rest)?
     } else if let Some(len) = header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
     {
-        rest[..len.min(rest.len())].to_vec()
+        rest.split_at(len.min(rest.len())).0.to_vec()
     } else {
         rest.to_vec()
     };
@@ -156,20 +158,22 @@ pub(crate) fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {
     loop {
         let line_end =
             find_crlf(data).ok_or_else(|| Error::Protocol("truncated chunk size line".into()))?;
-        let line = std::str::from_utf8(&data[..line_end])
-            .map_err(|_| Error::Protocol("non-utf8 chunk size".into()))?;
+        let (line_bytes, after_line) = data.split_at(line_end);
+        let line = std::str::from_utf8(line_bytes)
+            .map_err(|_err| Error::Protocol("non-utf8 chunk size".into()))?;
         let size_str = line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_str, 16)
-            .map_err(|_| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
-        data = &data[line_end + 2..];
+            .map_err(|_err| Error::Protocol(format!("bad chunk size {size_str:?}")))?;
+        // `find_crlf` found two bytes at `line_end`, so the CRLF is always there to skip.
+        data = after_line.get(2..).unwrap_or_default();
         if size == 0 {
             return Ok(out);
         }
-        if data.len() < size {
+        let Some((chunk, after_chunk)) = data.split_at_checked(size) else {
             return Err(Error::Protocol("truncated chunk body".into()));
-        }
-        out.extend_from_slice(&data[..size]);
-        data = &data[size..];
+        };
+        out.extend_from_slice(chunk);
+        data = after_chunk;
         data = data.strip_prefix(b"\r\n").unwrap_or(data);
     }
 }

@@ -38,7 +38,7 @@ impl Layer {
 }
 
 /// Aggregate state of one pull or push, updated line by line.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransferProgress {
     pub layers: Vec<Layer>,
     /// Non-layer status lines ("Trying to pull …", "Writing manifest …"), oldest first.
@@ -51,7 +51,7 @@ pub struct TransferProgress {
 const MAX_MESSAGES: usize = 50;
 
 impl TransferProgress {
-    /// Feeds one JSON line from the stream. Unparseable lines are kept as plain messages.
+    /// Feeds one JSON line from the stream. Unparsable lines are kept as plain messages.
     pub fn apply_line(&mut self, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             self.message(line.trim());
@@ -134,30 +134,35 @@ impl TransferProgress {
             "Pull complete" | "Already exists" | "Layer already exists" => Some(LayerState::Done),
             _ => None,
         };
-        match (state, id) {
-            (Some(state), Some(id)) => {
-                let layer = self.layer(id);
-                // Late "Download complete" lines must not regress a finished layer.
-                if layer.state != LayerState::Done {
-                    layer.state = state;
-                }
-                if total > 0 {
-                    layer.current = current;
-                    layer.total = total;
-                } else if matches!(state, LayerState::Downloaded | LayerState::Done) {
-                    layer.current = layer.total;
-                }
+        if let (Some(state), Some(id)) = (state, id) {
+            let layer = self.layer(id);
+            // Late "Download complete" lines must not regress a finished layer.
+            if layer.state != LayerState::Done {
+                layer.state = state;
             }
-            _ => {
-                let line = match id {
-                    Some(id) if !id.is_empty() => format!("{status} {id}"),
-                    _ => status.to_owned(),
-                };
-                self.message(&line);
+            if total > 0 {
+                layer.current = current;
+                layer.total = total;
+            } else if matches!(state, LayerState::Downloaded | LayerState::Done) {
+                layer.current = layer.total;
             }
+        } else {
+            let line = match id {
+                Some(id) if !id.is_empty() => format!("{status} {id}"),
+                _ => status.to_owned(),
+            };
+            self.message(&line);
         }
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "the layer was pushed on the previous line"
+    )]
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "the index comes from a `position` search over the same list"
+    )]
     fn layer(&mut self, id: &str) -> &mut Layer {
         if let Some(i) = self.layers.iter().position(|l| l.id == id) {
             return &mut self.layers[i];

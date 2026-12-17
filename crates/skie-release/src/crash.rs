@@ -51,7 +51,7 @@ fn format_report(app_version: &str, unix_secs: u64, info: &PanicHookInfo<'_>) ->
         .unwrap_or_else(|| "<non-string panic payload>".to_owned());
     let location = info
         .location()
-        .map_or_else(|| "<unknown>".to_owned(), |l| l.to_string());
+        .map_or_else(|| "<unknown>".to_owned(), ToString::to_string);
     let thread = std::thread::current();
     let mut out = String::new();
     let _ = writeln!(out, "skie {app_version}");

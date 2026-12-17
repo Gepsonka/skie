@@ -22,6 +22,14 @@ pub struct ConnectionInfo {
     pub status: String,
 }
 
+/// A registry an extension suggests (`registry.suggestRegistry`): offered on the Registries page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrySuggestion {
+    pub name: String,
+    /// The registry host, e.g. `ghcr.io` or `registry.example.com:5000`.
+    pub url: String,
+}
+
 /// A provider created with `provider.createProvider` (or `register-provider` in WASM).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderInfo {
@@ -37,7 +45,7 @@ pub struct ProviderInfo {
 
 /// Locks a mutex; extensions run on one thread, so poisoning can only follow an earlier panic.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Per-extension state that both the bridge (written from guest calls) and the host (read for
@@ -48,6 +56,7 @@ pub(crate) struct Shared {
     pub registered: Mutex<BTreeSet<String>>,
     pub failure: Mutex<Option<String>>,
     pub providers: Mutex<Vec<ProviderInfo>>,
+    pub registries: Mutex<Vec<RegistrySuggestion>>,
     pub status_items: Mutex<BTreeSet<String>>,
 }
 
@@ -84,7 +93,7 @@ impl Bridge {
     }
 
     fn client(&self) -> Result<Client, String> {
-        (self.engine)().ok_or_else(|| "Podman is not connected".to_string())
+        (self.engine)().ok_or_else(|| "Podman is not connected".to_owned())
     }
 
     fn changed(&self) {
@@ -136,10 +145,7 @@ impl Bridge {
             }
             "statusBar" => {
                 let id = text(args, "id");
-                let visible = args
-                    .get("visible")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
+                let visible = args.get("visible").and_then(Value::as_bool).unwrap_or(true);
                 if visible {
                     lock(&self.shared.status_items).insert(id.clone());
                 }
@@ -150,6 +156,19 @@ impl Bridge {
                     tooltip: text(args, "tooltip"),
                     command: text(args, "command"),
                     visible,
+                });
+                Ok(Value::Null)
+            }
+            "trayItem" => {
+                let checked = args.get("checked").and_then(Value::as_bool);
+                let _ = self.events.send(HostEvent::TrayItem {
+                    extension: ext,
+                    id: text(args, "id"),
+                    label: text(args, "label"),
+                    enabled: args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    checked,
+                    command: text(args, "command"),
+                    visible: args.get("visible").and_then(Value::as_bool).unwrap_or(true),
                 });
                 Ok(Value::Null)
             }
@@ -216,6 +235,29 @@ impl Bridge {
                 self.changed();
                 Ok(Value::Null)
             }
+            "suggestRegistry" => {
+                let url = text(args, "url").trim().to_owned();
+                // A host (with an optional port), not a URL: credentials are keyed by host.
+                if url.is_empty() || url.contains(char::is_whitespace) || url.contains("://") {
+                    return Err(format!("not a registry host: {url:?}"));
+                }
+                let name = match text(args, "name") {
+                    n if n.trim().is_empty() => url.clone(),
+                    n => n,
+                };
+                let mut registries = lock(&self.shared.registries);
+                registries.retain(|r| r.url != url);
+                registries.push(RegistrySuggestion { name, url });
+                drop(registries);
+                self.changed();
+                Ok(Value::Null)
+            }
+            "removeRegistrySuggestion" => {
+                let url = text(args, "url");
+                lock(&self.shared.registries).retain(|r| r.url != url);
+                self.changed();
+                Ok(Value::Null)
+            }
             "disposeProvider" => {
                 let id = text(args, "id");
                 lock(&self.shared.providers).retain(|p| p.id != id);
@@ -234,27 +276,27 @@ impl Bridge {
             "startContainer" => self
                 .client()?
                 .start_container(&text(args, "id"))
-                .map(|_| Value::Null)
+                .map(|()| Value::Null)
                 .map_err(err),
             "stopContainer" => self
                 .client()?
                 .stop_container(&text(args, "id"))
-                .map(|_| Value::Null)
+                .map(|()| Value::Null)
                 .map_err(err),
             "restartContainer" => self
                 .client()?
                 .restart_container(&text(args, "id"))
-                .map(|_| Value::Null)
+                .map(|()| Value::Null)
                 .map_err(err),
             "deleteContainer" => self
                 .client()?
                 .remove_container(&text(args, "id"), true)
-                .map(|_| Value::Null)
+                .map(|()| Value::Null)
                 .map_err(err),
             "pullImage" => self
                 .client()?
                 .pull_image(&text(args, "reference"))
-                .map(|_| Value::Null)
+                .map(|()| Value::Null)
                 .map_err(err),
             other => Err(format!("unknown host call {other}")),
         }

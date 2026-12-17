@@ -6,7 +6,7 @@
 
 use std::{
     env,
-    io::Write,
+    io::Write as _,
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -112,10 +112,15 @@ pub fn find_kubectl() -> Option<PathBuf> {
         "/snap/bin",
     ]
     .map(PathBuf::from);
+    let exe = if cfg!(windows) {
+        "kubectl.exe"
+    } else {
+        "kubectl"
+    };
     from_path
         .into_iter()
         .chain(extras)
-        .map(|dir| dir.join("kubectl"))
+        .map(|dir| dir.join(exe))
         .find(|p| p.is_file())
 }
 
@@ -123,6 +128,7 @@ impl Runner for SystemRunner {
     fn run(&self, args: &[String], stdin: Option<&str>) -> Result<String> {
         let bin = find_kubectl().ok_or(Error::KubectlNotFound)?;
         let mut cmd = Command::new(bin);
+        skie_podman::process::no_console(&mut cmd);
         cmd.args(args)
             .stdin(if stdin.is_some() {
                 Stdio::piped()
@@ -197,7 +203,7 @@ impl Kubectl<SystemRunner> {
 }
 
 impl<R: Runner> Kubectl<R> {
-    pub fn with_runner(runner: R) -> Self {
+    pub const fn with_runner(runner: R) -> Self {
         Self { runner }
     }
 
