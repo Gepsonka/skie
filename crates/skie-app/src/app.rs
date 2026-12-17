@@ -922,7 +922,7 @@ impl Skie {
 }
 
 /// Pastel neon's sidebar status: a rounded, outlined card with a status dot (glowing while the
-/// engine runs) and "<machine or engine> · <state>", on one line as in the design.
+/// engine runs) and "`<machine or engine> · <state>`", on one line as in the design.
 fn neon_status_card(engine: &Engine) -> Div {
     let default_machine = || {
         engine
