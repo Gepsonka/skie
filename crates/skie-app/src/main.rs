@@ -76,6 +76,8 @@ pub(crate) fn open_main_window(cx: &mut App) {
                 // Centred in the 34px `TitleBar`.
                 traffic_light_position: Some(point(px(9.), px(9.))),
             }),
+            // Linux: no window-manager frame; Skie's title bar is the only one.
+            window_decorations: titlebar::window_decorations(),
             ..Default::default()
         },
         move |window, cx| {

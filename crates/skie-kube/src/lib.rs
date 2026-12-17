@@ -13,6 +13,7 @@ pub mod cluster;
 pub mod kubeconfig;
 pub mod kubeconfig_edit;
 pub mod kubectl;
+pub mod local;
 pub mod portforward;
 pub mod resources;
 

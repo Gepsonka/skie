@@ -1,11 +1,37 @@
+# Dependabot: weekly version updates for Rust crates and GitHub Actions. Security updates are
+# enabled in the repository settings and arrive as soon as an advisory is published.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+      day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: deps
+    groups:
+      # One PR a week for routine bumps; major versions still get a PR each.
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # gpui-component 0.5.1 is the last release that builds on gpui 0.2, so the two move together,
+      # by hand (gpui 0.3 needs a newer gpui-component and code changes).
+      - dependency-name: gpui
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: gpui-component
+      - dependency-name: gpui-component-assets
+      # Vendored with a fix (vendor/xattr, see [patch.crates-io] in Cargo.toml).
+      - dependency-name: xattr
+        versions: ["0.2.x"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
