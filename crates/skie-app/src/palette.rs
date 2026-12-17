@@ -732,7 +732,7 @@ impl Skie {
                         .w(px(600.))
                         .rounded_lg()
                         .bg(theme::surface())
-                        .border_1()
+                        .border_2()
                         .border_color(theme::border())
                         .shadow_lg()
                         .overflow_hidden()
@@ -743,7 +743,7 @@ impl Skie {
                         .child(
                             div()
                                 .p_2()
-                                .border_b_1()
+                                .border_b_2()
                                 .border_color(theme::border())
                                 .child(Input::new(&palette.input).appearance(false)),
                         )

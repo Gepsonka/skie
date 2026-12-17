@@ -47,7 +47,7 @@ fn field(title: &str, help: &str, input: &Entity<InputState>) -> Div {
         .flex_col()
         .gap_1()
         .child(label(title))
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .child(hint(help))
 }
 
@@ -59,8 +59,8 @@ fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Statef
         .py_1()
         .rounded_md()
         .text_xs()
-        .clickable()
-        .border_1()
+        .clickable_outlined()
+        .border_2()
         .border_color(if selected {
             theme::accent()
         } else {
@@ -954,7 +954,7 @@ impl Skie {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&form.context)))
+                    .child(div().flex_1().child(Input::new(&form.context).border_2()))
                     .child(
                         button("build-browse", "Choose folder…", Kind::Subtle, false).on_click(
                             cx.listener(|_, _: &ClickEvent, window, cx| {

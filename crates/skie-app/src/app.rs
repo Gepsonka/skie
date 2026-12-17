@@ -706,7 +706,7 @@ impl Skie {
             .w(rems(13.75))
             .h_full()
             .bg(theme::sidebar())
-            .border_r_1()
+            .border_r_2()
             .border_color(theme::border())
             .child(
                 div().px_2().py_2().child(
@@ -719,8 +719,8 @@ impl Skie {
                         .py_1p5()
                         .rounded_md()
                         .text_xs()
-                        .clickable()
-                        .border_1()
+                        .clickable_outlined()
+                        .border_2()
                         .border_color(theme::border())
                         .text_color(theme::text_faint())
                         .hover(|s| s.bg(theme::surface_hover()))
@@ -754,7 +754,7 @@ impl Skie {
                     .flex_col()
                     .gap_1()
                     .p_3()
-                    .border_t_1()
+                    .border_t_2()
                     .border_color(theme::border())
                     .child(self.ext_status_area(cx))
                     .children((running_tasks > 0).then(|| {
@@ -784,7 +784,7 @@ impl Skie {
                 .py_3()
                 .rounded_lg()
                 .bg(theme::surface())
-                .border_1()
+                .border_2()
                 .border_color(border)
                 .text_sm()
                 .child(div().flex_1().child(text))

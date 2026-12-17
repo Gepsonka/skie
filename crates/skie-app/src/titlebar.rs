@@ -43,7 +43,7 @@ pub fn title_bar(window: &Window) -> Div {
         .w_full()
         .h(px(HEIGHT))
         .bg(theme::sidebar())
-        .border_b_1()
+        .border_b_2()
         .border_color(theme::border())
         .child(
             div()

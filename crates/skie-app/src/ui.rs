@@ -12,6 +12,7 @@ use crate::theme;
 /// everywhere instead of a bare `cursor_pointer()`.
 ///
 /// The ring is a 2px border with a compensating -2px margin, so focusing never moves anything.
+/// Elements that already draw a border use [`Clickable::clickable_outlined`] instead.
 /// (A box shadow is no good here: GPUI paints it as a filled rectangle behind the element, which
 /// only looks like a ring when the element has an opaque background.) No clickable element sets
 /// its own margin; one that did would lose it while focused.
@@ -25,6 +26,15 @@ pub trait Clickable: StatefulInteractiveElement + Styled + Sized {
                 .border_color(theme::accent_text())
                 .m(px(-2.))
         })
+    }
+
+    /// [`clickable`](Self::clickable) for an element that draws its own 2px border (chips,
+    /// checkboxes): the ring recolours that border instead of adding one, so focusing never
+    /// changes the element's size or position.
+    fn clickable_outlined(self) -> Self {
+        self.cursor_pointer()
+            .tab_index(0)
+            .focus(|style| style.border_color(theme::accent_text()))
     }
 }
 
@@ -92,7 +102,7 @@ pub fn card() -> Div {
         .p_4()
         .rounded_lg()
         .bg(theme::surface())
-        .border_1()
+        .border_2()
         .border_color(theme::border())
 }
 
@@ -235,7 +245,7 @@ pub fn table_header(cols: &[(&str, W)]) -> Div {
         .h(rems(2.))
         .min_w(rems(min_width))
         .px_3()
-        .border_b_1()
+        .border_b_2()
         .border_color(theme::border())
         .text_xs()
         .text_color(theme::text_faint())
@@ -250,7 +260,7 @@ pub fn table_row() -> Div {
         .h(rems(2.75))
         .px_3()
         .text_sm()
-        .border_b_1()
+        .border_b_2()
         .border_color(theme::border())
 }
 
@@ -272,7 +282,7 @@ pub fn table(id: &'static str, mut header: Div, rows: Vec<Div>) -> Div {
         .min_h_0()
         .rounded_lg()
         .bg(theme::surface())
-        .border_1()
+        .border_2()
         .border_color(theme::border())
         .overflow_hidden()
         .child(
@@ -314,7 +324,7 @@ pub fn code_block(id: &'static str, text: &str, scroll: &gpui::ScrollHandle) -> 
         .p_3()
         .rounded_lg()
         .bg(theme::sidebar())
-        .border_1()
+        .border_2()
         .border_color(theme::border())
         .font_family(MONO)
         .text_xs()

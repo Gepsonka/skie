@@ -573,8 +573,8 @@ impl QuadletsView {
                     .py_1()
                     .rounded_md()
                     .text_xs()
-                    .clickable()
-                    .border_1()
+                    .clickable_outlined()
+                    .border_2()
                     .when(selected, |d| {
                         d.bg(theme::accent())
                             .border_color(theme::accent())
@@ -605,7 +605,7 @@ impl QuadletsView {
             .child(
                 card()
                     .child(field("Type", kinds))
-                    .child(field("Name", Input::new(&self.name)))
+                    .child(field("Name", Input::new(&self.name).border_2()))
                     .child(
                         div()
                             .text_xs()
@@ -631,7 +631,7 @@ impl QuadletsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(Input::new(&self.editor)),
+                    .child(Input::new(&self.editor).border_2()),
             )
             .children(problems.iter().take(4).map(|p| {
                 div()

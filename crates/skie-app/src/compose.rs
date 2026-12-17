@@ -119,7 +119,7 @@ impl Skie {
                             .px_3()
                             .py_2()
                             .rounded_md()
-                            .border_1()
+                            .border_2()
                             .border_color(theme::amber())
                             .text_xs()
                             .text_color(theme::text_dim())

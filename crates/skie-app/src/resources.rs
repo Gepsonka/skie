@@ -98,7 +98,7 @@ pub fn form_field(label: &str, hint: &str, input: &Entity<InputState>) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .child(label.to_owned()),
         )
-        .child(Input::new(input))
+        .child(Input::new(input).border_2())
         .child(
             div()
                 .text_xs()
@@ -126,7 +126,7 @@ pub fn check(id: impl Into<String>, label: &str, on: bool) -> Stateful<Div> {
                 .size_4()
                 .flex_none()
                 .rounded_sm()
-                .border_1()
+                .border_2()
                 .border_color(if on { theme::accent() } else { theme::border() })
                 .bg(if on {
                     theme::accent()
@@ -430,7 +430,7 @@ impl Skie {
                 .py_2()
                 .rounded_lg()
                 .bg(theme::surface())
-                .border_1()
+                .border_2()
                 .border_color(theme::accent())
                 .text_sm()
                 .child(div().flex_1().min_w_0().child(text))
