@@ -10,7 +10,7 @@ use std::{cmp::Ordering, process::Command};
 use serde::Deserialize;
 
 /// Repository the releases API is queried for. Override with `SKIE_UPDATE_REPO=owner/name`.
-pub const DEFAULT_REPO: &str = "skie-app/skie";
+pub const DEFAULT_REPO: &str = "Gepsonka/skie";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
