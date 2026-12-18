@@ -268,7 +268,7 @@ jobs:
           bin="target/$TARGET/release/skie-tui$exe"
           ls -l "$bin"
           if [ "$TARGET" = x86_64-apple-darwin ]; then
-            lipo -verify_arch "$bin" x86_64
+            lipo "$bin" -verify_arch x86_64
           fi
           if [ "${{ matrix.native }}" = "true" ]; then
             out="$("$bin" --version | tr -d '\r')"
