@@ -627,9 +627,14 @@ impl Tray {
     }
 
     pub fn new(model: &TrayModel) -> Option<Self> {
-        let icon = tray_icon::TrayIconBuilder::new()
-            .with_icon(Self::glyph(model.running)?)
-            .with_icon_as_template(true)
+        let glyph = Self::glyph(model.running)?;
+        let builder = tray_icon::TrayIconBuilder::new();
+        // macOS draws the glyph as a template image (tinted for the menu bar); Windows as is.
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(glyph);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(glyph);
+        let icon = builder
             .with_menu(Box::new(Self::menu(model)))
             .with_tooltip(model.tooltip())
             .build()
@@ -648,7 +653,10 @@ impl Tray {
         if model.running != self.shown.running
             && let Some(g) = Self::glyph(model.running)
         {
-            let _ = self.icon.set_icon_with_as_template(Some(g), true);
+            #[cfg(target_os = "macos")]
+            let _ = self.icon.set_icon_templated(Some(g));
+            #[cfg(not(target_os = "macos"))]
+            let _ = self.icon.set_icon(Some(g));
         }
         self.icon.set_menu(Some(Box::new(Self::menu(model))));
         let _ = self.icon.set_tooltip(Some(model.tooltip()));
