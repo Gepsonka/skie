@@ -726,12 +726,26 @@ impl HostState {
     /// Runs queued promise jobs (async/await continuations) until the queue is empty, then
     /// announces configuration changes made through the API.
     fn pump(&self) {
-        while matches!(self.runtime.execute_pending_job(), Ok(true)) {}
+        self.drain_jobs();
         let keys: Vec<String> = lock(&self.pending_config).drain(..).collect();
         for key in keys {
             self.notify_config(&key);
         }
-        while matches!(self.runtime.execute_pending_job(), Ok(true)) {}
+        self.drain_jobs();
+    }
+
+    /// Runs the runtime's queued jobs until the queue is empty or a job throws (the rest then
+    /// run on the next pump). Jobs only come from JavaScript extensions, and the queue belongs
+    /// to the whole runtime, so draining it through any one of their contexts runs all of them.
+    fn drain_jobs(&self) {
+        if let Some(context) = self.loaded.iter().find_map(|l| match &l.code {
+            Code::Js(context) => Some(context),
+            Code::Wasm(_) | Code::None => None,
+        }) {
+            context.with(|ctx| {
+                let _ = ctx.drain_jobs();
+            });
+        }
     }
 
     /// Tells running JavaScript extensions that a configuration key changed.

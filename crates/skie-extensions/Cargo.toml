@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 flate2 = "1"
-rquickjs = "0.14"
+rquickjs = "0.15"
 ruzstd = "0.9"
 serde.workspace = true
 serde_json.workspace = true

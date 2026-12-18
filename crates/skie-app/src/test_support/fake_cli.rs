@@ -35,7 +35,13 @@ fn dir() -> &'static Path {
 fn write_script(dir: &Path) {
     let script = [
         "@echo off",
-        r#"echo %* >> "%~dp0calls.log""#,
+        "setlocal EnableDelayedExpansion",
+        // Appends from processes running at once can collide: cmd then fails the redirection
+        // ("being used by another process") and the call would go unlogged. A failed redirection
+        // fires `||`, so retry until the line is in.
+        "set tries=0",
+        ":log",
+        r#"(echo %* >> "%~dp0calls.log") 2>nul || (set /a tries+=1 & if not !tries! geq 200 goto log)"#,
         r#"if "%1"=="--version" (echo podman version 5.0.0& exit /b 0)"#,
         r#"if "%1"=="machine" if "%2"=="list" (type "%~dp0machines.json"& exit /b 0)"#,
         r#"if "%1"=="machine" if "%2"=="inspect" (type "%~dp0inspect.json"& exit /b 0)"#,
@@ -108,4 +114,21 @@ pub fn saw(prefix: &str, needle: &str) -> bool {
     calls()
         .iter()
         .any(|c| c.starts_with(prefix) && c.contains(needle))
+}
+
+/// Waits until some call starts with `prefix` and mentions `needle`; on a timeout, the message
+/// lists the last calls the fake saw.
+pub fn wait_for_call(cx: &mut gpui::TestAppContext, prefix: &str, needle: &str) {
+    super::wait_until_explained(
+        cx,
+        &format!("podman {prefix} … {needle}"),
+        |_| saw(prefix, needle),
+        || {
+            let calls = calls();
+            let recent = calls
+                .get(calls.len().saturating_sub(15)..)
+                .unwrap_or_default();
+            format!("last calls to the fake podman:\n  {}", recent.join("\n  "))
+        },
+    );
 }
