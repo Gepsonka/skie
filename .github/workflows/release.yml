@@ -4,6 +4,11 @@ name: Release
 #   macOS    Skie-<v>-universal.dmg (drag to Applications) and Skie-<v>-universal.pkg (installer)
 #   Linux    .deb, .rpm and .AppImage for x86_64 and aarch64
 #   Windows  Skie-<v>-x86_64.msi
+#   skie-tui skie-tui-<v>-<target>.tar.gz for x86_64/aarch64-unknown-linux-gnu and
+#            x86_64/aarch64-apple-darwin, skie-tui-<v>-x86_64-pc-windows-msvc.zip; each holds one
+#            skie-tui-<v>-<target>/ folder with the executable and its README. The names are the
+#            ones skie-tui's self-update downloads (crates/skie-tui/src/update/install.rs); the
+#            tui-archives job checks them with that code before anything is published.
 # The tag must match the version in Cargo.toml ([workspace.package]); a tag with a hyphen
 # (v0.2.0-rc.1) makes a prerelease. Pushing the tag is the only trigger that publishes anything.
 # Pull requests that touch packaging, and manual runs (workflow_dispatch), are dry runs: they
@@ -22,6 +27,8 @@ on:
       - "packaging/**"
       - "crates/skie-app/wix/**"
       - "crates/skie-app/build.rs"
+      - "crates/skie-tui/build.rs"
+      - "crates/skie-tui/src/update/install.rs"
   workflow_dispatch:
 
 concurrency:
@@ -212,9 +219,122 @@ jobs:
           path: dist/*.msi
           if-no-files-found: error
 
+  tui:
+    name: skie-tui (${{ matrix.target }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 images, so the binaries need no newer glibc than 2.35.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubicloud-standard-4-ubuntu-2204
+            native: true
+          - target: aarch64-unknown-linux-gnu
+            runner: ubicloud-standard-4-arm-ubuntu-2204
+            native: true
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            native: true
+          # Cross-compiled on the Apple silicon runner, where it cannot run without Rosetta.
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            native: false
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            native: true
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml pins the toolchain; rustup installs it, plus the target.
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tui-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked -p skie-tui --target "$TARGET"
+      - name: Check the binary
+        run: |
+          exe=""
+          if [[ "$TARGET" == *windows* ]]; then exe=".exe"; fi
+          bin="target/$TARGET/release/skie-tui$exe"
+          ls -l "$bin"
+          if [ "$TARGET" = x86_64-apple-darwin ]; then
+            lipo -verify_arch "$bin" x86_64
+          fi
+          if [ "${{ matrix.native }}" = "true" ]; then
+            out="$("$bin" --version | tr -d '\r')"
+            echo "$out"
+            if [ "$out" != "skie-tui $VERSION" ]; then
+              echo "::error::expected 'skie-tui $VERSION', got '$out'"
+              exit 1
+            fi
+          fi
+      - name: Pack
+        run: |
+          name="skie-tui-$VERSION-$TARGET"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage/$name" dist
+          cp crates/skie-tui/README.md "$stage/$name/"
+          if [[ "$TARGET" == *windows* ]]; then
+            cp "target/$TARGET/release/skie-tui.exe" "$stage/$name/"
+            # Windows' own bsdtar (System32), the tool the self-update unpacks with; Git Bash's
+            # GNU tar on PATH cannot write .zip. Unpack it again the same way to prove it reads.
+            bsdtar="$(cygpath "$SYSTEMROOT")/System32/tar.exe"
+            "$bsdtar" -a -c -f "dist/$name.zip" -C "$stage" "$name"
+            "$bsdtar" -t -v -f "dist/$name.zip"
+            mkdir "$RUNNER_TEMP/unpacked"
+            "$bsdtar" -x -f "dist/$name.zip" -C "$RUNNER_TEMP/unpacked"
+            test -f "$RUNNER_TEMP/unpacked/$name/skie-tui.exe"
+          else
+            cp "target/$TARGET/release/skie-tui" "$stage/$name/"
+            tar -czf "dist/$name.tar.gz" -C "$stage" "$name"
+            tar -tzvf "dist/$name.tar.gz"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tui-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  tui-archives:
+    # The self-update finds its archive by name (install::archive_name) and its executable by path
+    # (install::binary_in_archive). This runs that code against the archives just built, so a
+    # release whose TUI archives the installed copies would not find or unpack never ships.
+    needs: [version, tui]
+    runs-on: ubicloud-standard-4
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tui-archives
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tui-*
+          path: tui-archives
+          merge-multiple: true
+      - name: Check the archive names and layout
+        env:
+          SKIE_TUI_RELEASE_DIR: ${{ github.workspace }}/tui-archives
+        run: |
+          ls -l tui-archives
+          cargo test --locked -p skie-tui --lib -- --ignored --exact \
+            update::install::tests::the_release_ships_what_the_self_update_downloads
+
   publish:
     # Only for real tag pushes; manual dry runs stop at the workflow artifacts above.
-    needs: [version, macos, linux, windows]
+    needs: [version, macos, linux, windows, tui, tui-archives]
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubicloud-standard-2
     permissions:

@@ -101,9 +101,10 @@ Windows) for `x86_64`/`aarch64-unknown-linux-gnu`, `x86_64`/`aarch64-apple-darwi
 `x86_64-pc-windows-msvc`, each holding a `skie-tui-<version>-<target>/` folder with the executable
 and this README, plus `SHA256SUMS.txt` and its signature `SHA256SUMS.txt.sig`.
 
-These archives are not yet part of Skie's own release workflow (`.github/workflows/release.yml`);
-until they are, installed copies keep checking the releases of the former
-[Gepsonka/skie-tui](https://github.com/Gepsonka/skie-tui/releases) repository.
+Skie's release workflow (`.github/workflows/release.yml`) builds these archives next to the
+desktop installers, so a Skie release and a skie-tui release are the same thing, with the same
+version. Copies built before the move into this repository check the former
+[Gepsonka/skie-tui](https://github.com/Gepsonka/skie-tui/releases) repository instead.
 
 **Checking** is off by default. Press `U` to check once, or turn on the check at startup:
 
@@ -112,7 +113,7 @@ skie-tui update-checks on     # saved as {"check_updates": true} in ~/.skie/tui.
 SKIE_TUI_CHECK_UPDATES=1 skie-tui   # or 0: overrides the file for one run
 ```
 
-A check is one `GET https://api.github.com/repos/Gepsonka/skie-tui/releases/latest` through `curl`
+A check is one `GET https://api.github.com/repos/Gepsonka/skie/releases/latest` through `curl`
 (no TLS library is linked; `SKIE_TUI_UPDATE_REPO=owner/name` points it elsewhere). Drafts and
 prereleases are ignored. A newer release shows as a note in the top-right corner, and nothing is
 downloaded until you ask.
@@ -120,22 +121,21 @@ downloaded until you ask.
 **Installing**: press `U` again (or run `skie-tui update` outside the UI; `skie-tui update
 --check` only reports). skie-tui downloads `SHA256SUMS.txt`, its signature and the archive for
 the target it was built for, checks the Ed25519 signature against the public key compiled in from
-`update-key.pub`, checks the archive's SHA-256 against the signed list, unpacks it with the system
+`crates/skie-release/update-key.pub`, checks the archive's SHA-256 against the signed list, unpacks it with the system
 `tar` and replaces its own executable: renamed over on Linux and macOS; on Windows the running
 `skie-tui.exe` is renamed to `skie-tui.exe.old` (deleted at the next start) and the new one moved
 in. The new version runs from the next start. It refuses, and says why, when:
 
-- the build has no public key in `update-key.pub` (it then only reports new releases);
+- the build has no public key in `crates/skie-release/update-key.pub` (it then only reports new releases);
 - the executable belongs to a package manager (dpkg, rpm, pacman, Homebrew, Nix, snap, Scoop,
   winget, Chocolatey) or to `cargo install`, or is a development build under `target/`;
 - the executable or its folder is not writable by you.
 
-**Signing key**: `update-key.pub` holds the public half (base64 of the 32 raw Ed25519 bytes) and
-is empty for now, so copies only report new releases. Skie's GUI auto-update (in review) uses the same
-scheme (`crates/skie-release/update-key.pub`, Ed25519 over `SHA256SUMS.txt`), so once the archives ship
-with Skie's release, one key and one `SHA256SUMS.txt` will cover both apps. Changing the key later
-strands every installed copy on its version, so treat the private key like a code-signing
-certificate.
+**Signing key**: skie-tui uses the desktop app's key, `crates/skie-release/update-key.pub` (base64
+of the 32 raw Ed25519 bytes), so one signed `SHA256SUMS.txt` covers both apps. While that file
+holds no key, copies only report new releases. Setting it up is in `packaging/README.md`
+("Automatic updates"). Changing the key later strands every installed copy on its version, so
+treat the private key like a code-signing certificate.
 
 ## Kubernetes
 

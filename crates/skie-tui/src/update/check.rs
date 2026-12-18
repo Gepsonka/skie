@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::UpdateError;
 
 /// Repository whose releases are checked. `SKIE_TUI_UPDATE_REPO=owner/name` overrides it.
-pub const DEFAULT_REPO: &str = "Gepsonka/skie-tui";
+pub const DEFAULT_REPO: &str = "Gepsonka/skie";
 
 /// A release newer than the running version.
 #[derive(Debug, Clone, PartialEq, Eq)]
