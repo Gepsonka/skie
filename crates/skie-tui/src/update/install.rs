@@ -274,6 +274,79 @@ pub fn remove_old_executable() {
 mod tests {
     use super::*;
 
+    /// The targets `.github/workflows/release.yml` ships an archive for.
+    const RELEASE_TARGETS: [&str; 5] = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ];
+
+    #[test]
+    fn the_release_workflow_builds_every_release_target() {
+        let workflow =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+        let text = fs::read_to_string(&workflow).unwrap();
+        for target in RELEASE_TARGETS {
+            assert!(
+                text.lines()
+                    .any(|line| line.trim() == format!("- target: {target}")),
+                "{} has no skie-tui build for {target}",
+                workflow.display()
+            );
+        }
+    }
+
+    /// Run by the release workflow's `tui-archives` job on the archives it just built:
+    /// `SKIE_TUI_RELEASE_DIR` holds exactly the archives [`archive_name`] expects, and each one
+    /// holds the executable at [`binary_in_archive`].
+    #[test]
+    #[ignore = "needs the release archives in SKIE_TUI_RELEASE_DIR"]
+    fn the_release_ships_what_the_self_update_downloads() {
+        let dir = PathBuf::from(std::env::var_os("SKIE_TUI_RELEASE_DIR").unwrap());
+        let version = super::super::CURRENT_VERSION;
+        let mut found: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        let mut expected: Vec<String> = RELEASE_TARGETS
+            .iter()
+            .map(|target| archive_name(version, target))
+            .collect();
+        expected.sort();
+        assert_eq!(found, expected, "the archives in {}", dir.display());
+
+        let unpacked = tempfile::tempdir().unwrap();
+        for target in RELEASE_TARGETS {
+            let archive = dir.join(archive_name(version, target));
+            let binary = binary_in_archive(version, target);
+            if target.contains("windows") {
+                // GNU tar cannot read .zip; the Windows job unpacks it with Windows' own tar.
+                // Here, check that the zip names the executable at the right path.
+                let needle = binary.to_string_lossy().replace('\\', "/");
+                let bytes = fs::read(&archive).unwrap();
+                assert!(
+                    bytes
+                        .windows(needle.len())
+                        .any(|window| window == needle.as_bytes()),
+                    "{} has no {needle}",
+                    archive.display()
+                );
+            } else {
+                let into = unpacked.path().join(target);
+                extract(&archive, &into).unwrap();
+                assert!(
+                    into.join(&binary).is_file(),
+                    "{} has no {}",
+                    archive.display(),
+                    binary.display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn archives_are_named_after_the_version_and_target() {
         assert_eq!(

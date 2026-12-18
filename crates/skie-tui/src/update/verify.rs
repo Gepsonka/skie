@@ -2,7 +2,7 @@
 //!
 //! The release workflow signs `SHA256SUMS.txt` with an Ed25519 key and publishes the base64 of
 //! the raw 64-byte signature as `SHA256SUMS.txt.sig`. The public half is compiled in from
-//! `update-key.pub`. An archive is trusted only if that signature verifies and the archive's
+//! `crates/skie-release/update-key.pub`, the desktop app's key. An archive is trusted only if that signature verifies and the archive's
 //! SHA-256 is the one the signed file lists.
 
 use std::fmt::Write as _;
@@ -17,8 +17,9 @@ use sha2::{Digest as _, Sha256};
 use super::UpdateError;
 
 /// The release signing public key file: base64 of the 32 raw Ed25519 key bytes; lines starting
-/// with `#` are comments. The README ("Updates") explains how to create the key.
-const PUBLIC_KEY_FILE: &str = include_str!("../../update-key.pub");
+/// with `#` are comments. It is the desktop app's: one release signs one `SHA256SUMS.txt` for
+/// both (see `packaging/README.md`, "Automatic updates").
+const PUBLIC_KEY_FILE: &str = include_str!("../../../skie-release/update-key.pub");
 
 /// The compiled-in release public key, if one has been set. Without one nothing is installed.
 #[must_use]

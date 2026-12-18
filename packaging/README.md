@@ -89,8 +89,9 @@ those jobs stay on GitHub-hosted runners. New labels must also be added to `.git
   for every push to `main` and every pull request.
 - `.github/workflows/release.yml`: on a `v*` tag, checks the tag against the Cargo.toml version,
   then builds the universal macOS DMG and `.pkg`, Linux `.deb`/`.rpm`/AppImage (x86_64 and aarch64)
-  and the Windows `.msi`, checks each package's contents, and creates a GitHub release with all of
-  them and `SHA256SUMS.txt` (a prerelease when the version has a hyphen, e.g. `0.2.0-rc.1`). Pull
+  and the Windows `.msi`, plus the terminal UI's `skie-tui-<version>-<target>` archives (`.tar.gz`
+  for x86_64/aarch64 Linux and macOS, `.zip` for Windows), checks each package's contents, and
+  creates a GitHub release with all of them and `SHA256SUMS.txt` (a prerelease when the version has a hyphen, e.g. `0.2.0-rc.1`). Pull
   requests that touch packaging run it as a dry run, as does a manual run (Actions › Release › Run
   workflow, or `gh workflow run release.yml --ref <branch>`): every installer is built and uploaded
   as a workflow artifact, and no release is created.
@@ -132,7 +133,8 @@ openssl pkey -in skie-update.pem -pubout -outform DER | tail -c 32 | base64 >> c
 gh secret set SKIE_UPDATE_SIGNING_KEY < skie-update.pem          # the release workflow signs with it
 ```
 
-Commit `update-key.pub`. The publish job refuses to release if the key file and the secret don't
+Commit `update-key.pub`. `skie-tui` compiles in the same file and checks the same signed
+`SHA256SUMS.txt`, so this one key covers both apps' updates. The publish job refuses to release if the key file and the secret don't
 match, so a release can never ship checksums that installed copies would reject. Changing the key
 later strands every installed copy on its current version, so treat the private key like a signing
 certificate.
