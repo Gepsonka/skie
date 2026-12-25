@@ -39,6 +39,7 @@ mod pods;
 mod quadlets;
 mod registries;
 mod resources;
+mod selection;
 mod settings;
 mod setup;
 mod setup_page;
@@ -109,6 +110,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
         palette::bind_keys(cx);
+        selection::bind_keys(cx);
         menu::init(cx);
 
         let engine = cx.new(Engine::new);

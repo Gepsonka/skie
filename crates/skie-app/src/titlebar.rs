@@ -61,7 +61,10 @@ fn window_decorations_on(os: &str) -> Option<WindowDecorations> {
     }
 }
 
-pub fn title_bar(window: &Window) -> Div {
+pub fn title_bar(window: &mut Window, cx: &mut App) -> Div {
+    // Whether the button went down on the bar. A drag that only passes over it (selecting text,
+    // say) must not take the window along.
+    let pressed = window.use_keyed_state("title-pressed", cx, |_, _| false);
     let bar = div()
         .flex()
         .flex_none()
@@ -89,8 +92,19 @@ pub fn title_bar(window: &Window) -> Div {
                     drag
                         // Moving with the button held starts the move, rather than pressing it,
                         // so that a double-click still reaches the bar.
-                        .on_mouse_move(|event, window, _| {
-                            if event.dragging() {
+                        .on_mouse_down(MouseButton::Left, {
+                            let pressed = pressed.clone();
+                            move |_, _, cx| pressed.update(cx, |pressed, _| *pressed = true)
+                        })
+                        .on_mouse_up(MouseButton::Left, {
+                            let pressed = pressed.clone();
+                            move |_, _, cx| pressed.update(cx, |pressed, _| *pressed = false)
+                        })
+                        .on_mouse_move(move |event, window, cx| {
+                            // Once per press: after this the window manager has the pointer.
+                            let was_pressed =
+                                pressed.update(cx, |pressed, _| std::mem::take(pressed));
+                            if was_pressed && event.dragging() {
                                 window.start_window_move();
                             }
                         })

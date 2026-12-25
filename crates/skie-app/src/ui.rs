@@ -1,11 +1,15 @@
 //! Small, stateless UI building blocks shared by every page.
 
 use gpui::{
-    Div, ElementId, FontWeight, IntoElement, Rgba, SharedString, Stateful, div, prelude::*, px,
-    rems,
+    App, Div, ElementId, FocusHandle, FontWeight, IntoElement, Rgba, SharedString, Stateful,
+    Window, div, prelude::*, px, rems,
 };
+use gpui_component::ActiveTheme as _;
 
-use crate::theme;
+use crate::{
+    selection::{self, SelectableText, Selection},
+    theme,
+};
 
 /// Makes a clickable element usable from the keyboard: Tab reaches it, a ring shows it has focus,
 /// and Enter or Space fire its `on_click` handler (GPUI does that for focused elements). Use it
@@ -449,28 +453,97 @@ pub fn eid(id: impl Into<SharedString>) -> ElementId {
 
 pub const MONO: &str = skie_terminal::MONO_FONT;
 
-/// Monospace, scrollable text block (logs, JSON). Pass a `ScrollHandle` to control scrolling.
-pub fn code_block(id: &'static str, text: &str, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .p_3()
-        .rounded_lg()
-        .bg(theme::sidebar())
-        .border_2()
-        .border_color(theme::border())
-        .font_family(MONO)
-        .text_xs()
-        .children(text.lines().map(|l| {
-            div().child(if l.is_empty() {
-                "\u{a0}".to_owned()
-            } else {
-                l.to_owned()
-            })
-        }))
+/// Monospace, scrollable block of selectable text (JSON, YAML, build output). Pass a
+/// `ScrollHandle` to control scrolling. `id` must be unique per page.
+pub fn code_block(id: &'static str, text: &str, scroll: &gpui::ScrollHandle) -> CodeBlock {
+    CodeBlock {
+        id,
+        text: text.to_owned().into(),
+        scroll: scroll.clone(),
+    }
+}
+
+/// See [`code_block`].
+#[derive(IntoElement)]
+pub struct CodeBlock {
+    id: &'static str,
+    text: SharedString,
+    scroll: gpui::ScrollHandle,
+}
+
+/// What a [`CodeBlock`] remembers between frames.
+struct CodeState {
+    text: SharedString,
+    selection: Selection,
+    focus: FocusHandle,
+}
+
+impl SelectableText for CodeState {
+    fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+
+    fn line_ids(&self) -> std::ops::Range<usize> {
+        0..self.text.lines().count()
+    }
+
+    fn lines(&self, ids: std::ops::Range<usize>) -> Vec<String> {
+        let lines = self.text.lines().skip(ids.start).take(ids.len());
+        lines.map(str::to_owned).collect()
+    }
+}
+
+impl RenderOnce for CodeBlock {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, text, scroll } = self;
+        let state = window.use_keyed_state(id, cx, |_, cx| CodeState {
+            text: text.clone(),
+            selection: Selection::default(),
+            focus: cx.focus_handle(),
+        });
+        if state.read(cx).text != text {
+            state.update(cx, |state, _| {
+                // Build output only grows, which leaves a selection valid. Other text does not.
+                if !text.starts_with(state.text.as_ref()) {
+                    state.selection = Selection::default();
+                }
+                state.text = text.clone();
+            });
+        }
+        let color = cx.theme().selection;
+        let rows = selection::Rows::default();
+        let (focus, dragging, lines) = {
+            let state = state.read(cx);
+            let lines: Vec<Div> = text
+                .lines()
+                .enumerate()
+                .map(|(ix, line)| {
+                    selection::row(ix, line.to_owned(), &state.selection, color, &rows)
+                        .debug_selector(move || format!("{id}-line-{ix}"))
+                })
+                .collect();
+            (state.focus.clone(), state.selection.dragging(), lines)
+        };
+        let block = div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .p_3()
+            .rounded_lg()
+            .bg(theme::sidebar())
+            .border_2()
+            .border_color(theme::border())
+            .font_family(MONO)
+            .text_xs()
+            .children(lines);
+        selection::area(block, &state, &focus, &rows, dragging)
+    }
 }
 
 pub fn kv(k: &str, v: impl Into<String>) -> Div {
