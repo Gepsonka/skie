@@ -26,6 +26,7 @@ use crate::{
     kube::KubeView,
     logview::{LogStatus, LogView},
     machines::MachinesView,
+    menu,
     palette::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, GoToPage10, GoToPage11, GoToPage12, GoToPage13,
@@ -1169,6 +1170,7 @@ impl Render for Skie {
             .when(cfg!(any(target_os = "linux", target_os = "freebsd")), |d| {
                 d.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
+            .map(menu::window_actions)
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
                 if this.palette.is_some() {
                     this.close_palette(window, cx);

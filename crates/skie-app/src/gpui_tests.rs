@@ -1757,6 +1757,112 @@ async fn title_bar_offers_minimise_maximise_and_close(cx: &mut TestAppContext) {
     );
 }
 
+// ---- Menu bar --------------------------------------------------------------------------------
+
+/// Every action in the menu bar with its item's name, leaving out the system's Services menu.
+fn menu_actions() -> Vec<(String, Box<dyn gpui::Action>)> {
+    crate::menu::menus()
+        .into_iter()
+        .flat_map(|menu| menu.items)
+        .filter_map(|item| match item {
+            gpui::MenuItem::Action { name, action, .. } => Some((name.to_string(), action)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// macOS greys out an item whose action nothing handles, so a missing handler is a dead menu item.
+#[gpui::test]
+async fn every_menu_item_works_in_an_open_window(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.update(|_, cx| crate::menu::init(cx));
+    // The Edit menu acts on the focused input.
+    let filter = h.skie.read_with(&vcx, |s, _| s.filter.clone());
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    filter.update_in(&mut vcx, |input, window, cx| input.focus(window, cx));
+    vcx.run_until_parked();
+
+    let dead: Vec<String> = menu_actions()
+        .into_iter()
+        // Quit is registered in `main`, which tests do not run.
+        .filter(|(name, _)| name != "Quit Skie")
+        .filter(|(_, action)| {
+            !vcx.update(|window, cx| window.is_action_available(action.as_ref(), cx))
+                && !vcx.update(|_, cx| cx.is_action_available(action.as_ref()))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    assert!(dead.is_empty(), "menu items nothing handles: {dead:?}");
+}
+
+#[gpui::test]
+async fn the_go_menu_opens_the_page_it_names(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let items = menu_actions();
+    for page in Page::ALL {
+        // Settings is in the Skie menu, under its usual macOS name.
+        let name = if page == Page::Settings {
+            "Settings…"
+        } else {
+            page.label()
+        };
+        let (_, action) = items
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no menu item for {name}"));
+        vcx.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+        vcx.run_until_parked();
+        assert_eq!(route(&h, &mut vcx), Route::Page(page), "{name}");
+    }
+}
+
+#[gpui::test]
+async fn about_shows_the_version(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (_h, mut vcx) = open_skie(cx, &fake);
+    vcx.dispatch_action(crate::menu::About);
+    let (message, _) = vcx.pending_prompt().expect("About opens a dialog");
+    assert_eq!(message, format!("Skie {}", env!("CARGO_PKG_VERSION")));
+    vcx.simulate_prompt_answer("OK");
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.update(|_, cx| {
+        crate::menu::init(cx);
+        let extensions = h.skie.read(cx).extensions.clone();
+        cx.set_global(crate::background::Core {
+            engine: h.engine.clone(),
+            extensions,
+        });
+    });
+    vcx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty(), "⌘W closes the window");
+
+    // With no window, only the app-wide handler can answer.
+    cx.update(|cx| cx.dispatch_action(&crate::palette::OpenSettings));
+    cx.run_until_parked();
+    let window = cx
+        .windows()
+        .into_iter()
+        .next()
+        .and_then(|w| w.downcast::<gpui_component::Root>())
+        .expect("Settings opens a window");
+    let shown = window
+        .read_with(cx, |root, cx| {
+            let skie = root.view().clone().downcast::<crate::app::Skie>();
+            skie.expect("the window shows Skie").read(cx).route.clone()
+        })
+        .unwrap();
+    assert_eq!(shown, Route::Page(Page::Settings));
+}
+
 // ---- Play Kube -------------------------------------------------------------------------------
 
 const KUBE_YAML: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: demo\nspec:\n  containers:\n    - name: web\n      image: nginx\n";
@@ -2008,6 +2114,13 @@ async fn the_terminal_tab_opens_a_shell_and_forwards_keystrokes(cx: &mut TestApp
         "enter is a carriage return: {:?}",
         fake.typed()
     );
+
+    // Edit > Paste reaches the shell too, not just ⌘V.
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted-text".into()));
+    vcx.dispatch_action(gpui_component::input::Paste);
+    wait_until(cx, "the shell to receive the pasted text", |_| {
+        fake.typed().contains("pasted-text")
+    });
 }
 
 #[gpui::test]

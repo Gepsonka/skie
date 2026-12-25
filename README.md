@@ -163,6 +163,10 @@ Preferences (appearance, Podman binary / API socket overrides, proxy, refresh in
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |
 | ⌘Q | Quit |
+| ⌘W, ⌘M, ⌃⌘F (macOS) | Close, minimise, or toggle full screen for the window |
+| ⌘H, ⌥⌘H (macOS) | Hide Skie, hide the other apps |
+
+On macOS the menu bar offers all of these, plus the Edit menu (which also works in the container terminal), a **Go** menu with every page, and **Window › Show Skie**. **Settings…** and **Show Skie** also work while Skie runs in the background with no window.
 
 ## Tests
 

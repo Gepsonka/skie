@@ -31,6 +31,7 @@ mod kube;
 mod lists;
 mod logview;
 mod machines;
+mod menu;
 mod networks;
 mod pages;
 mod palette;
@@ -54,8 +55,8 @@ mod ui;
 mod volumes;
 
 use gpui::{
-    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, point, prelude::*, px, size,
+    App, Application, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, point,
+    prelude::*, px, size,
 };
 use gpui_component::Root;
 
@@ -108,10 +109,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("secondary-q", Quit, None)]);
         palette::bind_keys(cx);
-        cx.set_menus(vec![Menu {
-            name: "Skie".into(),
-            items: vec![MenuItem::action("Quit Skie", Quit)],
-        }]);
+        menu::init(cx);
 
         let engine = cx.new(Engine::new);
         let provider = engine.read(cx).client_provider();
