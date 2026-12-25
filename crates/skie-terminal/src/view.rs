@@ -227,7 +227,15 @@ impl TerminalView {
         }
     }
 
-    fn paste(&mut self, cx: &mut Context<'_, Self>) {
+    /// Copies the selected text, if any, to the clipboard.
+    pub fn copy(&self, cx: &Context<'_, Self>) {
+        if let Some(text) = self.emu.selection_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Sends the clipboard's text to the shell.
+    pub fn paste(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             let bytes = keys::paste_bytes(&text, self.emu.modes());
             self.emu.scroll_to_bottom();
@@ -240,11 +248,7 @@ impl TerminalView {
         let ks = &ev.keystroke;
         if ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
             match ks.key.as_str() {
-                "c" => {
-                    if let Some(text) = self.emu.selection_text() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
+                "c" => self.copy(cx),
                 "v" => self.paste(cx),
                 "k" => {
                     // Clear screen and scrollback, like Terminal.app.

@@ -11,8 +11,8 @@
 
 use crate::ui::Clickable as _;
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FontWeight, KeyBinding, KeyDownEvent, MouseButton,
-    Subscription, Window, div, prelude::*, px,
+    Action, App, ClickEvent, Context, Div, Entity, FontWeight, KeyBinding, KeyDownEvent,
+    MouseButton, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
@@ -75,6 +75,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-4", GoToPage14, None),
         KeyBinding::new("secondary-shift-5", GoToPage15, None),
     ]);
+}
+
+/// The action that opens each page, in [`Page::ALL`] order (for the menu bar).
+pub fn page_actions() -> [Box<dyn Action>; Page::ALL.len()] {
+    [
+        Box::new(GoToPage1),
+        Box::new(GoToPage2),
+        Box::new(GoToPage3),
+        Box::new(GoToPage4),
+        Box::new(GoToPage5),
+        Box::new(GoToPage6),
+        Box::new(GoToPage7),
+        Box::new(GoToPage8),
+        Box::new(GoToPage9),
+        Box::new(GoToPage10),
+        Box::new(GoToPage11),
+        Box::new(GoToPage12),
+        Box::new(GoToPage13),
+        Box::new(GoToPage14),
+        Box::new(GoToPage15),
+    ]
 }
 
 /// The shortcut shown next to a page in the palette and sidebar, e.g. `⌘2`.

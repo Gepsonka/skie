@@ -5,11 +5,15 @@ use gpui::{
     App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px, rems,
     uniform_list,
 };
-use gpui_component::{Icon, IconName, input::Input};
+use gpui_component::{
+    Icon, IconName,
+    input::{Copy, Input, Paste},
+};
 use skie_podman::{
     Client,
     models::{Container, ContainerState, Image},
 };
+use skie_terminal::TerminalView;
 
 use crate::{
     app::{DetailTab, Page, Route, Skie},
@@ -415,6 +419,24 @@ impl Skie {
         )
     }
 
+    /// The Terminal tab. Edit > Copy and Paste are handled here: the terminal takes the keys
+    /// itself, but it does not know the menu's actions, which come from gpui-component.
+    fn terminal_tab(&self) -> Div {
+        let Some(term) = &self.detail.terminal else {
+            return empty(
+                "Terminal unavailable",
+                "Start the container to open a shell inside it.",
+            );
+        };
+        let (copy, paste) = (term.clone(), term.clone());
+        div()
+            .flex_1()
+            .min_h_0()
+            .on_action(move |_: &Copy, _, cx| copy.update(cx, |t, cx| t.copy(cx)))
+            .on_action(move |_: &Paste, _, cx| paste.update(cx, TerminalView::paste))
+            .child(term.clone())
+    }
+
     pub fn container_detail(&self, id: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back = button("back", "← Containers", Kind::Subtle, false).on_click(cx.listener(
             |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Containers), window, cx),
@@ -572,15 +594,7 @@ impl Skie {
                 )
             }
             DetailTab::Logs => self.container_logs(cx),
-            DetailTab::Terminal => self.detail.terminal.as_ref().map_or_else(
-                || {
-                    empty(
-                        "Terminal unavailable",
-                        "Start the container to open a shell inside it.",
-                    )
-                },
-                |term| div().flex_1().min_h_0().child(term.clone()),
-            ),
+            DetailTab::Terminal => self.terminal_tab(),
             DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
                 Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
                     "inspect",

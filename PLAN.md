@@ -104,6 +104,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] GPUI test harness (`gpui_tests.rs` + `test_support.rs`): real `Engine`/`Skie` views against a fake Podman socket; covers navigation, shortcuts, palette, container/bulk actions, forms, settings, tasks
 - [x] GPUI tests for the remaining pages: machines (a fake `podman` CLI in `test_support/fake_cli.rs` that records calls, so no test touches a real machine), the container terminal (a hijacked exec session on the fake engine, keystrokes round-trip) and the play-kube form; compose, extensions, Kubernetes, Quadlets and registries were covered already, and the Registries credentials tab now runs against an in-memory keychain (`keychain.rs`: save, remove, validation, pull sends the stored credential only to its registry)
 - [x] Shortcuts reach every page: ⌘1–9, ⌘0 (10th), ⌘⇧1–5 (11th–15th)
+- [x] macOS menu bar (`menu.rs`): Skie, Edit, View, Go, Window and Help menus with the standard shortcuts (⌘W, ⌘M, ⌘H, ⌥⌘H, ⌃⌘F); items grey out when nothing handles them, and a test checks that none is dead
 - [x] Windows named-pipe transport (`skie-podman/src/transport.rs`): builds and passes the workspace tests on Windows, and talks to a WSL Podman machine
 - [x] Windows: MSI builds end to end with WiX 3 + cargo-wix (`dist/Skie-<v>-x86_64.msi`), CI job (clippy + tests), GUI subsystem with the icon embedded, no flashing child consoles
 - [x] Custom title bar (drag, minimise, maximise/restore, close) on Windows/Linux; macOS keeps its traffic lights
