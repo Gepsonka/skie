@@ -162,6 +162,7 @@ Preferences (appearance, Podman binary / API socket overrides, proxy, refresh in
 | ⌘, | Settings |
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |
+| ⌘A, ⌘C | Select all, copy the selection (in logs, inspect output and other text blocks) |
 | ⌘Q | Quit |
 | ⌘W, ⌘M, ⌃⌘F (macOS) | Close, minimise, or toggle full screen for the window |
 | ⌘H, ⌥⌘H (macOS) | Hide Skie, hide the other apps |

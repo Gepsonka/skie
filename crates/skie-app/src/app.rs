@@ -35,6 +35,7 @@ use crate::{
     quadlets::QuadletsView,
     registries::Registries,
     resources::Resources,
+    selection::{SelectableText, Selection},
     settings::{self, SettingsEvent, SettingsView},
     setup_page::SetupState,
     sort::ListState,
@@ -159,6 +160,7 @@ pub enum DetailTab {
 pub struct Detail {
     pub tab: DetailTab,
     pub logs: LogView,
+    pub logs_focus: FocusHandle,
     pub inspect: Option<Result<String, String>>,
     pub inspect_scroll: ScrollHandle,
     /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
@@ -243,6 +245,11 @@ impl Skie {
         let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
         let search_input = registries.read(cx).search.clone();
         let subs = vec![
+            // Leaving a page removes whatever had focus on it (a terminal, a log). Without this
+            // no shortcut would reach Skie until the next click.
+            cx.on_focus_lost(window, |this: &mut Self, window, _| {
+                this.focus.focus(window);
+            }),
             // A downloaded update that needs no password prompt is installed when Skie quits.
             cx.on_app_quit(|this: &mut Self, _| {
                 let ready = this
@@ -323,6 +330,7 @@ impl Skie {
             detail: Detail {
                 tab: DetailTab::Summary,
                 logs: LogView::new(),
+                logs_focus: cx.focus_handle(),
                 inspect: None,
                 inspect_scroll: ScrollHandle::new(),
                 terminal: None,
@@ -1118,6 +1126,32 @@ fn split_container_target(target: &str) -> (&str, Option<&str>) {
             (name, Some(tab))
         }
         _ => (target, None),
+    }
+}
+
+/// The container's logs are the text that can be selected on this view.
+impl SelectableText for Skie {
+    fn selection(&self) -> &Selection {
+        &self.detail.logs.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection {
+        &mut self.detail.logs.selection
+    }
+
+    fn line_ids(&self) -> std::ops::Range<usize> {
+        let logs = &self.detail.logs;
+        logs.first_id()..logs.first_id() + logs.len()
+    }
+
+    fn lines(&self, ids: std::ops::Range<usize>) -> Vec<String> {
+        let logs = &self.detail.logs;
+        ids.map(|id| logs.line(id - logs.first_id())).collect()
+    }
+
+    /// New output would scroll the text away from under the pointer.
+    fn on_drag(&mut self) {
+        self.detail.logs.follow = false;
     }
 }
 

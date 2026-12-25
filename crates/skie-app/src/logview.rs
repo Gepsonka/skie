@@ -2,6 +2,8 @@
 
 use gpui::UniformListScrollHandle;
 
+use crate::selection::Selection;
+
 /// Lines kept in memory; older ones are dropped as new ones arrive.
 pub const MAX_LINES: usize = 20_000;
 /// Dropped in blocks so trimming isn't paid on every line.
@@ -20,6 +22,8 @@ pub enum LogStatus {
 
 pub struct LogView {
     lines: Vec<String>,
+    /// Lines dropped so far, so that a line keeps its id (see [`Self::first_id`]) for good.
+    dropped: usize,
     /// Bytes of an unfinished last line (may end mid UTF-8 sequence).
     partial: Vec<u8>,
     /// Index of the longest line, which sizes the horizontal scroll area.
@@ -28,18 +32,27 @@ pub struct LogView {
     /// Keep the view pinned to the newest line.
     pub follow: bool,
     pub scroll: UniformListScrollHandle,
+    pub selection: Selection,
 }
 
 impl LogView {
     pub fn new() -> Self {
         Self {
             lines: Vec::new(),
+            dropped: 0,
             partial: Vec::new(),
             longest: 0,
             status: LogStatus::Loading,
             follow: true,
             scroll: UniformListScrollHandle::new(),
+            selection: Selection::default(),
         }
+    }
+
+    /// The id of the first line. Ids count every line since the last clear, so unlike indexes they
+    /// stay with their line when old ones are dropped.
+    pub const fn first_id(&self) -> usize {
+        self.dropped
     }
 
     /// Number of rows to display, counting an unfinished last line.
@@ -73,6 +86,8 @@ impl LogView {
         self.lines.clear();
         self.partial.clear();
         self.longest = 0;
+        self.dropped = 0;
+        self.selection = Selection::default();
     }
 
     /// Appends raw log bytes, splitting them into lines.
@@ -95,6 +110,7 @@ impl LogView {
         self.partial.extend_from_slice(rest);
         if self.lines.len() > MAX_LINES + TRIM_BLOCK {
             self.lines.drain(..TRIM_BLOCK);
+            self.dropped += TRIM_BLOCK;
             self.longest = (0..self.lines.len())
                 .max_by_key(|&i| self.lines[i].chars().count())
                 .unwrap_or(0);
@@ -228,6 +244,8 @@ mod tests {
             .concat();
         v.push(big.as_bytes());
         assert_eq!(v.len(), MAX_LINES + 5);
+        assert_eq!(v.first_id(), TRIM_BLOCK);
+        assert_eq!(v.line(0), format!("l{TRIM_BLOCK}"));
         assert_eq!(
             v.line(v.len() - 1),
             format!("l{}", MAX_LINES + TRIM_BLOCK + 4)

@@ -6,7 +6,7 @@ use gpui::{
     uniform_list,
 };
 use gpui_component::{
-    Icon, IconName,
+    ActiveTheme as _, Icon, IconName,
     input::{Copy, Input, Paste},
 };
 use skie_podman::{
@@ -21,6 +21,7 @@ use crate::{
     fmt,
     logview::LogStatus,
     machines::{install_guidance, welcome_card},
+    selection,
     sort::{List, SortKey, sort_containers, sort_images},
     theme,
     ui::{
@@ -665,7 +666,7 @@ impl Skie {
                 })),
             )
             .child(
-                button("logs-copy", "Copy", Kind::Subtle, false).on_click(cx.listener(
+                button("logs-copy", "Copy all", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                             this.detail.logs.text(),
@@ -697,21 +698,21 @@ impl Skie {
             )
         } else {
             let view = cx.entity();
+            let color = cx.theme().selection;
+            let rows = selection::Rows::default();
+            let list_rows = rows.clone();
             let mut list = uniform_list(
                 "logs",
                 logs.len(),
                 move |range: std::ops::Range<usize>, _: &mut Window, cx: &mut App| {
-                    let this = view.read(cx);
+                    let logs = &view.read(cx).detail.logs;
                     range
                         .map(|ix| {
-                            let line = this.detail.logs.line(ix);
-                            div().h(px(LOG_LINE_HEIGHT)).whitespace_nowrap().child(
-                                if line.is_empty() {
-                                    "\u{a0}".to_owned()
-                                } else {
-                                    line
-                                },
-                            )
+                            let id = logs.first_id() + ix;
+                            selection::row(id, logs.line(ix), &logs.selection, color, &list_rows)
+                                .debug_selector(move || format!("logs-line-{ix}"))
+                                .h(px(LOG_LINE_HEIGHT))
+                                .whitespace_nowrap()
                         })
                         .collect()
                 },
@@ -720,7 +721,7 @@ impl Skie {
             .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
             .size_full();
             list = list.with_width_from_item(logs.longest());
-            div()
+            let body = div()
                 .flex_1()
                 .min_h_0()
                 .p_3()
@@ -742,7 +743,9 @@ impl Skie {
                         cx.notify();
                     }
                 }))
-                .child(list)
+                .child(list);
+            let dragging = logs.selection.dragging();
+            selection::area(body, &cx.entity(), &self.detail.logs_focus, &rows, dragging)
         };
         div()
             .flex()

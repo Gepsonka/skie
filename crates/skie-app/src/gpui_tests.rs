@@ -2139,6 +2139,163 @@ async fn a_stopped_container_has_no_terminal(cx: &mut TestAppContext) {
     assert!(!fake.saw(&format!("POST /libpod/containers/{DB}/exec")));
 }
 
+// ---- Selecting text ---------------------------------------------------------------------------
+
+/// Where to press to start at the beginning of the row under `selector`, and where to release to
+/// end after its last character. (The test platform's font has no glyphs to aim between.)
+fn row_ends(
+    vcx: &mut VisualTestContext,
+    selector: &str,
+) -> (gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>) {
+    let row = vcx
+        .debug_bounds(leak(selector))
+        .unwrap_or_else(|| panic!("no row {selector:?} on screen"));
+    let y = row.center().y;
+    // The padding left of the text still belongs to the block.
+    (
+        gpui::point(row.left() - gpui::px(4.), y),
+        gpui::point(row.right() - gpui::px(1.), y),
+    )
+}
+
+fn drag(
+    vcx: &mut VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+) {
+    use gpui::MouseButton::Left;
+    vcx.simulate_mouse_down(from, Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, Left, Modifiers::none());
+}
+
+fn copied(vcx: &VisualTestContext) -> Option<String> {
+    vcx.read_from_clipboard().and_then(|c| c.text())
+}
+
+/// Opens the Logs tab of the running container with these lines in it.
+fn open_logs(
+    cx: &mut TestAppContext,
+    fake: &FakePodman,
+    text: &[u8],
+) -> (Harness, VisualTestContext) {
+    let (h, mut vcx) = open_skie(cx, fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    h.skie.update(&mut vcx, |s, cx| {
+        s.set_tab(crate::app::DetailTab::Logs, cx);
+        s.detail.logs.push(text);
+        cx.notify();
+    });
+    wait_for_element(cx, &mut vcx, "logs-line-0");
+    (h, vcx)
+}
+
+#[gpui::test]
+async fn dragging_over_log_lines_selects_them_and_copy_takes_just_those(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_logs(cx, &fake, b"zero\none\n\nthree\nfour\n");
+    assert!(h.skie.read_with(&vcx, |s, _| s.detail.logs.follow));
+
+    let (from, _) = row_ends(&mut vcx, "logs-line-1");
+    let (_, to) = row_ends(&mut vcx, "logs-line-3");
+    drag(&mut vcx, from, to);
+    vcx.simulate_keystrokes(&format!("{CMD}-c"));
+    assert_eq!(copied(&vcx).as_deref(), Some("one\n\nthree"));
+    assert!(
+        !h.skie.read_with(&vcx, |s, _| s.detail.logs.follow),
+        "new output must not scroll the text away while it is being selected"
+    );
+
+    // Moving without the button held changes nothing.
+    let (_, last) = row_ends(&mut vcx, "logs-line-4");
+    vcx.simulate_mouse_move(last, None, Modifiers::none());
+    vcx.simulate_keystrokes(&format!("{CMD}-c"));
+    assert_eq!(copied(&vcx).as_deref(), Some("one\n\nthree"));
+
+    // Shift-click extends it, and new output leaves it alone.
+    vcx.simulate_click(last, Modifiers::shift());
+    h.skie.update(&mut vcx, |s, cx| {
+        s.detail.logs.push(b"five\n");
+        cx.notify();
+    });
+    vcx.dispatch_action(gpui_component::input::Copy);
+    assert_eq!(copied(&vcx).as_deref(), Some("one\n\nthree\nfour"));
+
+    vcx.simulate_keystrokes(&format!("{CMD}-a {CMD}-c"));
+    assert_eq!(
+        copied(&vcx).as_deref(),
+        Some("zero\none\n\nthree\nfour\nfive")
+    );
+}
+
+#[gpui::test]
+async fn a_drag_that_leaves_the_log_still_selects_and_ends(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_logs(cx, &fake, b"zero\none\ntwo\n");
+    let (from, _) = row_ends(&mut vcx, "logs-line-1");
+    // Up into the title bar: everything above the start.
+    drag(&mut vcx, from, gpui::point(gpui::px(300.), gpui::px(5.)));
+    vcx.dispatch_action(gpui_component::input::Copy);
+    assert_eq!(copied(&vcx).as_deref(), Some("zero\n"));
+
+    // The button came up out there, so moving back does not carry on selecting.
+    let (_, below) = row_ends(&mut vcx, "logs-line-2");
+    vcx.simulate_mouse_move(below, None, Modifiers::none());
+    let selected = h
+        .skie
+        .read_with(&vcx, |s, _| crate::selection::selected_text(s));
+    assert_eq!(selected.as_deref(), Some("zero\n"));
+}
+
+#[gpui::test]
+async fn inspect_text_can_be_selected(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        &format!("/libpod/containers/{WEB}/json"),
+        200,
+        r#"{"Name":"web","Driver":"overlay"}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    h.skie.update(&mut vcx, |s, cx| {
+        s.set_tab(crate::app::DetailTab::Inspect, cx);
+    });
+    wait_for_element(cx, &mut vcx, "inspect-line-1");
+
+    // A triple-click takes the whole line.
+    let (at, _) = row_ends(&mut vcx, "inspect-line-1");
+    vcx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: gpui::MouseButton::Left,
+        click_count: 3,
+        ..Default::default()
+    });
+    vcx.simulate_keystrokes(&format!("{CMD}-c"));
+    let line = copied(&vcx).expect("the line was copied");
+    assert!(
+        line.contains("overlay") != line.contains("web") && !line.contains('\n'),
+        "{line:?}"
+    );
+
+    vcx.simulate_keystrokes(&format!("{CMD}-a {CMD}-c"));
+    let all: serde_json::Value = serde_json::from_str(&copied(&vcx).unwrap()).unwrap();
+    assert_eq!(all, serde_json::json!({"Name": "web", "Driver": "overlay"}));
+}
+
+/// Leaving the page removes the focused element; the shortcuts must not go with it.
+#[gpui::test]
+async fn shortcuts_keep_working_after_the_focused_text_is_gone(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_logs(cx, &fake, b"zero\n");
+    let (from, to) = row_ends(&mut vcx, "logs-line-0");
+    drag(&mut vcx, from, to);
+    vcx.simulate_keystrokes(&format!("{CMD}-3"));
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Images));
+    vcx.simulate_keystrokes(&format!("{CMD}-2"));
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Containers));
+}
+
 // ---- Keyboard access ---------------------------------------------------------------------------
 
 /// Presses Enter or Space the way the platform does. GPUI activates a focused element on the key

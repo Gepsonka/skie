@@ -363,6 +363,7 @@ pub fn init_app_with(cx: &TestAppContext, fake: &FakePodman, setup_done: bool) {
         crate::keychain::use_memory_store();
         settings::init_at(cx, Some(file));
         crate::palette::bind_keys(cx);
+        crate::selection::bind_keys(cx);
         settings::update(cx, |s| s.socket_path = socket);
     });
 }
