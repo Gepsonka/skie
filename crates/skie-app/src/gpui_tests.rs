@@ -1863,6 +1863,19 @@ async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppCo
     assert_eq!(shown, Route::Page(Page::Settings));
 }
 
+/// gpui's test platform cannot move a window and panics when asked to, which is how this knows.
+/// (That a drag from elsewhere does not move it: see
+/// `a_drag_that_leaves_the_log_still_selects_and_ends`.)
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[gpui::test]
+#[should_panic(expected = "not implemented")]
+async fn dragging_the_title_bar_moves_the_window(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (_h, mut vcx) = open_skie(cx, &fake);
+    let at = |x: f32| gpui::point(gpui::px(x), gpui::px(17.));
+    drag(&mut vcx, at(300.), at(320.));
+}
+
 // ---- Play Kube -------------------------------------------------------------------------------
 
 const KUBE_YAML: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: demo\nspec:\n  containers:\n    - name: web\n      image: nginx\n";

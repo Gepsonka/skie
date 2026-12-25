@@ -1243,7 +1243,7 @@ impl Render for Skie {
             .text_size(rems(13. / 16.))
             // The window has no native frame (see `open_main_window`): this bar is what lets it
             // be dragged, minimised, maximised/restored and closed.
-            .child(titlebar::title_bar(window))
+            .child(titlebar::title_bar(window, cx))
             .child(
                 div()
                     .flex()
