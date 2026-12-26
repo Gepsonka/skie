@@ -41,10 +41,10 @@ impl Runner for DynRunner {
 pub struct KubectlOverride(pub Arc<dyn Runner>);
 #[cfg(test)]
 impl gpui::Global for KubectlOverride {}
-/// Stands in for the `kubectl` program where that is started directly.
-#[cfg(test)]
+/// Stands in for the `kubectl` program where that is started directly. It is a shell script.
+#[cfg(all(test, unix))]
 pub struct KubectlBinary(pub std::path::PathBuf);
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl gpui::Global for KubectlBinary {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -175,14 +175,14 @@ impl KubeView {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn pod_shell(&self) -> Option<Entity<TerminalView>> {
         self.inspect.as_ref()?.terminal.clone()
     }
 
     /// The program itself, for what a [`Runner`] cannot do.
     fn kubectl_binary(cx: &gpui::App) -> Option<std::path::PathBuf> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         if let Some(binary) = cx.try_global::<KubectlBinary>() {
             return Some(binary.0.clone());
         }
