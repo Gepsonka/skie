@@ -43,7 +43,12 @@ fn run_tui() -> color_eyre::Result<()> {
     let settings = path.as_deref().map(Settings::load).unwrap_or_default();
     settings.apply();
     let check_updates = update::Settings::load().check_updates;
-    let engine = Engine::spawn(settings.socket(), events, AppEvent::Engine);
+    let engine = Engine::spawn(
+        settings.socket(),
+        Some(skie_extensions::default_extensions_dir()),
+        events,
+        AppEvent::Engine,
+    );
     let mut app = App::new(engine.commands())
         .with_reader(reader)
         .with_updates(updates)

@@ -4,12 +4,14 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
+use skie_extensions::{ExtState, ExtensionInfo};
 use skie_podman::machine::{Machine, machines_supported};
 use skie_podman::models::{Network, Pod, Volume, parse_rfc3339};
 
 use super::table::{self, Spec};
 use crate::app::App;
 use crate::compose::status_text;
+use crate::extensions::state_word;
 use crate::fmt::{format_age, format_size};
 use crate::machines::state_label;
 use crate::networks::{format_flags, format_subnets};
@@ -262,6 +264,44 @@ pub(super) fn tasks(app: &App, frame: &mut Frame<'_>, area: Rect) {
     };
     let tasks = app.tasks();
     table::render_list(frame, area, &spec, tasks.list(), tasks.items());
+}
+
+pub(super) fn extensions(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.extensions();
+    let spec = Spec {
+        title: "Extensions",
+        noun: "extensions",
+        empty: if state.installed().is_some() {
+            "No extensions yet. Press n to install one from a folder, p from an image."
+        } else {
+            "Starting the extensions…"
+        },
+        header: &["NAME", "VERSION", "STATE", "ABOUT"],
+        widths: &[
+            Constraint::Fill(2),
+            Constraint::Length(10),
+            Constraint::Length(9),
+            Constraint::Fill(4),
+        ],
+        cells: &|extension: &ExtensionInfo| {
+            let (color, about) = match &extension.state {
+                ExtState::Active => (Color::Green, &extension.description),
+                ExtState::Disabled => (Color::DarkGray, &extension.description),
+                ExtState::Failed(error) => (Color::Red, error),
+            };
+            vec![
+                Cell::from(extension.name.clone()),
+                Cell::from(extension.version.clone()),
+                Cell::from(state_word(&extension.state)).style(Style::new().fg(color)),
+                Cell::from(about.lines().next().unwrap_or_default().to_owned()),
+            ]
+        },
+        confirm: &|name| format!("Uninstall {name} and delete its folder? (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    let installed = state.installed().unwrap_or_default();
+    table::render_list(frame, area, &spec, state.list(), installed);
 }
 
 pub(super) fn machines(app: &App, frame: &mut Frame<'_>, area: Rect) {

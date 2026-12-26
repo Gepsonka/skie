@@ -10,7 +10,10 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use serde_json::Value;
-use skie_extensions::{ConfigField, ConfigKind, ExtState, ExtensionInfo, Kind as ExtKind, Level};
+use skie_extensions::{
+    ConfigField, ConfigKind, ExtState, ExtensionInfo, Kind as ExtKind, Level, parse_setting,
+    setting_text,
+};
 
 use crate::{
     app::Skie,
@@ -52,35 +55,6 @@ impl ExtUi {
     }
 }
 
-fn format_value(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-/// Parses what the user typed into a JSON value of the field's type. Empty text resets to default.
-fn parse_input(kind: ConfigKind, text: &str) -> Result<Value, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(Value::Null);
-    }
-    match kind {
-        ConfigKind::Integer => text
-            .parse::<i64>()
-            .map(Value::from)
-            .map_err(|_err| format!("“{text}” is not a whole number")),
-        ConfigKind::Number => text
-            .parse::<f64>()
-            .ok()
-            .and_then(serde_json::Number::from_f64)
-            .map(Value::Number)
-            .ok_or_else(|| format!("“{text}” is not a number")),
-        _ => Ok(Value::String(text.to_owned())),
-    }
-}
-
 impl Skie {
     /// Makes sure every editable text/number setting has an input widget showing its current value.
     pub fn sync_ext_inputs(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -101,7 +75,7 @@ impl Skie {
             })
             .collect();
         for field in fields {
-            let text = format_value(&field.value);
+            let text = setting_text(&field.value);
             if let Some(input) = self.ext_ui.inputs.get(&field.key).cloned() {
                 if self.ext_ui.synced.get(&field.key) != Some(&text) {
                     self.ext_ui.synced.insert(field.key.clone(), text.clone());
@@ -139,12 +113,12 @@ impl Skie {
             .cloned();
         let Some(field) = field else { return };
         // Nothing to do when the text still shows the saved value.
-        if parse_input(field.kind, text)
+        if parse_setting(field.kind, text)
             .is_ok_and(|v| (v.is_null() && !field.modified) || (!v.is_null() && v == field.value))
         {
             return;
         }
-        match parse_input(field.kind, text) {
+        match parse_setting(field.kind, text) {
             Ok(value) => {
                 let key = key.to_owned();
                 self.extensions
@@ -461,8 +435,8 @@ impl Skie {
                     let selected = *choice == f.value;
                     let (key, value) = (f.key.clone(), choice.clone());
                     button(
-                        format!("cfg-{}-{}", f.key, format_value(choice)),
-                        &format_value(choice),
+                        format!("cfg-{}-{}", f.key, setting_text(choice)),
+                        &setting_text(choice),
                         if selected {
                             Kind::Primary
                         } else {
@@ -484,7 +458,7 @@ impl Skie {
             div()
                 .text_xs()
                 .text_color(theme::text_dim())
-                .child(format_value(&f.value))
+                .child(setting_text(&f.value))
         };
 
         let reset: Option<Stateful<Div>> = f.modified.then(|| {

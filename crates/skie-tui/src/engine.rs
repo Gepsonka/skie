@@ -19,8 +19,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use skie_extensions::{ExtensionHost, ExtensionInfo, HostEvent};
+
 use crate::cluster_worker::{self, ClusterCommand, ClusterReport};
 use crate::detail::Tab;
+use crate::ext_worker::{self, ExtCommand};
 use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
 use crate::load::{Load, Loaded};
 use crate::local::Local;
@@ -357,6 +360,8 @@ pub enum Command {
     Quadlet(QuadletCommand),
     /// Something to do with the local Kubernetes cluster.
     Cluster(ClusterCommand),
+    /// Something to do with extensions.
+    Extension(ExtCommand),
     /// Stop the worker.
     Shutdown,
 }
@@ -397,6 +402,10 @@ pub enum Msg {
     Machines(Result<Vec<Machine>, String>),
     /// A report from the local Kubernetes cluster's commands.
     Cluster(ClusterReport),
+    /// The installed extensions.
+    Extensions(Vec<ExtensionInfo>),
+    /// Something an extension did.
+    ExtensionEvent(HostEvent),
     /// The quadlets, or why they could not be listed.
     Quadlets(Result<QuadletList, String>),
     /// A quadlet file's text, fetched so it can be edited.
@@ -474,12 +483,14 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
-    /// Spawn the worker and events threads. `socket_override` skips discovery.
+    /// Spawn the worker and events threads. `socket_override` skips discovery; the extensions
+    /// installed in the folder `extensions` are started, or none without one.
     ///
     /// Every report is passed through `wrap` before being sent to `reports`, so the UI can fold
     /// engine messages into its own event type.
     pub fn spawn<T>(
         socket_override: Option<PathBuf>,
+        extensions: Option<PathBuf>,
         reports: Sender<T>,
         wrap: fn(Msg) -> T,
     ) -> Self
@@ -492,10 +503,21 @@ impl Engine {
 
         let forwards = Arc::new(Mutex::new(Forwards::default()));
         let send: Arc<Reporter> = Arc::new(move |msg| reports.send(wrap(msg)).is_ok());
+        let extensions = extensions.map(|dir| {
+            let client = Arc::clone(&shared);
+            let engine = Arc::new(move || {
+                client
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            });
+            ext_worker::start(dir, engine, Arc::clone(&send))
+        });
         let worker = Worker {
             socket_override,
             client: Arc::clone(&shared),
             kube: kube_worker::spawn(Arc::clone(&send), Arc::clone(&forwards)),
+            extensions,
             commands: commands.clone(),
             send,
             logs: None,
@@ -569,6 +591,8 @@ struct Worker {
     operations: u64,
     /// Commands that arrived while a refresh was being coalesced; they run before new ones.
     backlog: VecDeque<Command>,
+    /// The extensions, unless there is no folder for them.
+    extensions: Option<ExtensionHost>,
     /// The Kubernetes thread's inbox.
     kube: Sender<KubeCommand>,
     /// This worker's own inbox, for threads that must ask it to refresh when they finish.
@@ -664,6 +688,10 @@ impl Worker {
                 }
                 Command::Quadlet(command) => self.quadlet(command),
                 Command::Cluster(command) => self.cluster(command),
+                Command::Extension(command) => {
+                    self.extension(command);
+                    true
+                }
                 Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -906,6 +934,35 @@ impl Worker {
         } else {
             self.operate(Op::Machine(command));
         }
+    }
+
+    /// Run an extension command on its own thread, and list the extensions again.
+    fn extension(&mut self, command: ExtCommand) {
+        let Some(host) = self.extensions.clone() else {
+            (self.send)(Msg::Done(Err(
+                "There is no folder for extensions".to_owned()
+            )));
+            return;
+        };
+        self.operations = self.operations.wrapping_add(1);
+        let number = self.operations;
+        let send = Arc::clone(&self.send);
+        thread::spawn(move || {
+            send(Msg::Task {
+                number,
+                event: TaskEvent::Started {
+                    title: command.doing(),
+                    target: command.target(),
+                    brief: command.is_brief(),
+                },
+            });
+            let result = command.run(&host);
+            send(Msg::Extensions(host.list()));
+            send(Msg::Task {
+                number,
+                event: TaskEvent::Finished(result),
+            });
+        });
     }
 
     /// Run a local cluster command on its own thread. `false` means the UI is gone.

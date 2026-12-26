@@ -145,7 +145,10 @@ impl App {
     /// Everything that can be done here: the detail view's keys, then the page's.
     fn open_menu(&mut self) {
         let Some(detail) = &self.detail else {
-            let items = self.page_actions(self.page);
+            let mut items = self.page_actions(self.page);
+            if let Some(id) = self.selected_id(self.page) {
+                items.extend(self.extension_entries(self.page, &id));
+            }
             self.picker = Some(Picker::menu(self.page.title(), items));
             return;
         };
@@ -167,9 +170,38 @@ impl App {
                 }
                 items.push(item);
             }
+            items.extend(self.extension_entries(page, detail.id()));
         }
         let title = format!("{} {}", detail.resource().noun(), detail.name());
         self.picker = Some(Picker::menu(title, items));
+    }
+
+    /// What extensions add to the menu of a container or an image.
+    fn extension_entries(&self, page: Page, id: &str) -> Vec<Item> {
+        let snapshot = &self.snapshot;
+        let (menu, about) = match page {
+            Page::Containers => (
+                "dashboard/container",
+                snapshot
+                    .containers
+                    .iter()
+                    .find(|found| found.id == id)
+                    .map(serde_json::to_value),
+            ),
+            Page::Images => (
+                "dashboard/image",
+                snapshot
+                    .images
+                    .iter()
+                    .find(|found| found.id == id)
+                    .map(serde_json::to_value),
+            ),
+            _ => return Vec::new(),
+        };
+        about
+            .and_then(Result::ok)
+            .map(|about| self.extensions.entries_for(menu, &about))
+            .unwrap_or_default()
     }
 
     /// Everything that can be reached by typing a part of its name.
@@ -189,6 +221,7 @@ impl App {
                 ..item
             }
         }));
+        items.extend(self.extensions.actions());
         let open = |resource: Resource, id: &str, name: String, tab: Tab| {
             Item::new(
                 name.clone(),
@@ -267,6 +300,7 @@ impl App {
                 });
             }
             Choice::Form(kind) => self.open_form(kind),
+            Choice::More(picker) => self.picker = Some(*picker),
             Choice::Open {
                 resource,
                 id,
@@ -336,6 +370,7 @@ impl App {
             Page::Networks => &mut self.networks,
             Page::Compose => &mut self.compose,
             Page::Secrets => &mut self.secrets,
+            Page::Extensions => self.extensions.list_mut(),
             Page::Kubernetes => self.kube.list_mut(),
             Page::Machines => self.machines.list_mut(),
             Page::Quadlets => self.quadlets.list_mut(),
@@ -381,7 +416,10 @@ impl App {
             Page::Kubernetes => self.kube.handle_key(key),
             Page::Machines => self.machines.handle_key(key),
             Page::Quadlets => self.quadlets.handle_key(key),
-            Page::Registries => self.registries.handle_key(key),
+            Page::Registries => self
+                .registries
+                .handle_key(key, &self.extensions.registries()),
+            Page::Extensions => self.extensions.handle_key(key),
             Page::Tasks => self.tasks.handle_key(key),
             Page::Dashboard | Page::Docker | Page::Troubleshooting | Page::Settings => {
                 if self.scroll.handle_key(key) {
@@ -395,6 +433,14 @@ impl App {
 
     fn text_page_key(&self, page: Page, code: KeyCode) -> PageKey {
         match (page, code) {
+            (Page::Dashboard, KeyCode::Char('x')) => {
+                let items = self.extensions.actions();
+                if items.is_empty() {
+                    PageKey::Refused("No extension has anything to run".to_owned())
+                } else {
+                    PageKey::Pick(Picker::new("Run from an extension", items))
+                }
+            }
             (Page::Dashboard, KeyCode::Char('n')) => PageKey::Form(FormKind::Run {
                 image: String::new(),
             }),
@@ -499,6 +545,18 @@ impl App {
             } => {
                 self.close_detail();
                 self.open_text(id, name, label, command);
+            }
+            PageKey::Show {
+                id,
+                name,
+                label,
+                text,
+            } => {
+                self.close_detail();
+                self.open_viewer(id, name, label);
+                if let Some(detail) = &mut self.detail {
+                    detail.set_text(Tab::Inspect, Ok(text));
+                }
             }
             PageKey::Open {
                 resource,
@@ -769,6 +827,7 @@ impl App {
             Command::Machine(machine) => Op::Machine(machine.clone()).target(),
             Command::Container { id, .. } => Some(format!("container {id}")),
             Command::Pod { id, .. } => Some(format!("pod {id}")),
+            Command::Extension(command) => command.target(),
             _ => None,
         };
         if let Some(task) = target.and_then(|target| self.tasks.busy_with(&target)) {

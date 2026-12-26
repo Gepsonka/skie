@@ -82,6 +82,7 @@ fn sidebar(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 Page::Compose => app.projects().len(),
                 Page::Secrets => snapshot.secrets.len(),
                 Page::Tasks => app.tasks().running().count(),
+                Page::Extensions => app.extensions().installed().map_or(0, <[_]>::len),
                 _ => 0,
             };
             let number = if number == 0 {
@@ -194,6 +195,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Secrets => lists::secrets(app, frame, area),
         Page::Registries => lists::registries(app, frame, area),
         Page::Tasks => lists::tasks(app, frame, area),
+        Page::Extensions => lists::extensions(app, frame, area),
         Page::Kubernetes => kube::render(app, frame, area),
         Page::Machines => lists::machines(app, frame, area),
         Page::Quadlets => lists::quadlets(app, frame, area),

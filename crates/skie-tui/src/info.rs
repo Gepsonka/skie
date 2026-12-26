@@ -11,6 +11,7 @@ use skie_podman::docker_compat::{Compat, Guidance, Os, Status, guidance};
 use skie_podman::stats::Totals;
 
 use crate::engine::{Connection, Snapshot};
+use crate::extensions::{Extensions, provider_line};
 use crate::fmt::{bar, count, format_size};
 use crate::settings::Settings;
 
@@ -247,6 +248,8 @@ pub struct Overview<'a> {
     pub disk: Option<&'a Result<DiskUsage, String>>,
     /// The operations going on.
     pub running: &'a [String],
+    /// What extensions provide and show.
+    pub extensions: &'a Extensions,
 }
 
 /// Share of `part` in `whole`, for a bar.
@@ -395,6 +398,18 @@ pub fn dashboard(about: &Overview<'_>) -> Lines {
         );
     }
 
+    let providers = about.extensions.providers();
+    let status = about.extensions.status();
+    if !(providers.is_empty() && status.is_empty()) {
+        lines.heading("Extensions");
+        for provider in &providers {
+            lines.push(Look::Plain, provider_line(provider));
+        }
+        for (name, text) in &status {
+            lines.push(Look::Plain, format!("{name}: {text}"));
+        }
+    }
+
     if !about.running.is_empty() {
         lines.heading("Going on");
         for task in about.running {
@@ -520,6 +535,7 @@ mod tests {
 
     use super::{Lines, Look, Overview, Scroll, dashboard, offline};
     use crate::engine::{Connection, Snapshot};
+    use crate::extensions::Extensions;
 
     #[test]
     fn long_lines_break_at_spaces_but_commands_stay_whole() {
@@ -579,6 +595,7 @@ mod tests {
             projects: &[],
             usage: Some(&usage),
             disk: Some(&disk),
+            extensions: &Extensions::default(),
             running: &["Pulling alpine".to_owned()],
         };
         let text = dashboard(&about).plain();

@@ -80,6 +80,7 @@ const LIST: &[Entry] = &[
 const DASHBOARD: &[Entry] = &[
     act('P', "P", "clean up", "remove what is not in use"),
     act('n', "n", "run", "run a new container"),
+    act('x', "x", "", "run something an extension offers"),
     act('R', "R", "refresh", "read everything again"),
 ];
 
@@ -219,6 +220,31 @@ const REGISTRIES: &[Entry] = &[
     act('n', "n", "log in", "save a login"),
     act('e', "e", "change", "save another login for it"),
     act('d', "d", "log out", "forget the login"),
+    act('s', "s", "", "log in to a registry an extension suggests"),
+];
+
+const EXTENSIONS: &[Entry] = &[
+    enter(
+        "details",
+        "what it offers, its settings and what it printed",
+    ),
+    act(
+        'x',
+        "x",
+        "run",
+        "run one of its commands, start or stop what it provides",
+    ),
+    act('e', "e", "settings", "change its settings"),
+    act('s', "s", "on / off", "enable or disable"),
+    act('n', "n", "install", "install one from a folder"),
+    act('p', "p", "from image", "install one from an image"),
+    act('d', "d", "uninstall", "uninstall"),
+    act(
+        'R',
+        "R",
+        "reload",
+        "stop them all and start what is installed",
+    ),
 ];
 
 const DOCKER: &[Entry] = &[
@@ -351,6 +377,7 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
         Page::Docker => DOCKER,
         Page::Troubleshooting => TROUBLESHOOTING,
         Page::Tasks => TASKS,
+        Page::Extensions => EXTENSIONS,
         Page::Settings => SETTINGS,
     }
 }

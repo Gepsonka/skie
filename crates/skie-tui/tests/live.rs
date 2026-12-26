@@ -29,7 +29,7 @@ mod engine {
     #[ignore = "needs a running Podman engine with at least one container"]
     fn inspects_and_streams_logs_of_an_existing_container() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
 
         let Msg::State { snapshot, .. } = inbox.recv_timeout(WAIT).expect("a first state") else {
             panic!("expected a state first");
@@ -156,7 +156,7 @@ mod engine {
         podman(&["volume", "create", &volume]);
 
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         let commands = engine.commands();
 
         commands
@@ -215,7 +215,7 @@ mod engine {
         let container = format!("skie-tui-live-run-ctr-{suffix}");
 
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         let commands = engine.commands();
 
         let Msg::State { snapshot, .. } = inbox.recv_timeout(WAIT).expect("a first state") else {
@@ -330,7 +330,7 @@ mod engine {
     #[ignore = "reads the real kubeconfig of whoever runs it"]
     fn reads_the_kubeconfig_without_contacting_a_cluster() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         engine
             .commands()
             .send(EngineCommand::Kube(KubeCommand::LoadConfig))
@@ -375,7 +375,7 @@ mod engine {
     #[ignore = "needs a running Podman machine (or Linux with systemd)"]
     fn creates_reads_saves_and_removes_a_throwaway_quadlet() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         let commands = engine.commands();
         let name = format!("skie-tui-live-{}.volume", std::process::id());
         let _cleanup = RemoveOnDrop(name.clone());
@@ -445,7 +445,7 @@ mod engine {
     #[ignore = "needs podman on PATH"]
     fn lists_podman_machines_by_clean_names() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         engine
             .commands()
             .send(EngineCommand::Machine(MachineCommand::List))
@@ -471,7 +471,7 @@ mod engine {
     #[ignore = "needs a running Podman engine"]
     fn connects_lists_and_refreshes() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
 
         let first = inbox
             .recv_timeout(WAIT)

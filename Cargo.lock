@@ -6780,6 +6780,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "skie-extensions",
  "skie-kube",
  "skie-podman",
  "skie-quadlet",

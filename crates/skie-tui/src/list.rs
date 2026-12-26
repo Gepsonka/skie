@@ -133,6 +133,17 @@ pub enum PageKey {
         /// The request that fetches the text.
         command: Command,
     },
+    /// Consumed; show this text in a viewer.
+    Show {
+        /// Identifies the viewer, for bringing the text up to date.
+        id: String,
+        /// What the viewer is titled.
+        name: String,
+        /// The viewer's tab label.
+        label: &'static str,
+        /// What to show.
+        text: String,
+    },
     /// Consumed; open a form.
     Form(FormKind),
     /// Consumed; show the detail view of a resource.

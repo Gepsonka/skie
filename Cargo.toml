@@ -35,6 +35,7 @@ thiserror = "2"
 windows-sys = "0.101"
 
 skie-podman = { path = "crates/skie-podman" }
+skie-extensions = { path = "crates/skie-extensions" }
 skie-kube = { path = "crates/skie-kube" }
 skie-quadlet = { path = "crates/skie-quadlet" }
 

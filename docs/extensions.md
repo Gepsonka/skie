@@ -23,9 +23,12 @@ Open the **Extensions** page:
   semantics, `docker-archive`; `oci-archive` with gzip layers also works) and unpacks the `/extension`
   tree of every layer, in order, honouring whiteouts, into the extensions directory. This is the same
   layout Podman Desktop extension images use (`/extension/package.json` + files). Layers may be gzip,
-  zstd (decoded in pure Rust, capped like gzip) or uncompressed. The engine must be running to install from an image.
+  zstd (decoded in pure Rust, capped like gzip) or uncompressed. The engine must be running to install
+  from an image. An image you built yourself (`podman build -t localhost/my-extension …`) is not pulled:
+  install it as `localhost/my-extension`.
 - **Disable / Enable** deactivates or reactivates an extension and remembers the choice.
-- **Uninstall** (asks to confirm) deactivates the extension and deletes its folder.
+- **Uninstall** (asks to confirm) deactivates the extension and deletes its folder. Its settings are
+  kept, for when it is installed again.
 - Dropping a folder into the extensions directory and pressing **Reload** still works.
 
 Persisted state (disabled extensions and configuration values) lives in

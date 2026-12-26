@@ -16,17 +16,17 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 ## Terminal UI
 
 `skie-tui` is the same app for the terminal, built with [ratatui](https://ratatui.rs) on the same
-engine, Kubernetes and Quadlet crates as the GUI. It has the containers, images, pods, volumes,
-networks, Kubernetes (with the local k3s cluster), machines and quadlets pages, and needs none of
-the GUI's system libraries to build.
+engine, Kubernetes, Quadlet and extension crates as the GUI. It has every page the GUI has, works
+entirely with the keyboard, shares the GUI's settings, registry logins and extensions, and needs none
+of the GUI's system libraries to build.
 
 ```bash
 cargo run -p skie-tui                          # run it from the checkout
 cargo install --path crates/skie-tui --locked  # or install it as ~/.cargo/bin/skie-tui
 ```
 
-Switch pages with `Tab` or `1`-`8`, move with `j`/`k`, filter with `/`, and press `?` for the
-keys of the current page; `q` quits. Key reference, updates and the page-by-page guide:
+Switch pages with `Tab` or `0`-`9`, move with `j`/`k` and filter with `/`. `m` opens a menu of
+everything a page can do, `:` goes to anything by name, `?` lists the keys and `q` quits. Key reference, updates and the page-by-page guide:
 [crates/skie-tui/README.md](crates/skie-tui/README.md).
 
 ## Linting
@@ -68,7 +68,7 @@ unwrap, index and panic. Unsafe code is denied except in the Windows named-pipe 
 - `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
 - `crates/skie-release` – opt-in update check and local crash logs
-- `crates/skie-tui` – terminal UI (ratatui) on the same engine, Kubernetes and Quadlet crates; see [its README](crates/skie-tui/README.md)
+- `crates/skie-tui` – terminal UI (ratatui) on the same engine, Kubernetes, Quadlet and extension crates; see [its README](crates/skie-tui/README.md)
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
 Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. **Prune…** on each of them removes what is not in use, after asking: stopped containers and pods, untagged or all unused images, unused volumes and networks. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.

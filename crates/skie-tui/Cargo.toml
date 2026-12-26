@@ -25,7 +25,8 @@ ratatui = "0.30"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
-# The engine, Kubernetes and Quadlet clients are shared with the GUI.
+# The engine, Kubernetes and Quadlet clients and the extension host are shared with the GUI.
+skie-extensions.workspace = true
 skie-kube.workspace = true
 skie-podman.workspace = true
 skie-quadlet.workspace = true

@@ -30,6 +30,8 @@ pub enum Choice {
     },
     /// Open a form.
     Form(FormKind),
+    /// Ask further.
+    More(Box<Picker>),
     /// Show a resource's detail view.
     Open {
         /// What kind of resource it is.

@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use skie_extensions::{ConfigKind, parse_setting};
 use skie_podman::machine::{MachineResources, MachineSpec};
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
@@ -14,6 +15,7 @@ use skie_podman::{
 };
 
 use crate::engine::{Command, MachineCommand};
+use crate::ext_worker::ExtCommand;
 use crate::form::{Field, Form, expand_home};
 use crate::kube_worker::{KubeCommand, KubeObject, KubeQuery};
 use crate::load::Load;
@@ -114,6 +116,19 @@ pub enum FormKind {
         /// The suggested file name.
         name: String,
         /// The text.
+        text: String,
+    },
+    /// Install an extension from a folder.
+    InstallFolder,
+    /// Install an extension from an image.
+    InstallImage,
+    /// Change an extension's setting.
+    ExtensionSetting {
+        /// The setting's name.
+        key: String,
+        /// What it holds.
+        kind: ConfigKind,
+        /// Its value now.
         text: String,
     },
     /// Create a namespace in a cluster.
@@ -318,6 +333,9 @@ pub fn new_form(kind: &FormKind) -> Form {
             "Create",
             vec![Field::text("name", "Name", "letters, digits and -")],
         ),
+        FormKind::InstallFolder | FormKind::InstallImage | FormKind::ExtensionSetting { .. } => {
+            new_extension_form(kind)
+        }
         FormKind::Forward { object, remote, .. } => {
             let port = remote.map(|port| port.to_string()).unwrap_or_default();
             Form::new(
@@ -343,6 +361,43 @@ pub fn new_form(kind: &FormKind) -> Form {
         | FormKind::Deploy { .. }
         | FormKind::Apply { .. }
         | FormKind::SaveText { .. } => new_file_form(kind),
+    }
+}
+
+/// The forms that are about extensions.
+fn new_extension_form(kind: &FormKind) -> Form {
+    match kind {
+        FormKind::InstallFolder => Form::new(
+            "Install an extension",
+            "Install",
+            vec![Field::path("folder", "Folder", "with its package.json")],
+        ),
+        FormKind::InstallImage => Form::new(
+            "Install an extension from an image",
+            "Install",
+            vec![Field::text(
+                "image",
+                "Image",
+                "ghcr.io/someone/extension:latest",
+            )],
+        ),
+        FormKind::ExtensionSetting { key, kind, text } => Form::new(
+            &format!("Change {key}"),
+            "Save",
+            vec![
+                Field::text(
+                    "value",
+                    "Value",
+                    match kind {
+                        ConfigKind::Integer => "a whole number; empty for the default",
+                        ConfigKind::Number => "a number; empty for the default",
+                        _ => "empty for the default",
+                    },
+                )
+                .with_text(text),
+            ],
+        ),
+        _ => Form::new("", "", Vec::new()),
     }
 }
 
@@ -596,6 +651,22 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             context: context.clone(),
             name: required(form, "name", "A name")?,
         })),
+        FormKind::InstallFolder => {
+            let folder = expand_home(&required(form, "folder", "A folder")?);
+            if !folder.is_dir() {
+                return Err(format!("{} is not a folder", folder.display()));
+            }
+            Ok(Command::Extension(ExtCommand::InstallFolder(folder)))
+        }
+        FormKind::InstallImage => Ok(Command::Extension(ExtCommand::InstallImage(required(
+            form, "image", "An image",
+        )?))),
+        FormKind::ExtensionSetting { key, kind, .. } => {
+            Ok(Command::Extension(ExtCommand::SetConfig {
+                key: key.clone(),
+                value: parse_setting(*kind, form.text("value"))?,
+            }))
+        }
         FormKind::Forward {
             context, object, ..
         } => Ok(Command::Kube(KubeCommand::Forward {
@@ -787,7 +858,7 @@ fn read_text(form: &Form, id: &str) -> Result<String, String> {
 }
 
 fn whole_number<T: std::str::FromStr>(form: &Form, id: &str, label: &str) -> Result<T, String> {
-    form.text(id)
+    required(form, id, label)?
         .parse()
         .map_err(|_error| format!("{label}: \"{}\" does not fit", form.text(id)))
 }

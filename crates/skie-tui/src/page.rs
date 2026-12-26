@@ -34,13 +34,15 @@ pub enum Page {
     Troubleshooting,
     /// What is running and what was run.
     Tasks,
+    /// Programs that add to Skie.
+    Extensions,
     /// Settings, shared with the desktop app.
     Settings,
 }
 
 impl Page {
     /// Every page, in display order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Dashboard,
         Self::Containers,
         Self::Pods,
@@ -56,6 +58,7 @@ impl Page {
         Self::Docker,
         Self::Troubleshooting,
         Self::Tasks,
+        Self::Extensions,
         Self::Settings,
     ];
 
@@ -78,6 +81,7 @@ impl Page {
             Self::Docker => "Docker",
             Self::Troubleshooting => "Troubleshooting",
             Self::Tasks => "Tasks",
+            Self::Extensions => "Extensions",
             Self::Settings => "Settings",
         }
     }

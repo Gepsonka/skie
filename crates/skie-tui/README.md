@@ -6,7 +6,8 @@ Built with [ratatui](https://ratatui.rs).
 ## Setup
 
 skie-tui is a crate in the [Skie](https://github.com/Gepsonka/skie) workspace and shares its
-engine, Kubernetes and Quadlet clients (`skie-podman`, `skie-kube`, `skie-quadlet`) with the GUI:
+engine, Kubernetes and Quadlet clients and extension host (`skie-podman`, `skie-kube`,
+`skie-quadlet`, `skie-extensions`) with the GUI:
 
 ```sh
 git clone https://github.com/Gepsonka/skie
@@ -15,7 +16,8 @@ cargo run -p skie-tui                        # or: cargo build --release -p skie
 cargo install --path crates/skie-tui --locked  # puts skie-tui on PATH (~/.cargo/bin)
 ```
 
-Building it needs none of the GUI's system libraries. Prebuilt archives: see [Updates](#updates).
+Building it needs a C compiler (for the JavaScript engine extensions run in) but none of the GUI's
+system libraries. Prebuilt archives: see [Updates](#updates).
 
 Podman must be installed and, on macOS and Windows, a machine must be running. The engine is
 found the same way as in the GUI (`CONTAINER_HOST`, then the default machine's socket, then the
@@ -23,57 +25,94 @@ native Linux sockets).
 
 ## Using it
 
-| Key                              | Action                                  |
-| -------------------------------- | --------------------------------------- |
-| `Tab`/`Shift-Tab`, `h`/`l`       | Switch page                             |
-| `1`-`8`                          | Jump to a page                          |
-| `j`/`k`, arrows, `g`/`G`         | Move in a list                          |
-| `s` / `x` / `r`                  | Start / stop / restart a container (`r`: not pods); start / stop a pod or machine |
-| `d`, then `y`                    | Remove the selected row (asks first)    |
-| `Enter`/`o`, `i`                 | Open a container's logs / inspect; inspect a pod, volume or network |
-| `n`                              | New: run a container, create a pod, volume or network |
-| `Enter`/`r` (Images)             | Run a container from the selected image |
-| `P` (Volumes, Networks)          | Prune everything unused (asks first)    |
-| `/`                              | Filter (`Enter` keeps it, `Esc` clears) |
-| `R`, `F5`                        | Refresh now                             |
-| `p` (Images)                     | Pull an image (type a reference, `Enter`) |
-| `L` (Images)                     | Load the image into the local Kubernetes cluster |
-| `?`                              | Key reference for the current page      |
-| `U`                              | Check for a newer skie-tui; press again to install it (see [Updates](#updates)) |
-| `q`, `Esc`, `Ctrl-C`             | Quit                                    |
+Everything works with the keyboard alone, and nothing has to be learned by heart:
 
-In a container's detail view: `Tab` (or `l`/`i`) switches between logs and inspect, `j`/`k`,
-`PgUp`/`PgDn`, `g`/`G` scroll, `f` toggles following the log, `q`/`Esc` goes back. Logs stream live
-(last 1000 lines first, 5000 kept) and have terminal escape codes stripped.
+- `?` lists the keys of the current page, `m` opens a menu of everything the page (or the open
+  detail view) can do, and the bottom line shows the most useful keys.
+- `:` (or `Ctrl-K`) goes to a page, a container, a pod, an image, a volume or a network by name, or
+  does something by name.
 
-All eight pages are implemented (list, filter, create, inspect and the actions above). Removing a pod removes its containers too (the prompt says
-so). Removing an image, volume or network is not forced, so one that is still in use is refused
-with a message. Pruning volumes deletes their data, which the prompt says.
+| Key                              | Everywhere                                        |
+| -------------------------------- | ------------------------------------------------- |
+| `Tab` / `Shift-Tab`, `h` / `l`   | Next / previous page                              |
+| `0`-`9`                          | One of the first ten pages                        |
+| `U`                              | Check for a newer skie-tui; again to install it (see [Updates](#updates)) |
+| `Esc`                            | Close what is open                                |
+| `q`, `Ctrl-C`                    | Quit; `q` asks first if that would cut something off |
 
-Forms (`n`): `Tab`/`Shift-Tab` or arrows move between fields, `Space` flips a toggle, `Ctrl-U`
-clears a field, `Enter` submits and `Esc` cancels. A mistake is shown in red and the form stays
-open. Lists are comma-separated (`8080:80, 9090:90`, `KEY=value, OTHER=value`, `/host:/ctr:ro,
-name:/ctr`). Running a container pulls its image first if the engine does not have it. The list updates
-live from Podman's event stream, with a 30 s fallback refresh.
+| Key                              | In a list                                         |
+| -------------------------------- | ------------------------------------------------- |
+| `j` / `k`, arrows, `g` / `G`     | Move                                              |
+| `/`                              | Filter (`Enter` keeps it, `Esc` clears it)        |
+| `S` / `O`                        | Sort by the next column / the other way around    |
+| `Space`, `Ctrl-A`                | Mark a row / all rows, to remove several at once (containers and pods: also start, stop and restart) |
+| `R`, `F5`                        | Refresh now                                       |
+
+The pages, with the keys that are not obvious from the bottom line:
+
+| Page            | What it does                                                               |
+| --------------- | -------------------------------------------------------------------------- |
+| Dashboard       | What there is, how busy it is and what it takes up; `P` removes what is not in use |
+| Containers      | Start, stop, restart, pause (`z`), kill (`K`), rename (`e`), a shell (`t`), open a port in the browser (`b`), health check (`H`), networks (`N` / `D`), save as an image (`c`), export (`E`), move into a pod (`a`) |
+| Pods            | Create, start, stop, play Kubernetes YAML (`Y`), deploy to a cluster (`D`) |
+| Images          | Run, pull, search a registry (`f`), build (`b`), push (`u`), tag (`t`), save and load archives (`w` / `o`), import (`I`), load into the local cluster (`L`) |
+| Volumes, Networks, Secrets | Create, look at, remove                                         |
+| Kubernetes      | See [Kubernetes](#kubernetes)                                              |
+| Machines        | See [Machines](#machines)                                                  |
+| Quadlets        | See [Quadlets](#quadlets)                                                  |
+| Compose         | Projects among the containers: start, stop, up (`u`), down (`D`)           |
+| Registries      | Logins, kept in the system's keychain and shared with the desktop app      |
+| Docker          | Who answers `docker` commands, and how to make it Podman                   |
+| Troubleshooting | Why Podman cannot be reached, and a report to copy or save                 |
+| Tasks           | Pulls, builds and the like, with their output                              |
+| Extensions      | See [Extensions](#extensions)                                              |
+| Settings        | Shared with the desktop app, except the update check                       |
+
+`Enter` opens a row. A detail view has tabs (`Tab`): a summary that keeps itself current, logs,
+processes, history, Kubernetes YAML and `inspect`, depending on what it is about. `/` finds text in
+it, `c` copies it, `w` saves it to a file and `f` follows a log. Copying uses the system's own
+clipboard program, or asks the terminal (OSC 52) when there is none and over SSH.
+
+In a form, `Tab` or the arrows move between fields, `Space` flips a toggle, `→` at the end of a path
+completes it, `Enter` submits and `Esc` cancels. A mistake is shown in red and the form stays open.
+Lists are comma-separated (`8080:80, 9090:90`, `KEY=value, OTHER=value`, `/host:/ctr:ro, name:/ctr`).
+
+What takes a while runs in the background and is listed on the Tasks page, so you can go on. Removing
+asks first and says what goes with it. The lists follow Podman's events, with a refresh every 30 s in
+case one is missed.
+
+## Extensions
+
+The Extensions page runs the same extensions as the desktop app, from the same folder
+(`~/.skie/extensions`, or `$SKIE_EXTENSIONS_DIR`); [docs/extensions.md](../../docs/extensions.md)
+says how to write one. `n` installs one from a folder and `p` from an image, `s` turns one off and on,
+`e` changes its settings, `x` runs one of its commands or starts and stops what it provides, and
+`Enter` shows everything about it, with what it printed.
+
+What extensions add to the desktop app is here too: entries for containers and images are in the `m`
+menu, commands (and items for the status bar and the tray) are in the `:` palette, providers and
+status texts are on the Dashboard, and `s` on the Registries page logs in to a registry one suggests.
+An extension installed in one app shows up in the other after a reload (`R`) or restart.
 
 ## Layout
 
 | Module       | Role                                                                       |
 | ------------ | -------------------------------------------------------------------------- |
+| `app`        | State, key routing and engine reports; the only place state changes.       |
 | `engine`     | Background threads that talk to Podman; the UI only sees messages.         |
-| `app`        | State and event handling; the only place state changes.                    |
-| `list`       | Selection, filter and prompts shared by every list page (pure).            |
-| `containers`, `images`, `pods`, `volumes`, `networks` | Each page's rows and actions (pure, no terminal needed). |
-| `local_cluster`, `cluster_worker` | The local k3s card's state and keys, and the thread that runs it. |
-| `quadlets`, `quadlet_worker` | The Quadlets page's rows and keys, and the thread that runs `skie-quadlet`. |
-| `editor`     | Edits text in `$VISUAL` / `$EDITOR` on a private temporary file.           |
-| `fmt`        | Sizes and ages for display.                                                |
-| `form`, `forms` | Generic form state; the concrete forms and their parsing (pure).      |
+| `ops`, `load`, `watch` | What takes a while, what a page reads, and what is read again and again while it shows. |
+| `list`       | Selection, marks, sorting, filter and prompts shared by every list page.   |
+| `containers`, `images`, `pods`, `volumes`, `networks`, `compose`, `secrets`, `registries`, `tasks`, `machines`, `quadlets`, `kube`, `extensions` | Each page's rows and keys (pure, no terminal needed). |
+| `info`, `trouble` | The pages that are text.                                              |
+| `detail`, `describe` | Detail views, and the text of their tabs.                          |
+| `help`       | What every key does; the help, the menu, the palette and the hints come from it. |
+| `picker`     | The menu, the palette and other choices.                                   |
+| `form`, `forms` | Generic form state; the concrete forms and their parsing.               |
+| `kube_worker`, `cluster_worker`, `quadlet_worker`, `ext_worker` | The threads for `kubectl`, the local cluster, `skie-quadlet` and extensions. |
+| `local`, `desktop`, `editor`, `settings` | The clipboard, the browser, `$EDITOR` and the settings file. |
 | `ui`         | Pure rendering from state to widgets, tested on `TestBackend`.             |
-| `event`      | Merges terminal input and engine reports into one stream.                  |
-| `page`       | The top-level pages shown in the tab bar.                                  |
-| `update`     | Release check, signature/checksum verification and self-replacement.      |
-| `cli`        | The command line (`update`, `update-checks`, `--version`).                 |
+| `event`, `page`, `fmt` | One stream of input and reports; the pages; sizes and ages.      |
+| `update`, `cli` | Release check and self-replacement; the command line.                   |
 | `main.rs`    | Error reporting, thread and terminal setup, and the update subcommands.    |
 
 Everything but `main.rs` is testable without a TTY or an engine.
@@ -142,14 +181,16 @@ treat the private key like a code-signing certificate.
 The Kubernetes page works through `kubectl`, so every kind of auth your kubeconfig supports works.
 It reads `$KUBECONFIG` (or `~/.kube/config`) when first shown and lists the contexts; **nothing
 contacts a cluster until you press `Enter` on one**, and every call names its context explicitly
-(kubectl's own "current context" is never used or changed). It works with Podman down.
+(kubectl's own "current context" is never used, and only changed when you press `u` on one). It works with Podman down.
 
 Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, ingresses, config
 maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
 a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's
-values are left out), `a` toggles all namespaces, `d` (then `y`) deletes (never nodes, `default` or
-`kube-*`), `+` / `-` scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts.
-Needs `kubectl` on `PATH`.
+values are left out; `v` shows them), `N` chooses the namespace, `a` toggles all namespaces, `A`
+applies YAML from a file or your editor, `f` forwards a port to this computer (`F` lists the open
+ones, which end with skie-tui), `d` (then `y`) deletes (never nodes, `default` or `kube-*`), `+` / `-`
+scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts. Needs `kubectl` on
+`PATH`.
 
 ### Local cluster
 
@@ -167,8 +208,9 @@ needs no Podman API, only a running machine.
 ## Machines
 
 On macOS and Windows Podman runs in a VM. The Machines page (`7`) lists them with their state and
-size, and `s` / `x` start and stop one, `n` creates one (CPU, memory and disk are checked before
-anything runs) and `d` deletes one with its disk. Machines are managed with `podman machine`, not
+size: `s` / `x` / `r` start, stop and restart one, `n` creates one (CPU, memory and disk are checked
+before anything runs), `e` changes what one may use, `u` makes one the default and `d` deletes one
+with its disk. Machines are managed with `podman machine`, not
 the API, so the page works exactly when you need it: with Podman down. When the VM is stopped the
 status line says so and points here. Each operation runs on its own thread and the engine
 connection is retried when it finishes, so the other pages come back by themselves.

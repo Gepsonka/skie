@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use skie_extensions::HostEvent;
 use skie_podman::compose::group_projects;
 use skie_podman::registry::SearchResult;
 
@@ -9,7 +10,7 @@ use super::{App, MAX_HISTORY, Pending};
 use crate::detail::{Detail, Tab};
 use crate::engine::{Command, Connection, Msg, Resource, Snapshot};
 use crate::load::{Load, Loaded};
-use crate::local::EditFor;
+use crate::local::{EditFor, Local};
 use crate::ops::{Op, Progress};
 use crate::page::Page;
 use crate::picker::{Choice, Item, Picker};
@@ -48,6 +49,19 @@ impl App {
                 if let Some(command) = applied.command {
                     self.send(command);
                 }
+            }
+            Msg::Extensions(installed) => {
+                self.extensions.apply(installed);
+                self.update_extension_viewer();
+            }
+            Msg::ExtensionEvent(HostEvent::OpenExternal { uri }) => {
+                self.send(Command::Local(Local::OpenUrl(uri)));
+            }
+            Msg::ExtensionEvent(event) => {
+                if let Some(said) = self.extensions.event(event) {
+                    self.notice = Some(said.into());
+                }
+                self.update_extension_viewer();
             }
             Msg::Quadlets(result) => self.quadlets.apply(result),
             Msg::QuadletSource { name, result } => match result {
@@ -105,6 +119,16 @@ impl App {
         }
     }
 
+    /// Bring an open viewer on an extension up to date.
+    fn update_extension_viewer(&mut self) {
+        if let Some(detail) = &mut self.detail
+            && detail.resource() == Resource::Kube
+            && let Some(text) = self.extensions.viewer_text(detail.id())
+        {
+            detail.set_text(Tab::Inspect, Ok(text));
+        }
+    }
+
     fn apply_state(&mut self, connection: Connection, snapshot: Snapshot) {
         if self.connection != connection {
             let change = (now_unix(), connection.describe());
@@ -153,6 +177,8 @@ impl App {
         });
         if let TaskEvent::Finished(outcome) = event
             && (outcome.is_err() || !failed)
+            // What worked without a word has nothing to replace a message with.
+            && outcome.as_ref().map_or(true, |done| !done.is_empty())
         {
             self.notice = Some(outcome.into());
         }

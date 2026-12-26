@@ -691,13 +691,13 @@ fn tar_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     b.into_inner().unwrap()
 }
 
-/// A fake Podman API serving one image pull and one `save`, returning the request lines it saw.
-fn fake_podman(sock: &Path, archive: Vec<u8>) -> thread::JoinHandle<Vec<String>> {
+/// A fake Podman API serving this many image pulls and `save`s, returning the request lines it saw.
+fn fake_podman(sock: &Path, archive: Vec<u8>, requests: usize) -> thread::JoinHandle<Vec<String>> {
     let _ = fs::remove_file(sock);
     let listener = skie_podman::transport::Listener::bind(sock).unwrap();
     thread::spawn(move || {
         let mut seen = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..requests {
             let (mut conn, _) = listener.accept().unwrap();
             let mut buf = [0_u8; 4096];
             let n = conn.read(&mut buf).unwrap();
@@ -732,7 +732,7 @@ fn install_from_an_oci_image() {
         ("manifest.json", br#"[{"Layers":["abc/layer.tar"]}]"#),
         ("abc/layer.tar", &layer),
     ]);
-    let server = fake_podman(&sock, archive);
+    let server = fake_podman(&sock, archive, 2);
 
     let client_sock = sock.clone();
     let (host, events) = ExtensionHost::start(
@@ -762,6 +762,37 @@ fn install_from_an_oci_image() {
         .filter(|n| n.starts_with(".staging"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+    let _ = fs::remove_file(sock);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_image_built_here_is_not_pulled() {
+    let root = tmp("oci-local");
+    let sock = skie_podman::transport::test_endpoint("oci-local");
+    let layer = tar_of(&[
+        ("extension/package.json", DEMO_MANIFEST.as_bytes()),
+        ("extension/main.js", DEMO_SOURCE.as_bytes()),
+    ]);
+    let archive = tar_of(&[
+        ("manifest.json", br#"[{"Layers":["abc/layer.tar"]}]"#),
+        ("abc/layer.tar", &layer),
+    ]);
+    let server = fake_podman(&sock, archive, 1);
+    let client_sock = sock.clone();
+    let (host, _events) = ExtensionHost::start(
+        root.join("exts"),
+        Arc::new(move || Some(Client::new(client_sock.clone()))),
+    );
+    assert_eq!(
+        host.install_oci("localhost/demo-ext:1"),
+        Ok("acme.demo".to_owned())
+    );
+    let seen = server.join().unwrap();
+    assert!(
+        seen[0].starts_with("GET /v5.0.0/libpod/images/localhost/demo-ext:1/get"),
+        "{seen:?}"
+    );
     let _ = fs::remove_file(sock);
     let _ = fs::remove_dir_all(root);
 }

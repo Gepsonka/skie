@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use skie_extensions::SuggestedRegistry;
 use skie_podman::registry::RegistryEntry;
 
 use crate::engine::Command;
@@ -10,6 +11,7 @@ use crate::forms::FormKind;
 use crate::list::{ListState, PageKey, Row, dispatch};
 use crate::load::Load;
 use crate::ops::Op;
+use crate::picker::{Choice, Item, Picker};
 
 impl Row for RegistryEntry {
     fn id(&self) -> Cow<'_, str> {
@@ -57,8 +59,8 @@ impl Registries {
         self.entries = Some(entries);
     }
 
-    /// Handle one key press.
-    pub fn handle_key(&mut self, key: KeyEvent) -> PageKey {
+    /// Handle one key press. `suggested` are the registries extensions suggest.
+    pub fn handle_key(&mut self, key: KeyEvent, suggested: &[SuggestedRegistry]) -> PageKey {
         let all = match &self.entries {
             Some(Ok(entries)) => entries.as_slice(),
             _ => &[],
@@ -72,9 +74,30 @@ impl Registries {
             own_key,
         ) {
             PageKey::Command(Command::Refresh) => PageKey::Command(Command::Load(Load::Registries)),
+            PageKey::Ignored if key.code == KeyCode::Char('s') => suggestions(suggested),
             other => other,
         }
     }
+}
+
+/// Offer to log in to one of the registries extensions suggest.
+fn suggestions(suggested: &[SuggestedRegistry]) -> PageKey {
+    if suggested.is_empty() {
+        return PageKey::Refused("No extension suggests a registry".to_owned());
+    }
+    let items = suggested
+        .iter()
+        .map(|registry| {
+            Item::new(
+                registry.name.clone(),
+                format!("{} · {}", registry.url, registry.extension),
+                Choice::Form(FormKind::Login {
+                    registry: registry.url.clone(),
+                }),
+            )
+        })
+        .collect();
+    PageKey::Pick(Picker::new("Log in to a suggested registry", items))
 }
 
 fn own_key(list: &mut ListState, key: KeyEvent, all: &[RegistryEntry]) -> PageKey {
@@ -108,7 +131,10 @@ mod tests {
     use crate::ops::Op;
 
     fn press(page: &mut Registries, letter: char) -> PageKey {
-        page.handle_key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE))
+        page.handle_key(
+            KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE),
+            &[],
+        )
     }
 
     #[test]

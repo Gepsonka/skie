@@ -22,6 +22,7 @@ use crate::detail::Detail;
 use crate::editor;
 use crate::engine::{Command, Connection, Snapshot};
 use crate::event::{AppEvent, ReaderPause};
+use crate::extensions::Extensions;
 use crate::form::Form;
 use crate::forms::FormKind;
 use crate::images::ImagesView;
@@ -149,6 +150,7 @@ pub struct App {
     machines: MachinesState,
     quadlets: QuadletsState,
     registries: Registries,
+    extensions: Extensions,
     tasks: Tasks,
     /// What all containers use together, while the dashboard shows.
     usage: Option<Totals>,
@@ -205,6 +207,7 @@ impl App {
             machines: MachinesState::default(),
             quadlets: QuadletsState::default(),
             registries: Registries::default(),
+            extensions: Extensions::default(),
             tasks: Tasks::default(),
             usage: None,
             disk: None,
@@ -358,6 +361,11 @@ impl App {
         &self.secrets
     }
 
+    /// The Extensions page state, and what extensions said.
+    pub const fn extensions(&self) -> &Extensions {
+        &self.extensions
+    }
+
     /// The Registries page state.
     pub const fn registries(&self) -> &Registries {
         &self.registries
@@ -427,6 +435,7 @@ impl App {
             Page::Networks => &self.networks,
             Page::Compose => &self.compose,
             Page::Secrets => &self.secrets,
+            Page::Extensions => self.extensions.list(),
             Page::Kubernetes => self
                 .kube
                 .session()
@@ -472,6 +481,7 @@ impl App {
                 usage: self.usage.as_ref(),
                 disk: self.disk.as_ref(),
                 running: &self.progress(),
+                extensions: &self.extensions,
             }),
             Page::Docker => self.docker.as_ref().map_or_else(
                 || {
@@ -638,11 +648,13 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
 
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    use skie_extensions::HostEvent;
     use skie_podman::models::Container;
 
     use super::{App, Pending};
     use crate::detail::Tab;
     use crate::engine::{Command, Connection, ContainerAction, Msg, Resource, Snapshot};
+    use crate::ext_worker::ExtCommand;
     use crate::form::Form;
     use crate::load::{Load, Loaded};
     use crate::ops::{Op, Progress};
@@ -1711,6 +1723,107 @@ mod tests {
         );
         type_in(&mut app, "mq");
         assert!(!app.should_quit(), "q only closes the menu");
+    }
+
+    #[test]
+    fn extensions_add_to_menus_the_palette_the_dashboard_and_registries() {
+        let (mut app, inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_msg(Msg::Extensions(vec![crate::extensions::sample()]));
+        let greet = |command: Command| match command {
+            Command::Extension(ExtCommand::Run { command, args, .. }) => Some((command, args)),
+            _ => None,
+        };
+
+        // The container's menu, on the page and in its own view, passes the container on.
+        for open in ["", "v"] {
+            type_in(&mut app, open);
+            type_in(&mut app, "m");
+            app.handle_key(press(KeyCode::Up));
+            app.handle_key(press(KeyCode::Enter));
+            let ran = inbox.try_iter().find_map(greet);
+            let (command, args) = ran.expect("the last entry is the extension's");
+            assert_eq!(command, "demo.greet");
+            assert_eq!(
+                args.first().and_then(|about| about.get("Id")),
+                Some(&serde_json::json!("abc"))
+            );
+        }
+
+        app.handle_key(press(KeyCode::Esc));
+        type_in(&mut app, ":demo: gr");
+        app.handle_key(press(KeyCode::Enter));
+        assert_eq!(
+            inbox.try_iter().find_map(greet),
+            Some(("demo.greet".to_owned(), Vec::new()))
+        );
+
+        type_in(&mut app, ":dash");
+        app.handle_key(press(KeyCode::Enter));
+        let lines = app.lines().expect("text").wrapped(200);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.text.starts_with("Demo Engine: stopped"))
+        );
+        type_in(&mut app, "x");
+        assert_eq!(app.picker().map(|picker| picker.visible().len()), Some(2));
+        app.handle_key(press(KeyCode::Esc));
+
+        type_in(&mut app, ":regis");
+        app.handle_key(press(KeyCode::Enter));
+        type_in(&mut app, "s");
+        app.handle_key(press(KeyCode::Enter));
+        assert_eq!(
+            app.form().map(|form| form.text("registry").to_owned()),
+            Some("registry.acme.example".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_extension_s_words_are_not_lost_when_its_command_ends() {
+        let (mut app, _inbox) = app();
+        app.handle_msg(Msg::Extensions(vec![crate::extensions::sample()]));
+        type_in(&mut app, ":extens");
+        app.handle_key(press(KeyCode::Enter));
+        assert_eq!(app.page(), Page::Extensions);
+        app.handle_key(press(KeyCode::Enter));
+        assert!(app.detail().is_some());
+
+        app.handle_msg(Msg::ExtensionEvent(HostEvent::Message {
+            extension: "acme.demo".to_owned(),
+            level: skie_extensions::Level::Info,
+            text: "It is done".to_owned(),
+        }));
+        app.handle_msg(Msg::Task {
+            number: 1,
+            event: TaskEvent::Started {
+                title: "Running Demo: Greet".to_owned(),
+                target: None,
+                brief: true,
+            },
+        });
+        app.handle_msg(Msg::Task {
+            number: 1,
+            event: TaskEvent::Finished(Ok(String::new())),
+        });
+        assert_eq!(
+            app.notice().map(|note| note.text.as_str()),
+            Some("acme.demo: It is done")
+        );
+        assert!(
+            app.detail()
+                .is_some_and(|view| view.whole_text().contains("It is done")),
+            "the open details follow"
+        );
+
+        app.handle_msg(Msg::ExtensionEvent(HostEvent::OpenExternal {
+            uri: "file:///etc/passwd".to_owned(),
+        }));
+        assert!(
+            app.notice().is_some_and(|note| note.is_error),
+            "only web addresses are opened"
+        );
     }
 
     #[test]

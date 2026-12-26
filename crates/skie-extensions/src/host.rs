@@ -397,7 +397,8 @@ impl ExtensionHost {
         })
     }
 
-    /// Pulls `reference` through the container engine, unpacks the `/extension` tree of the image
+    /// Pulls `reference` through the container engine (unless it was built on this computer, as
+    /// `localhost/…`), unpacks the `/extension` tree of the image
     /// and installs it. Blocks while pulling (call from a background thread).
     ///
     /// # Errors
@@ -406,7 +407,10 @@ impl ExtensionHost {
     /// `/extension` tree, or installing it fails (see [`Self::install_folder`]).
     pub fn install_oci(&self, reference: &str) -> Result<String, String> {
         let client = (self.engine)().ok_or("Podman is not connected")?;
-        client.pull_image(reference).map_err(|e| e.to_string())?;
+        // Podman names what was built on this computer like this; there is no registry to ask.
+        if !reference.starts_with("localhost/") {
+            client.pull_image(reference).map_err(|e| e.to_string())?;
+        }
         let archive = client.save_image(reference).map_err(|e| e.to_string())?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

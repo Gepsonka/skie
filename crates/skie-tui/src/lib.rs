@@ -23,6 +23,7 @@
 //! - [`load`] reads what a page needs besides the engine's lists, [`watch`] what is live.
 //! - [`compose`], [`secrets`] and [`registries`] are list pages; [`info`] and [`trouble`] write
 //!   the pages that are text.
+//! - [`extensions`] is the page and what extensions add elsewhere; [`ext_worker`] runs them.
 //! - [`local`] is what the app does itself: the editor, the clipboard and the browser
 //!   ([`desktop`]), and the [`settings`].
 //! - [`editor`] edits text in the user's own editor.
@@ -42,6 +43,8 @@ pub mod detail;
 pub mod editor;
 pub mod engine;
 pub mod event;
+pub mod ext_worker;
+pub mod extensions;
 pub mod fmt;
 pub mod form;
 pub mod forms;
