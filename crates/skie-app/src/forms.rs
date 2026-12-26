@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use skie_podman::Mount;
+use skie_podman::{Mount, SecretUse};
 
 /// `8080:80, 9090:90` or `8080:80 9090:90` -> `[(8080, 80), (9090, 90)]`. A bare `80` maps 80 -> 80.
 pub fn parse_ports(input: &str) -> Result<Vec<(u16, u16)>, String> {
@@ -189,6 +189,29 @@ pub fn parse_hosts(input: &str) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+/// `cert, TOKEN=api-token` -> the secret `cert` as a file and `api-token` in the variable `TOKEN`.
+pub fn parse_secrets(input: &str) -> Result<Vec<SecretUse>, String> {
+    input
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|item| {
+            let (env, name) = item
+                .split_once('=')
+                .map_or((None, item), |(env, name)| (Some(env.trim()), name.trim()));
+            if name.is_empty() || env == Some("") {
+                return Err(format!(
+                    "invalid secret “{item}” (expected NAME or VARIABLE=NAME)"
+                ));
+            }
+            Ok(SecretUse {
+                name: name.to_owned(),
+                env: env.map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
 /// `net_admin, CAP_SYS_TIME, all` -> `["CAP_NET_ADMIN", "CAP_SYS_TIME", "ALL"]`.
 pub fn parse_capabilities(input: &str) -> Result<Vec<String>, String> {
     parse_names(input)
@@ -305,6 +328,22 @@ mod tests {
         );
         for bad in ["db", ":10.0.0.5", "db:", "db:other"] {
             assert!(parse_hosts(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn secrets() {
+        let used = |name: &str, env: Option<&str>| SecretUse {
+            name: name.into(),
+            env: env.map(str::to_owned),
+        };
+        assert_eq!(
+            parse_secrets("cert, TOKEN=api-token").unwrap(),
+            [used("cert", None), used("api-token", Some("TOKEN"))]
+        );
+        assert!(parse_secrets("").unwrap().is_empty());
+        for bad in ["=x", "X="] {
+            assert!(parse_secrets(bad).is_err(), "{bad}");
         }
     }
 

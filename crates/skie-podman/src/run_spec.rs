@@ -44,6 +44,15 @@ pub enum RestartPolicy {
     UnlessStopped,
 }
 
+/// A Podman secret the container can read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretUse {
+    pub name: String,
+    /// The environment variable that holds the value; without one it is the file
+    /// `/run/secrets/<name>`.
+    pub env: Option<String>,
+}
+
 /// What the container may do to the machine it runs on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Security {
@@ -90,6 +99,7 @@ pub struct RunSpec {
     pub dns: Vec<IpAddr>,
     /// `(name, address)` pairs added to `/etc/hosts`.
     pub hosts: Vec<(String, String)>,
+    pub secrets: Vec<SecretUse>,
     pub security: Security,
 }
 
@@ -250,6 +260,23 @@ impl RunSpec {
                 .collect();
             m.insert("hostadd".into(), json!(hosts));
         }
+        let files: Vec<Value> = self
+            .secrets
+            .iter()
+            .filter(|s| s.env.is_none())
+            .map(|s| json!({"source": s.name}))
+            .collect();
+        if !files.is_empty() {
+            m.insert("secrets".into(), Value::Array(files));
+        }
+        let env: Map<String, Value> = self
+            .secrets
+            .iter()
+            .filter_map(|s| Some((s.env.clone()?, json!(s.name))))
+            .collect();
+        if !env.is_empty() {
+            m.insert("secret_env".into(), Value::Object(env));
+        }
         if self.security.privileged {
             m.insert("privileged".into(), json!(true));
         }
@@ -382,6 +409,16 @@ mod tests {
             hostname: "box".into(),
             dns: vec![IpAddr::from([1, 1, 1, 1])],
             hosts: vec![("db".into(), "10.0.0.5".into())],
+            secrets: vec![
+                SecretUse {
+                    name: "cert".into(),
+                    env: None,
+                },
+                SecretUse {
+                    name: "api-token".into(),
+                    env: Some("TOKEN".into()),
+                },
+            ],
             security: Security {
                 privileged: true,
                 read_only_root: true,
@@ -404,6 +441,8 @@ mod tests {
                 "hostname": "box",
                 "dns_server": ["1.1.1.1"],
                 "hostadd": ["db:10.0.0.5"],
+                "secrets": [{"source": "cert"}],
+                "secret_env": {"TOKEN": "api-token"},
                 "privileged": true,
                 "read_only_filesystem": true,
                 "read_write_tmpfs": true,

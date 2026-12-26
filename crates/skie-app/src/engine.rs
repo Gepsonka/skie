@@ -16,7 +16,7 @@ use std::{
 use futures::{StreamExt as _, channel::mpsc};
 use gpui::{Context, Task};
 use skie_podman::{
-    Client,
+    Client, Secret,
     events::{self, Update},
     machine::{self, Machine},
     models::{Container, Image, Info, Network, Pod, Volume},
@@ -49,6 +49,7 @@ pub struct Snapshot {
     pub pods: Vec<Pod>,
     pub volumes: Vec<Volume>,
     pub networks: Vec<Network>,
+    pub secrets: Vec<Secret>,
 }
 
 struct PollResult {
@@ -505,5 +506,7 @@ fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
         pods: client.pods()?,
         volumes: client.volumes()?,
         networks: client.networks()?,
+        // Not worth taking the whole app offline for, should an engine not have them.
+        secrets: client.secrets().unwrap_or_default(),
     })
 }

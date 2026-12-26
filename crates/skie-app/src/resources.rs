@@ -14,6 +14,7 @@ use skie_podman::{Client, HistoryEntry};
 use crate::{
     app::{Route, Skie},
     archives::ImportForm,
+    secrets::SecretForm,
     sort::List,
     theme,
     ui::{Kind, button, card, code_block, eid, empty},
@@ -66,6 +67,7 @@ pub struct Resources {
     pub volume_form: Option<VolumeForm>,
     pub network_form: Option<NetworkForm>,
     pub import_form: Option<ImportForm>,
+    pub secret_form: Option<SecretForm>,
     pub tab: ResTab,
     pub inspect: Option<Result<String, String>>,
     pub history: Option<Result<Vec<HistoryEntry>, String>>,
@@ -80,7 +82,6 @@ pub struct Resources {
     pub kube_scroll: ScrollHandle,
     /// One-line result of the last action (prune, play kube, save…), shown above the content.
     pub notice: Option<String>,
-    /// A destructive button was clicked once and waits for a second click to confirm.
     /// The list whose prune question is open (see `prune.rs`).
     pub prune: Option<List>,
     tasks: Vec<Task<()>>,
@@ -193,6 +194,7 @@ impl Skie {
                     ipv6: false,
                 });
             }
+            Route::SecretCreate(_) => self.res.secret_form = Some(SecretForm::new(window, cx)),
             Route::ImageLoad => self.res.import_form = Some(ImportForm::new(window, cx)),
             Route::ImageDetail(id) => {
                 let (i, h) = (id.clone(), id.clone());
