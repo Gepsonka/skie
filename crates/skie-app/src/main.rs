@@ -42,6 +42,7 @@ mod prune;
 mod quadlets;
 mod registries;
 mod resources;
+mod run_options;
 mod selection;
 mod settings;
 mod setup;

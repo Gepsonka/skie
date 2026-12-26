@@ -84,7 +84,7 @@ Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|t
 - **Load / Import** (Images): load such archives, or turn a tar of files into a one-layer image. **Export** on a container's page writes that tar (without its volumes).
 - Archives are streamed, so size does not matter, and written to a temporary file first: a failed save never leaves half a file or replaces a good one.
 - **Build** (Images → Build image): choose a context folder (native picker or a typed path), optional Containerfile path, tags, build args, target stage, platform and `--no-cache`. The context is tarred to a temp file (honouring `.containerignore`/`.dockerignore`) and POSTed to `/libpod/build`; the log streams into the page.
-- **Run** form: ports, env, command, volumes (`/host/path:/ctr[:ro]` bind or `name:/ctr` named), network (default/host/none/any user network), restart policy, memory and CPU limits, remove-on-exit.
+- **Run** form: ports, env, command, volumes (`/host/path:/ctr[:ro]` bind or `name:/ctr` named), network (default/host/none/any user network), restart policy, memory and CPU limits, interactive terminal, remove-on-exit. **More options** adds entrypoint, working directory, user, hostname, DNS servers, extra hosts, capabilities, read-only filesystem, no-new-privileges and privileged.
 
 All of these stream through `skie-podman`'s own incremental reader (`stream.rs`), separate from the buffered request client in `http.rs`.
 

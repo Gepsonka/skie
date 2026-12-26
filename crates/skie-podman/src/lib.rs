@@ -46,7 +46,7 @@ pub use networks::{NetworkSpec, PrunedNetwork, is_cidr};
 pub use pods::{KubePlayReport, PodSpec};
 pub use progress::{Layer, LayerState, TransferProgress};
 pub use prune::{Prune, Pruned};
-pub use run_spec::{Mount, NetworkMode, RestartPolicy, RunSpec};
+pub use run_spec::{Mount, NetworkMode, RestartPolicy, RunSpec, Security};
 pub use stream::{CancelHandle, Demuxer, LogStream};
 pub use transfer::{Credentials, PushOptions, split_image_name};
 pub use volumes::{PrunedVolume, VolumeSpec};

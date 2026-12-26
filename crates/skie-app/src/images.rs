@@ -18,7 +18,9 @@ use skie_podman::{
 
 use crate::{
     app::{Page, Route, Skie},
-    fmt, forms, theme,
+    fmt, forms,
+    run_options::RunOptions,
+    theme,
     transfers::{Status, TransferView},
     ui::{self, Kind, button, card, code_block, eid, empty, page},
 };
@@ -27,21 +29,21 @@ use crate::{
 // Small widgets
 // ---------------------------------------------------------------------------------------------
 
-fn label(text: &str) -> Div {
+pub fn label(text: &str) -> Div {
     div()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
         .child(text.to_owned())
 }
 
-fn hint(text: &str) -> Div {
+pub fn hint(text: &str) -> Div {
     div()
         .text_xs()
         .text_color(theme::text_faint())
         .child(text.to_owned())
 }
 
-fn field(title: &str, help: &str, input: &Entity<InputState>) -> Div {
+pub fn field(title: &str, help: &str, input: &Entity<InputState>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -52,7 +54,7 @@ fn field(title: &str, help: &str, input: &Entity<InputState>) -> Div {
 }
 
 /// A selectable pill, used for small enumerations (network, restart policy, flags).
-fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Stateful<Div> {
+pub fn chip(id: impl Into<gpui::SharedString>, text: &str, selected: bool) -> Stateful<Div> {
     div()
         .id(eid(id))
         .px_3()
@@ -164,6 +166,8 @@ pub struct RunForm {
     pub network: NetworkMode,
     pub restart: RestartPolicy,
     pub remove_on_exit: bool,
+    pub interactive: bool,
+    pub options: RunOptions,
 }
 
 impl RunForm {
@@ -191,6 +195,8 @@ impl RunForm {
             network: NetworkMode::Default,
             restart: RestartPolicy::No,
             remove_on_exit: false,
+            interactive: false,
+            options: RunOptions::new(window, cx),
         }
     }
 }
@@ -205,7 +211,7 @@ impl Skie {
             if image.is_empty() {
                 return Err("Enter an image to run".into());
             }
-            Ok(RunSpec {
+            let mut spec = RunSpec {
                 image: image.clone(),
                 name: read(&form.name),
                 ports: forms::parse_ports(&read(&form.ports))?,
@@ -217,7 +223,11 @@ impl Skie {
                 restart: form.restart,
                 memory_bytes: forms::parse_memory(&read(&form.memory))?,
                 cpus: forms::parse_cpus(&read(&form.cpus))?,
-            })
+                interactive: form.interactive,
+                ..RunSpec::default()
+            };
+            form.options.apply(&mut spec, cx)?;
+            Ok(spec)
         })();
         match spec {
             Ok(spec) => {
@@ -349,6 +359,20 @@ impl Skie {
                 &form.command,
             ))
             .child(chips_row(
+                "Terminal",
+                "Keeps a shell such as sh or bash running, like podman run -it.",
+                div().flex().child(
+                    chip("run-interactive", "Interactive", form.interactive).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(f) = &mut this.run {
+                                f.interactive = !f.interactive;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                ),
+            ))
+            .child(chips_row(
                 "Restart policy",
                 "What Podman does when the container exits.",
                 div().flex().flex_wrap().gap_2().children(restart_chips),
@@ -381,7 +405,8 @@ impl Skie {
                         }),
                     ),
                 ),
-            ));
+            ))
+            .child(form.options.section(cx));
 
         page(
             "Run image",

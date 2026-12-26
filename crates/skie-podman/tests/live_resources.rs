@@ -16,7 +16,7 @@
 )]
 
 use skie_podman::{
-    Client, NetworkSpec, PodSpec, RunSpec, VolumeSpec,
+    Client, NetworkSpec, PodSpec, RunSpec, Security, VolumeSpec,
     machine::{list_machines, socket_candidates},
 };
 
@@ -209,6 +209,56 @@ fn pod_adopt_kube_roundtrip() {
 
     c.restart_pod("skie-test-pod").unwrap();
     c.stop_pod("skie-test-pod").unwrap();
+}
+
+#[test]
+#[ignore = "needs a running Podman (and an alpine:3.20 image or network access)"]
+fn run_options_take_effect() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    let _ = c.remove_container("skie-test-solo", true);
+    let id = c
+        .run_container(
+            &RunSpec {
+                image: "alpine:3.20".into(),
+                name: "skie-test-solo".into(),
+                interactive: true,
+                entrypoint: vec!["/bin/sh".into(), "-c".into()],
+                command: vec![
+                    "hostname; id -un; pwd; grep 10.0.0.5 /etc/hosts; touch /x; touch /tmp/x && echo tmp-ok; exec sh"
+                        .into(),
+                ],
+                workdir: "/srv".into(),
+                user: "nobody".into(),
+                hostname: "box".into(),
+                dns: vec![[1, 1, 1, 1].into()],
+                hosts: vec![("db".into(), "10.0.0.5".into())],
+                security: Security {
+                    read_only_root: true,
+                    no_new_privileges: true,
+                    cap_drop: vec!["ALL".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let logs = c.container_logs(&id, 50).unwrap();
+    for expected in [
+        "box",
+        "nobody",
+        "/srv",
+        "db",
+        "Read-only file system",
+        "tmp-ok",
+    ] {
+        assert!(logs.contains(expected), "no {expected} in {logs}");
+    }
+    // The shell waits for input instead of ending.
+    let all = c.containers().unwrap();
+    assert!(all.iter().any(|x| x.id == id && x.is_running()));
 }
 
 /// Import a filesystem, save it under two names, remove both, load them back, export a container

@@ -68,6 +68,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Container terminal (exec) and streaming logs (follow) — `skie-terminal`; logs follow with auto-scroll, copy and reattach on restart; terminal has colors, scrollback, selection, paste, resize
 - [x] Pull with per-layer progress, tag, push (with progress, optional credentials), build from Containerfile (context tar, build args, streamed log)
 - [x] Run form: volumes (bind/named), network, restart policy, memory/CPU limits
+- [x] Run form, more options: interactive terminal, entrypoint, working directory, user, hostname, DNS, extra hosts, capabilities, read-only, privileged (`run_options.rs`)
 - [x] Sort (name/status/age/size) and multi-select with bulk start/stop/remove on every list
 - [x] Task manager for long-running operations (Tasks page, sidebar indicator, failure toasts)
 - [x] Events stream (`/libpod/events`) with reconnect; polling demoted to a 30 s fallback
