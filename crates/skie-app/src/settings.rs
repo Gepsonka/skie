@@ -235,6 +235,12 @@ pub fn init_at(cx: &mut App, path: Option<PathBuf>) {
     crate::a11y::apply_to_theme(cx);
 }
 
+/// The settings file in use.
+#[cfg(test)]
+pub fn file(cx: &App) -> Option<PathBuf> {
+    cx.global::<Store>().path.clone()
+}
+
 pub fn get(cx: &App) -> &Settings {
     &cx.global::<Store>().settings
 }

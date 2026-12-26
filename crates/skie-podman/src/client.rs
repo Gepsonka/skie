@@ -47,6 +47,14 @@ impl Client {
         self.tunnel.as_deref().map(Tunnel::connection)
     }
 
+    /// Ends the connection to an SSH engine now, for this client and all its clones. For when the
+    /// program ends: otherwise it closes with the last clone.
+    pub fn close(&self) {
+        if let Some(tunnel) = &self.tunnel {
+            tunnel.close();
+        }
+    }
+
     /// The local socket, also for an SSH engine.
     #[must_use]
     pub fn socket(&self) -> &Path {

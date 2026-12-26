@@ -58,6 +58,9 @@ impl fmt::Debug for Login {
     }
 }
 
+/// What the names of the folders with the sockets start with.
+const DIR_PREFIX: &str = "skie-ssh-";
+
 /// A connection to a remote engine. It ends when the last clone of its [`crate::Client`] goes.
 pub struct Tunnel {
     inner: Arc<Inner>,
@@ -99,7 +102,9 @@ impl Tunnel {
         connection.validate().map_err(failed)?;
         // `/tmp`, not the long per-user directory of macOS: socket paths may have 104 bytes.
         let mut builder = tempfile::Builder::new();
-        builder.prefix("skie-ssh-");
+        builder.prefix(DIR_PREFIX);
+        #[cfg(unix)]
+        sweep(Path::new("/tmp"));
         #[cfg(unix)]
         let dir = {
             use std::os::unix::fs::PermissionsExt as _;
@@ -162,9 +167,35 @@ impl Tunnel {
     }
 }
 
-impl Drop for Tunnel {
-    fn drop(&mut self) {
-        self.inner.stop.store(true, Ordering::Relaxed);
+/// Removes what a Skie that was killed left in `parent`: folders whose socket nobody listens on.
+/// Those of other users cannot be opened, so they stay.
+#[cfg(unix)]
+fn sweep(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(DIR_PREFIX)
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        // One that is only being set up has no socket yet, which is another error.
+        let dead = || {
+            transport::private_endpoint(&entry.path(), "ask")
+                .and_then(|socket| transport::connect(&socket).map(drop))
+                .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
+        };
+        if ours && dead() {
+            // Not worth more than another try next time.
+            drop(std::fs::remove_dir_all(entry.path()));
+        }
+    }
+}
+
+impl Tunnel {
+    /// Ends the connection now, whoever still uses it, and waits until it has.
+    pub fn close(&self) {
+        if self.inner.stop.swap(true, Ordering::Relaxed) {
+            return;
+        }
         // Wakes the listening thread, which then sees that it is over.
         drop(transport::connect(&self.inner.endpoint));
         for (_, mut child) in lock(&self.inner.channels).drain() {
@@ -174,6 +205,13 @@ impl Drop for Tunnel {
         if let Some(mut master) = master {
             end(&mut master);
         }
+        drop(std::fs::remove_dir_all(self.inner.dir.path()));
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -225,6 +263,9 @@ impl Inner {
 
     /// Makes sure the shared login is there, logging in again if it has ended.
     fn log_in(&self) -> Result<(), SshProblem> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(closed());
+        }
         let blocked = lock(&self.blocked).clone();
         if let Some(problem) = blocked {
             return Err(problem);
@@ -238,9 +279,6 @@ impl Inner {
                 return Ok(());
             }
             *master = None;
-        }
-        if self.stop.load(Ordering::Relaxed) {
-            return Err(SshProblem::Failed("the connection was closed".into()));
         }
         let result = self.start_master();
         match result {
@@ -278,6 +316,10 @@ impl Inner {
             // OpenSSH makes the control socket right after logging in.
             if control.exists() {
                 return Ok(child);
+            }
+            if self.stop.load(Ordering::Relaxed) {
+                end(&mut child);
+                return Err(closed());
             }
             match child.try_wait() {
                 Ok(None) if started.elapsed() < LOGIN_TIMEOUT => thread::sleep(POLL),
@@ -524,6 +566,10 @@ fn end(child: &mut Child) {
     drop(child.wait());
 }
 
+fn closed() -> SshProblem {
+    SshProblem::Failed("the connection was closed".into())
+}
+
 fn failed(error: impl fmt::Display) -> SshProblem {
     SshProblem::Failed(error.to_string())
 }
@@ -661,6 +707,43 @@ done
             assert!(refusal.starts_with("HTTP/1.1 403"), "{method}");
         }
         assert!(read_only_head(&mut b"GET /a".as_slice()).is_err());
+    }
+
+    #[test]
+    fn what_a_killed_skie_left_is_removed() {
+        let parent = tempfile::tempdir_in("/tmp").unwrap();
+        let folder = |name: &str| {
+            let folder = parent.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder
+        };
+        let bind = |folder: &Path| {
+            Listener::bind(transport::private_endpoint(folder, "ask").unwrap()).unwrap()
+        };
+        let (dead, alive) = (folder("skie-ssh-dead"), folder("skie-ssh-alive"));
+        let (new, other) = (folder("skie-ssh-new"), folder("other"));
+        let _listening = bind(&alive);
+        // Unlike Skie's own, this one leaves its file behind when it is dropped.
+        for gone in [&dead, &other] {
+            let socket = transport::private_endpoint(gone, "ask").unwrap();
+            drop(std::os::unix::net::UnixListener::bind(socket).unwrap());
+        }
+        sweep(parent.path());
+        assert!(!dead.exists());
+        assert!(alive.exists() && new.exists() && other.exists());
+    }
+
+    #[test]
+    fn closing_ends_it_for_everyone() {
+        let fake = Fake::working();
+        let client = Client::through(fake.open(connection()).unwrap());
+        let other = client.clone();
+        let folder = client.socket().parent().unwrap().to_path_buf();
+        assert!(other.containers().is_ok() && folder.exists());
+        client.close();
+        assert!(!folder.exists());
+        assert!(other.containers().is_err());
+        assert_eq!(fake.read("calls").matches("ControlMaster=yes").count(), 1);
     }
 
     #[test]

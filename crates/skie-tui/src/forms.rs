@@ -16,7 +16,7 @@ use skie_podman::{
 
 use crate::engine::{Command, MachineCommand, RemoteAnswer};
 use crate::ext_worker::ExtCommand;
-use crate::form::{Field, Form, expand_home};
+use crate::form::{Field, Form};
 use crate::kube_worker::{KubeCommand, KubeObject, KubeQuery};
 use crate::load::Load;
 use crate::local::{EditFor, Local};
@@ -24,6 +24,7 @@ use crate::ops::{ContainerOp, Hidden, Op};
 use crate::quadlet_worker::QuadletCommand;
 use crate::settings::Settings;
 use crate::theme;
+use skie_podman::expand_home;
 
 /// Which form is open.
 #[derive(Debug, Clone, PartialEq, Eq)]

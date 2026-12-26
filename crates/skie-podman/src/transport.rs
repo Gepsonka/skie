@@ -7,7 +7,7 @@
 //! uses: `Read`/`Write`, `set_read_timeout`/`set_write_timeout`, `try_clone` and `shutdown`.
 //!
 //! Everything above this module is transport-agnostic and just calls [`connect`]. The [`Listener`]
-//! type is the matching server side, for SSH engines ([`crate::Tunnel`]) and for fake engines in tests.
+//! type is the matching server side, for SSH engines (`tunnel.rs`) and for fake engines in tests.
 
 use std::io;
 #[cfg(unix)]

@@ -48,6 +48,20 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// `~/x` as a path in the home directory; anything else as it is.
+#[must_use]
+pub fn expand_home(text: &str) -> std::path::PathBuf {
+    let rest = match text.strip_prefix('~') {
+        Some("") => Some(""),
+        Some(rest) => rest.strip_prefix(['/', std::path::MAIN_SEPARATOR]),
+        None => None,
+    };
+    match (rest, home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => std::path::PathBuf::from(text),
+    }
+}
+
 pub use askpass::run_helper as run_askpass;
 pub use build::{BuildLine, BuildOutcome, BuildSpec, IgnoreRules, parse_build_line};
 pub use client::{Client, qualify_image_ref};

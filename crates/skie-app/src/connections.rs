@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*};
 use skie_podman::{
-    Connections, HealthCheck,
+    Connections, HealthCheck, SshConnection,
     models::{Container, ContainerState, PortMapping},
 };
 
@@ -44,9 +44,11 @@ pub fn container_badge(c: &Container) -> (gpui::Rgba, &'static str) {
     }
 }
 
-/// The container's ports, each a link while there is something to open. `text` words one.
+/// The container's ports, each a link while there is something to open; `remote` is the SSH
+/// engine it runs on. `text` words one.
 pub fn port_links(
     c: &Container,
+    remote: Option<&SshConnection>,
     text: impl Fn(&PortMapping) -> String,
     cx: &Context<'_, Skie>,
 ) -> Vec<gpui::AnyElement> {
@@ -55,7 +57,7 @@ pub fn port_links(
         .filter(|p| p.host_port > 0)
         .map(|p| {
             let label = text(p);
-            let Some(url) = p.url().filter(|_| c.is_running()) else {
+            let Some(url) = p.url_on(remote).filter(|_| c.is_running()) else {
                 return div().child(label).into_any_element();
             };
             let selector = format!("port-{}", p.host_port);

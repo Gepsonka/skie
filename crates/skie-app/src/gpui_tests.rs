@@ -218,15 +218,15 @@ async fn shortcuts_reach_pages_past_the_ninth(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
     vcx.run_until_parked();
-    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧6 the eleventh to sixteenth.
+    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧7 the eleventh to seventeenth.
     vcx.simulate_keystrokes(&format!("{CMD}-0"));
     assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[9]));
-    for (key, idx) in [(1, 10), (3, 12), (6, 15)] {
+    for (key, idx) in [(1, 10), (3, 12), (7, 16)] {
         vcx.simulate_keystrokes(&format!("{CMD}-shift-{key}"));
         assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[idx]), "⌘⇧{key}");
     }
     // The last one is Settings; its nav label shows its shortcut.
-    assert_eq!(Page::ALL[15], Page::Settings);
+    assert_eq!(Page::ALL[16], Page::Settings);
 }
 
 #[gpui::test]
@@ -3265,4 +3265,160 @@ async fn buttons_are_tab_stops_that_enter_can_press(cx: &mut TestAppContext) {
         }
     }
     assert!(pressed, "the Start button is reachable by Tab and Enter");
+}
+
+// ---------------------------------------------------------------- SSH engines
+
+/// Stands in for OpenSSH next to the app's settings: every login works, and the engine there has
+/// one container.
+#[cfg(unix)]
+fn fake_ssh(cx: &TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    const SCRIPT: &str = r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -G) exit 0 ;;
+    -S) control=$2; shift ;;
+    ControlMaster=yes) master=1 ;;
+  esac
+  shift
+done
+if [ -n "$master" ]; then : > "$control"; exec cat; fi
+cr=$(printf '\r')
+IFS= read -r request
+while IFS= read -r line && [ "$line" != "$cr" ]; do :; done
+case "$request" in
+  *containers/json*) body='[{"Id":"cccccccccccc2222","Names":["far-away"],"State":"running"}]' ;;
+  *info*) body='{}' ;;
+  *) body='[]' ;;
+esac
+printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body"
+"#;
+    let file = cx.update(|cx| crate::settings::file(cx).unwrap().with_extension("ssh"));
+    std::fs::write(&file, SCRIPT).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn ssh_engine() -> skie_podman::SshConnection {
+    skie_podman::SshConnection {
+        name: "builder".into(),
+        host: "builder.example".into(),
+        user: "podman".into(),
+        port: 22,
+        auth: skie_podman::SshAuth::Password,
+        identity_file: None,
+        read_only: true,
+    }
+}
+
+fn container_names(h: &Harness, cx: &TestAppContext) -> Vec<String> {
+    h.engine.read_with(cx, |e, _| {
+        let all = e.snapshot.containers.iter();
+        all.map(|c| c.name().to_owned()).collect()
+    })
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn an_ssh_engine_is_added_used_and_removed(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    fake_ssh(cx);
+    go(&h, &mut vcx, Route::Page(Page::Connections));
+    click(&mut vcx, "ssh-add");
+    vcx.run_until_parked();
+    let view = h.skie.read_with(&vcx, |s, _| s.remotes.clone());
+    click(&mut vcx, "ssh-save");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("ssh-error").is_some(), "no name yet");
+    view.update_in(&mut vcx, |v, window, cx| {
+        for (input, text) in [
+            (&v.name, "builder"),
+            (&v.host, "builder.example"),
+            (&v.user, "podman"),
+        ] {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        v.save(cx);
+    });
+    wait_until(cx, "the containers over there", |cx| {
+        container_names(&h, cx) == ["far-away"]
+    });
+    h.engine.read_with(cx, |e, _| {
+        assert!(e.is_running());
+        assert!(e.remote().unwrap().read_only, "changes were not allowed");
+        assert!(e.client().unwrap().remote().is_some());
+    });
+
+    click(&mut vcx, "ssh-startup-builder");
+    vcx.run_until_parked();
+    let startup = cx.update(|cx| crate::remotes::startup(cx));
+    assert_eq!(startup.unwrap().name, "builder");
+
+    click(&mut vcx, "ssh-remove-builder");
+    vcx.run_until_parked();
+    click(&mut vcx, "ssh-remove-confirm");
+    wait_until(cx, "this computer's containers", |cx| {
+        container_names(&h, cx) == ["web", "db"]
+    });
+    assert_eq!(cx.update(|cx| crate::remotes::startup(cx)), None);
+    view.read_with(cx, |v, _| assert!(v.saved.connections().is_empty()));
+}
+
+#[gpui::test]
+async fn a_login_that_needs_the_user_asks_on_every_page(cx: &mut TestAppContext) {
+    use skie_podman::SshProblem;
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    // There is no `ssh` here, so every try fails.
+    h.engine
+        .update(cx, |e, cx| e.use_remote(Some(ssh_engine()), cx));
+    let failed = |cx: &mut TestAppContext| {
+        wait_until(cx, "the login to fail", |cx| {
+            cx.read_entity(&h.engine, |e, _| {
+                matches!(e.connection, Connection::Ssh(SshProblem::Failed(_)))
+            })
+        });
+    };
+    failed(cx);
+    assert!(container_names(&h, cx).is_empty(), "not the local ones");
+    let ask = |cx: &mut TestAppContext, problem: SshProblem| {
+        h.engine.update(cx, |e, cx| {
+            e.connection = Connection::Ssh(problem);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    click(&mut vcx, "ssh-retry");
+    failed(cx);
+    ask(cx, SshProblem::PasswordNeeded);
+    let login = h.skie.read_with(&vcx, |s, _| s.login.clone());
+    login.update_in(&mut vcx, |l, window, cx| {
+        l.secret
+            .update(cx, |s, cx| s.set_value("not a real one", window, cx));
+    });
+    click(&mut vcx, "ssh-connect");
+    vcx.run_until_parked();
+    login.read_with(&vcx, |l, cx| {
+        assert_eq!(l.secret.read(cx).value().as_ref(), "", "not kept on screen");
+    });
+    failed(cx);
+
+    ask(
+        cx,
+        SshProblem::UnknownHost {
+            host: "builder.example".into(),
+            fingerprint: "SHA256:abc".into(),
+        },
+    );
+    assert!(vcx.debug_bounds("ssh-fingerprint").is_some());
+    click(&mut vcx, "ssh-trust");
+    failed(cx);
+
+    h.engine.update(cx, |e, cx| e.use_remote(None, cx));
+    wait_until(cx, "this computer's containers", |cx| {
+        container_names(&h, cx) == ["web", "db"]
+    });
 }

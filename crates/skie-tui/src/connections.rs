@@ -149,33 +149,7 @@ impl RemoteConnections {
         connection: SshConnection,
         previous: Option<&str>,
     ) -> Result<Command, String> {
-        self.update(|engines| {
-            let replacing = previous != Some(connection.name.as_str());
-            if replacing && engines.get(&connection.name).is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("an engine named '{}' already exists", connection.name),
-                ));
-            }
-            let transfer_default =
-                previous.is_some_and(|previous| engines.default_name() == Some(previous));
-            engines
-                .upsert(connection.clone())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-            if let Some(previous) = previous
-                && previous != connection.name
-            {
-                engines.remove(previous);
-                if transfer_default {
-                    engines
-                        .set_default(Some(&connection.name))
-                        .map_err(|error| {
-                            io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
-                        })?;
-                }
-            }
-            Ok(())
-        })?;
+        self.update(|engines| engines.replace(previous, connection.clone()))?;
         self.active = Some(connection.name.clone());
         self.list.select_id(&connection.name);
         Ok(Command::UseRemote(Some(connection)))

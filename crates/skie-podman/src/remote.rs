@@ -158,6 +158,33 @@ impl RemoteEngines {
         Ok(())
     }
 
+    /// Save an endpoint that was called `previous` before, or is new. It stays the startup default
+    /// if it was.
+    ///
+    /// # Errors
+    /// Returns an error if another endpoint has the name, or a field is not valid.
+    pub fn replace(&mut self, previous: Option<&str>, connection: SshConnection) -> io::Result<()> {
+        let invalid =
+            |error: PodmanError| io::Error::new(io::ErrorKind::InvalidInput, error.to_string());
+        let name = connection.name.clone();
+        let renamed = previous != Some(name.as_str());
+        if renamed && self.connections.contains_key(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("an engine named '{name}' already exists"),
+            ));
+        }
+        self.upsert(connection).map_err(invalid)?;
+        if let Some(previous) = previous.filter(|_| renamed) {
+            let was_default = self.default.as_deref() == Some(previous);
+            self.remove(previous);
+            if was_default {
+                self.default = Some(name);
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, name: &str) -> Option<SshConnection> {
         let removed = self.connections.remove(name);
         if self.default.as_deref() == Some(name) {

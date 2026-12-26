@@ -14,6 +14,10 @@ pub const PREFIX: &str = "skie/icons/";
 const ICONS: &[(&str, &[u8])] = &[
     ("compose", include_bytes!("../assets/icons/compose.svg")),
     (
+        "connections",
+        include_bytes!("../assets/icons/connections.svg"),
+    ),
+    (
         "containers",
         include_bytes!("../assets/icons/containers.svg"),
     ),

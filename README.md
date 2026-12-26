@@ -113,7 +113,7 @@ All of these stream through `skie-podman`'s own incremental reader (`stream.rs`)
 
 - **Compose** page: containers are grouped by their `com.docker.compose.project` / `io.podman.compose.project` label. Start, stop, restart and remove use the API; Up and Down run `podman compose` (needs `docker-compose` or `podman-compose` installed).
 - **Registries** page: search Docker Hub / Quay and pull from the results; save registry credentials in the system keychain (only the registry/username index lives in `~/.skie/registries.json`). Stored credentials are sent as `X-Registry-Auth` on pulls. On Linux the keychain backend is the kernel keyutils store for now.
-- **SSH engines**: use Podman on another machine through the system's OpenSSH client, with a key (file, agent, or with a passphrase) or a password. Everything works as it does locally: lists, live logs, events, shells, builds and Compose. An engine is read-only until you allow changes. `~/.skie/connections.json` stores where the engines are and which key file they use, never a password or key; those can be remembered in the system keychain. See the [terminal app's README](crates/skie-tui/README.md) for the details.
+- **SSH engines**: use Podman on another machine through the system's OpenSSH client, from the **Connections** page of either app. Log in with a key (a file, with or without a passphrase, or the SSH agent) or a password. Everything works as it does locally: lists, live logs, events, shells, builds and Compose. A new server is trusted by its fingerprint, and an engine is read-only until you allow changes. `~/.skie/connections.json` stores where the engines are and which key file they use, never a password or key; passwords and passphrases can be remembered in the system keychain. The [terminal app's README](crates/skie-tui/README.md) has the details.
 - **Stats**: CPU, memory and network charts on a running container's Summary tab, and engine-wide usage on the Dashboard. Sampled every 2 s from `/libpod/containers/stats?stream=false` while those pages are open.
 
 Live tests against a real Podman (create `skie-live-*` throwaway resources and remove them): `cargo test -p skie-podman --test live -- --ignored --test-threads=1`.
@@ -188,7 +188,7 @@ Preferences (appearance, Podman binary / API socket overrides, proxy, refresh in
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |
 | ⌘K / ⌘⇧P | Command palette: fuzzy search over pages, container/image actions, appearance, and extension commands (↑/↓, Enter, Esc) |
-| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧6 | Go to the 1st–9th, 10th and 11th–16th sidebar page |
+| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧7 | Go to the 1st–9th, 10th and 11th–17th sidebar page |
 | ⌘, | Settings |
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |

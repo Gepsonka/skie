@@ -524,6 +524,8 @@ pub struct Engine {
     stop: Arc<AtomicBool>,
     /// The `kubectl port-forward` processes, which must not outlive the app.
     forwards: Arc<Mutex<Forwards>>,
+    /// The current client. An SSH engine's has to be closed.
+    client: Arc<Mutex<Option<Client>>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -563,8 +565,10 @@ impl Engine {
             });
             ext_worker::start(dir, engine, Arc::clone(&send))
         });
+        let client = Arc::clone(&shared);
         let worker = Worker {
             socket_override,
+            stop: Arc::clone(&stop),
             remote: None,
             attempt: 0,
             client: Arc::clone(&shared),
@@ -604,6 +608,7 @@ impl Engine {
             commands,
             stop,
             forwards,
+            client,
         }
     }
 
@@ -622,6 +627,11 @@ impl Drop for Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .stop_all();
+        // The threads may never get to it: the program is about to end.
+        let client = self.client.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = client.as_ref() {
+            client.close();
+        }
     }
 }
 
@@ -631,6 +641,8 @@ pub(crate) type Reporter = dyn Fn(Msg) -> bool + Send + Sync;
 /// The state the worker thread owns.
 struct Worker {
     socket_override: Option<PathBuf>,
+    /// Set once the app is ending.
+    stop: Arc<AtomicBool>,
     remote: Option<Remote>,
     /// What the user has done about the SSH engine, counted.
     attempt: u64,
@@ -1093,7 +1105,10 @@ impl Worker {
         let (connection, snapshot, client) = discover(
             self.current_client(),
             self.socket_override.as_deref(),
-            self.remote.as_mut(),
+            // An app that is ending closes its connection, and must not open another.
+            self.remote
+                .as_mut()
+                .filter(|_| !self.stop.load(Ordering::Relaxed)),
             self.attempt,
         );
         self.set_client(client);

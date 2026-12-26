@@ -127,6 +127,25 @@ impl Skie {
             }
             Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg)
                 .child(troubleshoot_button(Kind::Primary, cx)),
+            Connection::Ssh(_) => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_3()
+                .child(div().w_full().child(self.login.clone()))
+                .child(
+                    button(
+                        "offline-connections",
+                        "Open Connections",
+                        Kind::Subtle,
+                        false,
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.go(Route::Page(Page::Connections), window, cx);
+                        },
+                    )),
+                ),
             Connection::Connecting | Connection::Running => empty("Connecting to Podman…", ""),
         }
     }
@@ -326,8 +345,12 @@ impl Skie {
                         let key = format!("container:{}", c.id);
                         let busy = engine.is_busy(&key);
                         let (color, label) = container_badge(c);
-                        let ports =
-                            port_links(c, |p| format!("{}→{}", p.host_port, p.container_port), cx);
+                        let ports = port_links(
+                            c,
+                            engine.remote(),
+                            |p| format!("{}→{}", p.host_port, p.container_port),
+                            cx,
+                        );
                         let id = c.id.clone();
                         let name = c.name().to_owned();
                         let toggle = {
@@ -606,6 +629,7 @@ impl Skie {
             DetailTab::Summary => {
                 let ports = port_links(
                     c,
+                    engine.remote(),
                     |p| {
                         format!(
                             "{}:{} → {}/{}",

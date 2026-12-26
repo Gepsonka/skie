@@ -208,20 +208,6 @@ impl Field {
     }
 }
 
-/// `~/x` as a path in the home directory; anything else as it is.
-#[must_use]
-pub fn expand_home(text: &str) -> PathBuf {
-    let rest = match text.strip_prefix('~') {
-        Some("") => Some(""),
-        Some(rest) => rest.strip_prefix(['/', MAIN_SEPARATOR]),
-        None => None,
-    };
-    match (rest, skie_podman::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(text),
-    }
-}
-
 /// `text` with as much added as every file it could mean has in common; `None` if that is
 /// nothing.
 fn complete_path(text: &str) -> Option<String> {
@@ -232,7 +218,7 @@ fn complete_path(text: &str) -> Option<String> {
     let place = if folder.is_empty() {
         PathBuf::from(".")
     } else {
-        expand_home(folder)
+        skie_podman::expand_home(folder)
     };
     let mut names: Vec<(String, bool)> = std::fs::read_dir(&place)
         .ok()?
