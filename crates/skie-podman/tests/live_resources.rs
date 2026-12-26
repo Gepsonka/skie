@@ -29,6 +29,8 @@ fn client() -> Client {
         .expect("no reachable Podman socket (is the machine running?)")
 }
 
+const IMPORTED: &str = "localhost/skie-test-fs:1";
+
 /// Removes the named test resources on drop.
 struct Cleanup(Client);
 
@@ -39,6 +41,9 @@ impl Drop for Cleanup {
         }
         for c in ["skie-test-solo", "skie-test-solo-skie-moving"] {
             let _ = self.0.remove_container(c, true);
+        }
+        for image in [IMPORTED, "localhost/skie-test-fs:2"] {
+            let _ = self.0.remove_image(image, true);
         }
         let _ = self.0.remove_volume("skie-test-vol", true);
         let _ = self.0.remove_network("skie-test-net", true);
@@ -254,4 +259,82 @@ fn run_options_take_effect() {
     // The shell waits for input instead of ending.
     let all = c.containers().unwrap();
     assert!(all.iter().any(|x| x.id == id && x.is_running()));
+}
+
+/// Import a filesystem, save it under two names, remove both, load them back, export a container
+/// made from it. Needs no network.
+#[test]
+#[ignore = "needs a running Podman"]
+fn image_archive_round_trip() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    let dir = std::env::temp_dir().join(format!("skie-test-archives-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (fs_tar, image_tar, export_tar) = (
+        dir.join("fs.tar"),
+        dir.join("image.tar"),
+        dir.join("export.tar"),
+    );
+    let mut tar = tar::Builder::new(std::fs::File::create(&fs_tar).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(5);
+    header.set_mode(0o644);
+    header.set_cksum();
+    tar.append_data(&mut header, "hello.txt", &b"hello"[..])
+        .unwrap();
+    tar.finish().unwrap();
+    drop(tar);
+
+    let id = c.import_image_from(&fs_tar, IMPORTED).unwrap();
+    println!("imported {id}");
+    let history = c.image_history(IMPORTED).unwrap();
+    println!("history: {history:?}");
+    assert_eq!(history.len(), 1);
+    assert!(c.inspect_image(IMPORTED).unwrap().contains(IMPORTED));
+
+    c.tag_image(IMPORTED, "localhost/skie-test-fs", "2")
+        .unwrap();
+    let names = [IMPORTED.to_owned(), "localhost/skie-test-fs:2".to_owned()];
+    let size = c.save_images_to(&names, &image_tar).unwrap();
+    assert_eq!(size, std::fs::metadata(&image_tar).unwrap().len());
+    for name in &names {
+        c.remove_image(name, true).unwrap();
+    }
+    assert!(c.inspect_image(IMPORTED).is_err());
+    let mut loaded = c.load_images_from(&image_tar).unwrap();
+    loaded.sort();
+    assert_eq!(loaded, names);
+
+    // Created but never started: the image has nothing to run.
+    let container = c
+        .run_container(
+            &RunSpec {
+                image: IMPORTED.into(),
+                name: "skie-test-solo".into(),
+                command: vec!["/none".into()],
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    c.export_container_to(&container, &export_tar).unwrap();
+    let mut export = tar::Archive::new(std::fs::File::open(&export_tar).unwrap());
+    let files: Vec<_> = export
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().into_owned())
+        .collect();
+    assert!(files.iter().any(|f| f.ends_with("hello.txt")), "{files:?}");
+
+    // Errors that users will meet.
+    println!(
+        "not an archive: {}",
+        c.load_images_from(&fs_tar).unwrap_err()
+    );
+    println!(
+        "no such image: {}",
+        c.save_images_to(&["localhost/none:1".into()], &image_tar)
+            .unwrap_err()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

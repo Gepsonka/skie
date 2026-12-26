@@ -14,6 +14,7 @@ macro_rules! actions_eq {
 
 mod a11y;
 mod app;
+mod archives;
 mod assets;
 mod background;
 mod compose;
@@ -25,6 +26,7 @@ mod fmt;
 mod forms;
 #[cfg(test)]
 mod gpui_tests;
+mod image_detail;
 mod images;
 mod keychain;
 mod kube;
@@ -36,6 +38,7 @@ mod networks;
 mod pages;
 mod palette;
 mod pods;
+mod prune;
 mod quadlets;
 mod registries;
 mod resources;

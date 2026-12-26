@@ -35,11 +35,20 @@ pub struct StreamRequest<'a> {
 }
 
 /// Sends the request and feeds the *decoded* body of a 2xx response to `on_body` as it arrives.
-/// A non-2xx response is read to the end and returned as [`Error::Api`].
-pub fn stream(
+/// A non-2xx response is read to the end and returned as [`Error::Api`]; a body that stops before
+/// its announced end is an [`Error::Protocol`].
+pub fn stream(socket: &Path, req: StreamRequest<'_>, on_body: &mut dyn FnMut(&[u8])) -> Result<()> {
+    try_stream(socket, req, &mut |chunk| {
+        on_body(chunk);
+        Ok(())
+    })
+}
+
+/// Like [`stream`], but an error from `on_body` ends the call (and the connection).
+pub fn try_stream(
     socket: &Path,
     mut req: StreamRequest<'_>,
-    on_body: &mut dyn FnMut(&[u8]),
+    on_body: &mut dyn FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     let mut conn = transport::connect(socket).map_err(|source| Error::Connect {
         path: socket.to_path_buf(),
@@ -54,32 +63,35 @@ pub fn stream(
     let mut reader = ResponseReader::default();
     let mut buf = [0_u8; 16 * 1024];
     let mut error_body: Vec<u8> = Vec::new();
-    loop {
+    let complete = loop {
         let n = match conn.read(&mut buf) {
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset && reader.status.is_some() => 0,
             Err(e) => return Err(Error::Io(e)),
         };
         if n == 0 {
-            break;
+            break reader.ends_with_connection();
         }
         let mut decoded = Vec::new();
         let finished = reader.feed(buf.get(..n).unwrap_or_default(), &mut decoded)?;
         match reader.status {
             Some(s) if (200..300).contains(&s) => {
                 if !decoded.is_empty() {
-                    on_body(&decoded);
+                    on_body(&decoded)?;
                 }
             }
             Some(_) => error_body.extend_from_slice(&decoded),
             None => {}
         }
         if finished {
-            break;
+            break true;
         }
-    }
+    };
 
     match reader.status {
+        Some(s) if (200..300).contains(&s) && !complete => Err(Error::Protocol(
+            "the connection closed before the response was complete".into(),
+        )),
         Some(s) if (200..300).contains(&s) => Ok(()),
         Some(status) => Err(Error::Api {
             status,
@@ -133,6 +145,11 @@ enum BodyDecoder {
 }
 
 impl ResponseReader {
+    /// Whether the body has no announced end, so that the end of the connection completes it.
+    const fn ends_with_connection(&self) -> bool {
+        matches!(self.body, Some(BodyDecoder::UntilEof))
+    }
+
     /// Consumes `data`, appending decoded body bytes to `out`. Returns true when the body is complete.
     pub fn feed(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<bool> {
         if self.body.is_none() {

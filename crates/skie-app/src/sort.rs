@@ -49,7 +49,8 @@ impl List {
             Self::Containers | Self::Pods => {
                 &[BulkAction::Start, BulkAction::Stop, BulkAction::Remove]
             }
-            Self::Images | Self::Volumes | Self::Networks => &[BulkAction::Remove],
+            Self::Images => &[BulkAction::Save, BulkAction::Remove],
+            Self::Volumes | Self::Networks => &[BulkAction::Remove],
         }
     }
 }
@@ -222,6 +223,8 @@ pub fn sort_networks(items: &mut [&Network], sort: Sort) {
 pub enum BulkAction {
     Start,
     Stop,
+    /// Write to an archive file.
+    Save,
     Remove,
 }
 
@@ -230,6 +233,7 @@ impl BulkAction {
         match self {
             Self::Start => "Start",
             Self::Stop => "Stop",
+            Self::Save => "Save",
             Self::Remove => "Remove",
         }
     }
@@ -240,7 +244,7 @@ impl BulkAction {
 }
 
 /// Which of the selected items an action applies to: starting skips what already runs, stopping
-/// skips what is already stopped, removal takes everything.
+/// skips what is already stopped, saving and removal take everything.
 ///
 /// `items` is `(id, running)` for every listed object, in display order.
 pub fn bulk_targets(
@@ -255,7 +259,7 @@ pub fn bulk_targets(
                 && match action {
                     BulkAction::Start => !running,
                     BulkAction::Stop => *running,
-                    BulkAction::Remove => true,
+                    BulkAction::Save | BulkAction::Remove => true,
                 }
         })
         .map(|(id, _)| id.clone())

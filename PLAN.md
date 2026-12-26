@@ -75,6 +75,8 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 
 ### M2 — Parity with Podman Desktop core
 - [x] Pods: create (name, ports, adopt existing containers), details (containers, inspect), "Generate Kube" (view / copy / save), "Play Kube" (paste or open a file)
+- [x] Image page (summary, history, inspect); save one or more images, load archives, export a container, import a filesystem (`archives.rs`, `skie-podman/src/archive.rs`)
+- [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
 - [x] Compose: detect `compose` projects from labels, group containers, up/down (via `podman compose`) and start/stop/restart/remove (API)
 - [x] Registries: credentials (system keychain), `X-Registry-Auth` for pull/push, search Docker Hub / Quay, pull from search

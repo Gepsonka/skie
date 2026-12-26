@@ -134,7 +134,24 @@ impl Skie {
         body: impl FnOnce() -> Div,
     ) -> Div {
         if engine.is_running() {
-            page(title, Some(subtitle), actions, body())
+            let banners: Vec<Div> = [self.prune_bar(cx), self.notice_bar(cx)]
+                .into_iter()
+                .flatten()
+                .collect();
+            let body = body();
+            let body = if banners.is_empty() {
+                body
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_3()
+                    .children(banners)
+                    .child(body)
+            };
+            page(title, Some(subtitle), actions, body)
         } else {
             page(title, None, div(), self.offline(engine, cx))
         }
@@ -260,7 +277,12 @@ impl Skie {
                 s.containers.len(),
                 s.containers.iter().filter(|c| c.is_running()).count()
             ),
-            self.search_box(),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(self.search_box())
+                .child(Self::prune_button(List::Containers, engine, cx)),
             || {
                 if s.containers.is_empty() {
                     return empty(
@@ -615,6 +637,7 @@ impl Skie {
                 .child(back)
                 .child(toggle)
                 .child(restart)
+                .child(Self::export_button(c, busy, cx))
                 .child(delete)
                 .children(self.ext_menu(
                     "dashboard/container",
@@ -765,7 +788,15 @@ impl Skie {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().child(Input::new(&self.pull).border_2()))
+            .child(
+                // A flex column, or the input shrinks to nothing when a banner is above it.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.pull).border_2()),
+            )
             .child(
                 button(
                     "pull",
@@ -787,10 +818,18 @@ impl Skie {
                 .items_center()
                 .gap_2()
                 .child(
+                    button("load-open", "Load / Import", Kind::Subtle, false).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.go(Route::ImageLoad, window, cx);
+                        }),
+                    ),
+                )
+                .child(
                     button("build-open", "Build image", Kind::Subtle, false).on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| this.go(Route::Build, window, cx),
                     )),
                 )
+                .child(Self::prune_button(List::Images, engine, cx))
                 .child(self.search_box()),
             || {
                 let rows: Vec<serde_json::Value> = s
@@ -833,7 +872,7 @@ impl Skie {
                         let ops_ref = run_ref.clone();
                         table_row()
                             .child(self.row_checkbox(List::Images, &i.id, cx))
-                            .child(text_cell(cols[0].1, fmt::short_image(&repo).to_owned()))
+                            .child(Self::image_link(i, cols[0].1, cx))
                             .child(text_cell(cols[1].1, tag))
                             .child(text_cell(cols[2].1, i.short_id().to_owned()))
                             .child(text_cell(

@@ -7,6 +7,7 @@ use crate::{
     client::url_encode,
     error::Result,
     models::{Container, Volume},
+    prune::Prune,
 };
 
 /// What the "Create volume" form edits.
@@ -102,18 +103,12 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
     /// status, or the response is not the expected JSON.
     pub fn prune_volumes_where(&self, label: Option<&str>) -> Result<Vec<PrunedVolume>> {
-        let resp = self.send("POST", &prune_target("volumes", label), None)?;
-        let v: Value = serde_json::from_slice(&resp.body)?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
-            .map(|e| PrunedVolume {
-                name: e["Id"].as_str().unwrap_or_default().to_owned(),
-                size: e["Size"].as_u64().unwrap_or(0),
-                error: e["Err"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
+        let pruned = self.prune(Prune::Volumes, label)?.into_iter();
+        Ok(pruned
+            .map(|p| PrunedVolume {
+                name: p.name,
+                size: p.size,
+                error: p.error,
             })
             .collect())
     }

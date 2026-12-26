@@ -19,60 +19,12 @@ impl Skie {
     pub fn volumes(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
-        let prune = button(
-            "prune-volumes",
-            if self.res.prune_armed {
-                "Click again to prune"
-            } else {
-                "Prune unused"
-            },
-            if self.res.prune_armed {
-                Kind::Danger
-            } else {
-                Kind::Subtle
-            },
-            engine.is_busy("volume:prune"),
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            if !this.res.prune_armed {
-                this.res.prune_armed = true;
-                cx.notify();
-                return;
-            }
-            this.res.prune_armed = false;
-            this.res_op(
-                "volume:prune",
-                window,
-                cx,
-                |c| c.prune_volumes(),
-                |this, pruned, _, cx| {
-                    let removed = pruned.iter().filter(|p| p.error.is_none()).count();
-                    let freed: u64 = pruned.iter().map(|p| p.size).sum();
-                    let failed: Vec<_> = pruned.iter().filter_map(|p| p.error.as_deref()).collect();
-                    let mut msg = if removed == 0 && failed.is_empty() {
-                        "No unused volumes to remove.".to_owned()
-                    } else {
-                        format!(
-                            "Removed {removed} unused volume{} ({} freed).",
-                            if removed == 1 { "" } else { "s" },
-                            fmt::bytes(freed)
-                        )
-                    };
-                    if !failed.is_empty() {
-                        msg.push_str(" Failed: ");
-                        msg.push_str(&failed.join("; "));
-                    }
-                    this.res.notice = Some(msg);
-                    cx.notify();
-                },
-            );
-        }));
         let actions = div()
             .flex()
             .items_center()
             .gap_2()
             .child(self.search_box())
-            .child(prune)
+            .child(Self::prune_button(List::Volumes, engine, cx))
             .child(
                 button("create-volume", "Create volume", Kind::Primary, false).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -87,22 +39,11 @@ impl Skie {
             fmt::count(s.volumes.len(), "volume"),
             actions,
             || {
-                let notice = self.notice_bar(cx);
-                let wrap = |inner: Div| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_3()
-                        .children(notice)
-                        .child(inner)
-                };
                 if s.volumes.is_empty() {
-                    return wrap(empty(
+                    return empty(
                         "No volumes",
                         "Create a volume, or run a container with one.",
-                    ));
+                    );
                 }
                 let cols = [
                     ("Name", W::Flex),
@@ -167,12 +108,12 @@ impl Skie {
                     ids,
                     cx,
                 );
-                wrap(self.with_bulk_bar(
+                self.with_bulk_bar(
                     List::Volumes,
                     engine,
                     table("volumes-table", header, rows),
                     cx,
-                ))
+                )
             },
         )
     }
