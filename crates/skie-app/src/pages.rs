@@ -19,6 +19,7 @@ use crate::{
     app::{DetailTab, Page, Route, Skie},
     engine::{Connection, Engine},
     fmt,
+    image_detail::image_size,
     logview::LogStatus,
     machines::{install_guidance, welcome_card},
     selection,
@@ -913,10 +914,7 @@ impl Skie {
                             .child(Self::image_link(i, cols[0].1, cx))
                             .child(text_cell(cols[1].1, tag))
                             .child(text_cell(cols[2].1, i.short_id().to_owned()))
-                            .child(text_cell(
-                                cols[3].1,
-                                fmt::bytes(u64::try_from(i.size).unwrap_or(0)),
-                            ))
+                            .child(text_cell(cols[3].1, image_size(i)))
                             .child(text_cell(cols[4].1, fmt::ago(i.created)))
                             .child(text_cell(
                                 cols[5].1,

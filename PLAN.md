@@ -76,6 +76,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 ### M2 — Parity with Podman Desktop core
 - [x] Pods: create (name, ports, adopt existing containers), details (containers, inspect), "Generate Kube" (view / copy / save), "Play Kube" (paste or open a file)
 - [x] Image page (summary, history, inspect); save one or more images, load archives, export a container, import a filesystem (`archives.rs`, `skie-podman/src/archive.rs`)
+- [x] Multi-platform images: build for several platforms, view, push, delete (`manifests.rs`)
 - [x] Secrets: list, create (typed or from a file), replace, delete, use in the run form (`secrets.rs`)
 - [x] Pause, resume and kill containers (container page and palette); start, stop and restart work on paused ones
 - [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)

@@ -202,19 +202,25 @@ impl Client {
         .map(|_| ())
     }
 
-    /// Removes an image (`force` as in `podman rmi --force`).
+    /// Removes an image (`force` as in `podman rmi --force`). Of a multi-platform image, that is
+    /// the list; the images in it stay, without a name.
     ///
     /// # Errors
     ///
     /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
     /// status.
     pub fn remove_image(&self, id: &str, force: bool) -> Result<()> {
-        self.send(
-            "DELETE",
-            &format!("/libpod/images/{id}?force={force}"),
-            None,
-        )
-        .map(|_| ())
+        let removed = self
+            .send(
+                "DELETE",
+                &format!("/libpod/images/{id}?force={force}"),
+                None,
+            )
+            .map(|_| ());
+        if removed.is_err() && self.is_multi_platform(id) {
+            return self.remove_list(id);
+        }
+        removed
     }
 
     /// Removes a volume (`force` as in `podman volume rm --force`).

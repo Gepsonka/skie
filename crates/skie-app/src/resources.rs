@@ -9,7 +9,7 @@ use gpui::{
     Stateful, Task, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
-use skie_podman::{Client, HistoryEntry};
+use skie_podman::{Client, HistoryEntry, PlatformImage};
 
 use crate::{
     app::{Route, Skie},
@@ -71,6 +71,8 @@ pub struct Resources {
     pub tab: ResTab,
     pub inspect: Option<Result<String, String>>,
     pub history: Option<Result<Vec<HistoryEntry>, String>>,
+    /// What a multi-platform image has images for; empty for an ordinary one.
+    pub platforms: Option<Result<Vec<PlatformImage>, String>>,
     /// The long history step that is shown in full, by row.
     pub history_open: Option<usize>,
     pub kube: Option<Result<String, String>>,
@@ -198,7 +200,29 @@ impl Skie {
             Route::ImageLoad => self.res.import_form = Some(ImportForm::new(window, cx)),
             Route::ImageDetail(id) => {
                 let (i, h) = (id.clone(), id.clone());
-                self.load(cx, move |c| c.inspect_image(&i), |r, v| r.inspect = Some(v));
+                let p = id.clone();
+                self.load(
+                    cx,
+                    move |c| {
+                        if c.is_multi_platform(&i) {
+                            c.inspect_multi_platform(&i)
+                        } else {
+                            c.inspect_image(&i)
+                        }
+                    },
+                    |r, v| r.inspect = Some(v),
+                );
+                self.load(
+                    cx,
+                    move |c| {
+                        if c.is_multi_platform(&p) {
+                            c.platforms(&p)
+                        } else {
+                            Ok(Vec::new())
+                        }
+                    },
+                    |r, v| r.platforms = Some(v),
+                );
                 self.load(cx, move |c| c.image_history(&h), |r, v| r.history = Some(v));
                 self.load(
                     cx,

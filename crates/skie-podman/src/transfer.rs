@@ -9,6 +9,7 @@ use crate::{
     body_stream::{LineSplitter, Payload, StreamRequest, stream},
     client::{API_PREFIX, Client, qualify_image_ref, url_encode},
     error::{Error, Result},
+    manifests::push_list_target,
     progress::TransferProgress,
 };
 
@@ -90,7 +91,8 @@ impl Client {
         self.run_transfer("POST", &target, &headers, &mut on_progress)
     }
 
-    /// Pushes `source` to a registry, reporting progress as it streams.
+    /// Pushes `source` to a registry, reporting progress as it streams. A multi-platform image is
+    /// pushed with the images of all its platforms.
     ///
     /// # Errors
     ///
@@ -103,7 +105,11 @@ impl Client {
         options: &PushOptions,
         mut on_progress: impl FnMut(&TransferProgress),
     ) -> Result<TransferProgress> {
-        let target = push_target(source, options);
+        let target = if self.is_multi_platform(source) {
+            push_list_target(source, destination(source, options), options)
+        } else {
+            push_target(source, options)
+        };
         let headers: Vec<(&str, String)> = options
             .credentials
             .iter()
@@ -169,16 +175,18 @@ impl Client {
     }
 }
 
+fn destination<'a>(source: &'a str, options: &'a PushOptions) -> &'a str {
+    match options.destination.trim() {
+        "" => source.trim(),
+        destination => destination,
+    }
+}
+
 pub fn push_target(source: &str, options: &PushOptions) -> String {
-    let destination = if options.destination.trim().is_empty() {
-        source.trim()
-    } else {
-        options.destination.trim()
-    };
     format!(
         "{API_PREFIX}/libpod/images/{}/push?destination={}&tlsVerify={}&quiet=false",
         url_encode(source.trim()),
-        url_encode(destination),
+        url_encode(destination(source, options)),
         !options.skip_tls_verify
     )
 }

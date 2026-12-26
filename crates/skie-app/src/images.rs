@@ -847,7 +847,7 @@ impl BuildForm {
                     .placeholder("KEY=value, one per line")
             }),
             target: input(window, cx, "optional stage name"),
-            platform: input(window, cx, "optional, e.g. linux/arm64"),
+            platform: input(window, cx, "optional, e.g. linux/arm64, linux/amd64"),
             no_cache: false,
         }
     }
@@ -932,6 +932,9 @@ impl Skie {
             };
             // Fail fast with a readable message instead of after the engine round trip.
             spec.resolve_containerfile().map_err(|e| e.to_string())?;
+            if spec.platforms().len() > 1 && spec.tags.is_empty() {
+                return Err("An image for several platforms needs a name".into());
+            }
             Ok(spec)
         })();
         match spec {
@@ -1027,7 +1030,7 @@ impl Skie {
                     )))
                     .child(div().flex_1().min_w_0().child(field(
                         "Platform",
-                        "Defaults to the engine's.",
+                        "Defaults to the engine's. Several make one multi-platform image.",
                         &form.platform,
                     ))),
             )
