@@ -9,11 +9,12 @@ use gpui::{
     Stateful, Task, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
-use skie_podman::{Client, HistoryEntry, PlatformImage};
+use skie_podman::{Client, DiskUsage, HistoryEntry, PlatformImage};
 
 use crate::{
     app::{Route, Skie},
     archives::ImportForm,
+    container_tools::NameForm,
     secrets::SecretForm,
     sort::List,
     theme,
@@ -68,6 +69,9 @@ pub struct Resources {
     pub network_form: Option<NetworkForm>,
     pub import_form: Option<ImportForm>,
     pub secret_form: Option<SecretForm>,
+    pub name_form: Option<NameForm>,
+    pub disk: Option<Result<DiskUsage, String>>,
+    pub disk_loading: bool,
     pub tab: ResTab,
     pub inspect: Option<Result<String, String>>,
     pub history: Option<Result<Vec<HistoryEntry>, String>>,

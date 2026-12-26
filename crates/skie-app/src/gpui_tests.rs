@@ -2538,6 +2538,115 @@ async fn secrets_are_listed_replaced_and_deleted(cx: &mut TestAppContext) {
     });
 }
 
+// ---- Container tools and disk usage ------------------------------------------------------------
+
+fn type_name(h: &Harness, vcx: &mut VisualTestContext, name: &str) {
+    h.skie.update_in(vcx, |s, window, cx| {
+        let form = s.res.name_form.as_ref().expect("the question is open");
+        form.name.update(cx, |i, cx| {
+            i.set_value(name.to_owned(), window, cx);
+            // A click on a button has taken the focus away.
+            i.focus(window, cx);
+        });
+    });
+}
+
+#[gpui::test]
+async fn a_container_can_be_renamed_and_saved_as_an_image(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let rename = format!("/libpod/containers/{WEB}/rename");
+    fake.route("POST", &rename, 204, "");
+    fake.route("POST", "/libpod/commit", 200, r#"{"Id":"new"}"#);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-rename");
+    click(&mut vcx, "d-rename");
+
+    // Taken by the other container.
+    type_name(&h, &mut vcx, "db");
+    vcx.run_until_parked();
+    click(&mut vcx, "name-go");
+    h.engine.read_with(&vcx, |e, _| {
+        let error = e.last_error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("already is a container called db"),
+            "{error}"
+        );
+    });
+    assert!(!fake.saw(&format!("POST {rename}")));
+
+    type_name(&h, &mut vcx, "front");
+    // Not a simulated key: gpui's test platform would also type a line break into the field.
+    vcx.dispatch_action(gpui_component::input::Enter { secondary: false });
+    wait_until(cx, "the question to close", |cx| {
+        h.skie.read_with(cx, |s, _| s.res.name_form.is_none())
+    });
+    assert!(fake.saw(&format!("POST {rename}?name=front")));
+    wait_for_element(cx, &mut vcx, "dismiss-notice");
+    click(&mut vcx, "dismiss-notice");
+
+    vcx.run_until_parked();
+    click(&mut vcx, "d-commit");
+    type_name(&h, &mut vcx, "localhost/web:2");
+    vcx.run_until_parked();
+    click(&mut vcx, "name-go");
+    wait_until(cx, "the notice", |cx| {
+        let notice = h.skie.read_with(cx, |s, _| s.res.notice.clone());
+        notice.is_some_and(|n| n.contains("localhost/web:2"))
+    });
+    wait_for_element(cx, &mut vcx, "dismiss-notice");
+    assert!(fake.saw(&format!(
+        "POST /libpod/commit?container={WEB}&repo=localhost/web&tag=2"
+    )));
+}
+
+#[gpui::test]
+async fn processes_are_listed_while_their_tab_is_open(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let top = format!("/libpod/containers/{WEB}/top");
+    fake.route(
+        "GET",
+        &top,
+        200,
+        r#"{"Titles":["PID","COMMAND"],"Processes":[["1","nginx"]]}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "tab-Processes");
+    assert!(!fake.saw(&format!("GET {top}")), "only when asked for");
+    click(&mut vcx, "tab-Processes");
+    let requests = || {
+        let all = fake.requests();
+        all.iter().filter(|r| r.contains("/top?")).count()
+    };
+    wait_until(cx, "a second look", |_| requests() >= 2);
+    wait_for_element(cx, &mut vcx, "processes-table-grid");
+
+    click(&mut vcx, "tab-Summary");
+    h.skie
+        .read_with(&vcx, |s, _| assert!(s.detail.processes_task.is_none()));
+}
+
+#[gpui::test]
+async fn disk_usage_is_measured_when_asked(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("GET", "/libpod/system/df", 200, r#"{"ImagesSize":1000}"#);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Dashboard));
+    wait_for_element(cx, &mut vcx, "disk-measure");
+    assert!(!fake.saw("GET /libpod/system/df"));
+    click(&mut vcx, "disk-measure");
+    wait_until(cx, "the sizes", |cx| {
+        h.skie.read_with(cx, |s, _| {
+            !s.res.disk_loading
+                && s.res
+                    .disk
+                    .as_ref()
+                    .is_some_and(|d| d.as_ref().is_ok_and(|d| d.images == 1000))
+        })
+    });
+}
+
 // ---- Pause and kill --------------------------------------------------------------------------
 
 #[gpui::test]

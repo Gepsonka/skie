@@ -249,6 +249,7 @@ impl Skie {
                         )),
                 )
                 .child(self.dashboard_usage(engine, cx))
+                .child(self.disk_card(engine, cx))
                 .child(
                     card()
                         .child(
@@ -567,6 +568,7 @@ impl Skie {
             [
                 DetailTab::Summary,
                 DetailTab::Logs,
+                DetailTab::Processes,
                 DetailTab::Inspect,
                 DetailTab::Terminal,
             ]
@@ -575,11 +577,13 @@ impl Skie {
                 let name = match t {
                     DetailTab::Summary => "Summary",
                     DetailTab::Logs => "Logs",
+                    DetailTab::Processes => "Processes",
                     DetailTab::Inspect => "Inspect",
                     DetailTab::Terminal => "Terminal",
                 };
                 div()
                     .id(eid(format!("tab-{name}")))
+                    .debug_selector(move || format!("tab-{name}"))
                     .px_3()
                     .py_1()
                     .rounded_md()
@@ -657,6 +661,7 @@ impl Skie {
                 )
             }
             DetailTab::Logs => self.container_logs(cx),
+            DetailTab::Processes => self.processes_tab(c.is_running()),
             DetailTab::Terminal => self.terminal_tab(),
             DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
                 Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
@@ -676,7 +681,6 @@ impl Skie {
                 .gap_2()
                 .child(back)
                 .children(state_buttons)
-                .child(Self::export_button(c, busy, cx))
                 .child(delete)
                 .children(self.ext_menu(
                     "dashboard/container",
@@ -690,7 +694,23 @@ impl Skie {
                 .flex_1()
                 .min_h_0()
                 .gap_3()
-                .child(tabs)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_2()
+                        .child(tabs)
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .children(Self::container_tools(c, busy, cx)),
+                        ),
+                )
+                .children(self.name_bar(busy, cx))
+                .children(self.notice_bar(cx))
                 .child(body),
         )
     }

@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
-use skie_podman::{CancelHandle, LogOptions};
+use skie_podman::{CancelHandle, LogOptions, Processes};
 use skie_release::{Prefs, UpdateInfo, autoupdate};
 use skie_terminal::{Palette as TermPalette, TerminalView};
 
@@ -163,6 +163,7 @@ pub enum Route {
 pub enum DetailTab {
     Summary,
     Logs,
+    Processes,
     Inspect,
     Terminal,
 }
@@ -175,6 +176,9 @@ pub struct Detail {
     pub inspect_scroll: ScrollHandle,
     /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
     pub terminal: Option<Entity<TerminalView>>,
+    pub processes: Option<Result<Processes, String>>,
+    /// Set while the Processes tab is shown.
+    pub processes_task: Option<Task<()>>,
     task: Option<Task<()>>,
 }
 
@@ -344,6 +348,8 @@ impl Skie {
                 inspect: None,
                 inspect_scroll: ScrollHandle::new(),
                 terminal: None,
+                processes: None,
+                processes_task: None,
                 task: None,
             },
             run: None,
@@ -486,6 +492,7 @@ impl Skie {
                 let tab = match tab {
                     Some("logs") => DetailTab::Logs,
                     Some("inspect") => DetailTab::Inspect,
+                    Some("processes") => DetailTab::Processes,
                     Some("terminal") => DetailTab::Terminal,
                     _ => DetailTab::Summary,
                 };
@@ -531,6 +538,7 @@ impl Skie {
         self.detail.logs = LogView::new();
         self.detail.inspect = None;
         self.detail.terminal = None;
+        self.detail.processes_task = None;
         self.run = None;
         self.res = Resources::default();
         self.lists.clear_selections();
@@ -562,6 +570,10 @@ impl Skie {
         self.detail.tab = tab;
         if tab == DetailTab::Terminal {
             self.open_terminal(cx);
+        }
+        self.detail.processes_task = None;
+        if tab == DetailTab::Processes {
+            self.watch_processes(cx);
         }
         cx.notify();
     }
@@ -1143,7 +1155,12 @@ fn parse_dev_open(spec: &str) -> (Option<&str>, Option<&str>) {
 /// happens to contain a colon is not misread.
 fn split_container_target(target: &str) -> (&str, Option<&str>) {
     match target.rsplit_once(':') {
-        Some((name, tab)) if matches!(tab, "summary" | "logs" | "inspect" | "terminal") => {
+        Some((name, tab))
+            if matches!(
+                tab,
+                "summary" | "logs" | "processes" | "inspect" | "terminal"
+            ) =>
+        {
             (name, Some(tab))
         }
         _ => (target, None),
@@ -1313,6 +1330,10 @@ mod dev_open_tests {
     fn container_targets_split_off_a_known_tab_only() {
         assert_eq!(split_container_target("web"), ("web", None));
         assert_eq!(split_container_target("web:logs"), ("web", Some("logs")));
+        assert_eq!(
+            split_container_target("web:processes"),
+            ("web", Some("processes"))
+        );
         assert_eq!(
             split_container_target("web:terminal"),
             ("web", Some("terminal"))
