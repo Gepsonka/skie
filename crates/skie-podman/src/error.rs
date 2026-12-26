@@ -16,7 +16,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("the `podman` executable was not found")]
     PodmanNotInstalled,
-    #[error("`podman {command}` failed: {stderr}")]
+    /// A program failed; `command` is everything that was typed, program included.
+    #[error("`{command}` failed: {stderr}")]
     Command { command: String, stderr: String },
     #[error("keychain error: {0}")]
     Keychain(String),

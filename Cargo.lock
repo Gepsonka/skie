@@ -6774,6 +6774,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "color-eyre",
+ "dirs 7.0.0",
  "ed25519-dalek",
  "ratatui",
  "serde",

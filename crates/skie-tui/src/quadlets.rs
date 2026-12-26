@@ -51,6 +51,11 @@ impl QuadletsState {
         &self.list
     }
 
+    /// Selection and filter state, for pasting into the filter.
+    pub const fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
+    }
+
     /// The quadlets, the reason they could not be listed, or `None` while waiting.
     #[must_use]
     pub const fn loaded(&self) -> Option<&Result<QuadletList, String>> {

@@ -1,10 +1,11 @@
-//! The container detail view: streamed logs and `inspect` output, each scrollable.
+//! The detail view of a resource: its logs, summary, `inspect` output and more, each a
+//! scrollable, searchable tab.
 //!
 //! Like the list state in [`crate::containers`], everything here is pure: engine messages and
 //! key presses go in, state comes out.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -17,22 +18,40 @@ const DEFAULT_VIEWPORT: usize = 20;
 /// Lines moved by the mouse-less "big" scroll keys when the viewport height is unknown.
 const MIN_PAGE: usize = 1;
 
-/// Which of the two views is showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One of the views of a resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tab {
+    /// What it is and how it is doing.
+    Summary,
     /// Streamed container output.
     Logs,
-    /// The container's `inspect` JSON.
+    /// What runs in a container.
+    Processes,
+    /// How an image was built.
+    History,
+    /// It as Kubernetes YAML.
+    Kube,
+    /// The `inspect` JSON.
     Inspect,
 }
 
 impl Tab {
-    /// The other tab.
+    /// The tabs of a resource, in display order.
     #[must_use]
-    pub const fn other(self) -> Self {
-        match self {
-            Self::Logs => Self::Inspect,
-            Self::Inspect => Self::Logs,
+    pub const fn of(resource: Resource) -> &'static [Self] {
+        match resource {
+            Resource::Container => &[
+                Self::Summary,
+                Self::Logs,
+                Self::Processes,
+                Self::Kube,
+                Self::Inspect,
+            ],
+            Resource::Pod => &[Self::Summary, Self::Kube, Self::Inspect],
+            Resource::Image => &[Self::Summary, Self::History, Self::Inspect],
+            Resource::Volume | Resource::Network => &[Self::Summary, Self::Inspect],
+            Resource::Kube => &[Self::Inspect],
+            Resource::Task => &[Self::Logs],
         }
     }
 
@@ -40,18 +59,22 @@ impl Tab {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Summary => "Summary",
             Self::Logs => "Logs",
+            Self::Processes => "Processes",
+            Self::History => "History",
+            Self::Kube => "Kube",
             Self::Inspect => "Inspect",
         }
     }
 }
 
-/// Where the `inspect` fetch stands.
+/// Where the text of a tab stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inspect {
     /// Requested, not answered yet.
     Loading,
-    /// The JSON, one entry per line.
+    /// The text, one entry per line.
     Ready(Vec<String>),
     /// The fetch failed.
     Failed(String),
@@ -67,15 +90,21 @@ pub enum LogState {
 }
 
 /// What a key press in the detail view means for the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailKey {
     /// Leave the detail view.
     Close,
     /// Consumed.
     Handled,
+    /// Another tab is showing, or the same one with other contents: read what it needs.
+    Changed,
+    /// Put the tab's text on the clipboard.
+    Copy,
+    /// Save the tab's text to a file.
+    Save,
 }
 
-/// The state of one open container detail view.
+/// The state of one open detail view.
 #[derive(Debug)]
 pub struct Detail {
     resource: Resource,
@@ -91,22 +120,29 @@ pub struct Detail {
     log_state: LogState,
     /// Lines hidden below the window; `0` follows the end of the log.
     from_bottom: usize,
-    inspect: Inspect,
-    /// First visible line of the inspect output.
-    inspect_top: usize,
+    /// The text of every other tab, and its first visible line.
+    texts: BTreeMap<Tab, (Inspect, usize)>,
+    /// Whether the Kubernetes YAML gets a Service.
+    service: bool,
+    /// Text being searched for; typed while `searching`.
+    needle: String,
+    searching: bool,
+    /// The line of the last match.
+    found: Option<usize>,
     /// Text rows the last render had for content, so scroll limits match what is on screen.
     viewport: Cell<usize>,
 }
 
 impl Detail {
-    /// A detail view for the `resource` called `id`. Only containers have logs (of stream
-    /// `session`); everything else shows `inspect` output and ignores `tab`.
+    /// A detail view for the `resource` called `id`, on `tab` if it has that one. Log output
+    /// belongs to it when it carries `session`.
     #[must_use]
-    pub const fn new(resource: Resource, id: String, name: String, tab: Tab, session: u64) -> Self {
-        let tab = if matches!(resource, Resource::Container) {
+    pub fn new(resource: Resource, id: String, name: String, tab: Tab, session: u64) -> Self {
+        let tabs = Tab::of(resource);
+        let tab = if tabs.contains(&tab) {
             tab
         } else {
-            Tab::Inspect
+            tabs.first().copied().unwrap_or(Tab::Inspect)
         };
         Self {
             resource,
@@ -119,8 +155,11 @@ impl Detail {
             partial: String::new(),
             log_state: LogState::Streaming,
             from_bottom: 0,
-            inspect: Inspect::Loading,
-            inspect_top: 0,
+            texts: BTreeMap::new(),
+            service: false,
+            needle: String::new(),
+            searching: false,
+            found: None,
             viewport: Cell::new(DEFAULT_VIEWPORT),
         }
     }
@@ -132,9 +171,13 @@ impl Detail {
         self
     }
 
-    /// What the inspect tab is called.
-    pub const fn inspect_label(&self) -> &'static str {
-        self.inspect_label
+    /// What a tab of this view is called.
+    #[must_use]
+    pub const fn tab_title(&self, tab: Tab) -> &'static str {
+        match tab {
+            Tab::Inspect => self.inspect_label,
+            other => other.title(),
+        }
     }
 
     /// What kind of resource this view is about.
@@ -142,9 +185,9 @@ impl Detail {
         self.resource
     }
 
-    /// Whether there are logs to show (only containers have them).
-    pub const fn has_logs(&self) -> bool {
-        matches!(self.resource, Resource::Container)
+    /// Whether one of the tabs is a log.
+    pub fn has_logs(&self) -> bool {
+        Tab::of(self.resource).contains(&Tab::Logs)
     }
 
     /// The resource's full id.
@@ -152,7 +195,7 @@ impl Detail {
         &self.id
     }
 
-    /// The container's display name.
+    /// The resource's display name.
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -167,14 +210,28 @@ impl Detail {
         self.session
     }
 
+    /// Whether the Kubernetes YAML gets a Service.
+    pub const fn service(&self) -> bool {
+        self.service
+    }
+
     /// Where the log stream stands.
     pub const fn log_state(&self) -> &LogState {
         &self.log_state
     }
 
-    /// Where the `inspect` fetch stands.
-    pub const fn inspect(&self) -> &Inspect {
-        &self.inspect
+    /// What is searched for, and whether it is still being typed.
+    #[must_use]
+    pub fn search(&self) -> (&str, bool) {
+        (&self.needle, self.searching)
+    }
+
+    /// Where the text of the tab showing stands.
+    #[must_use]
+    pub fn text(&self) -> &Inspect {
+        self.texts
+            .get(&self.tab)
+            .map_or(&Inspect::Loading, |(text, _)| text)
     }
 
     /// Whether the log view is pinned to the newest output.
@@ -196,6 +253,73 @@ impl Detail {
         self.logs.len()
     }
 
+    /// The lines of the tab showing.
+    fn lines(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        if self.tab == Tab::Logs {
+            return Box::new(self.logs.iter().map(String::as_str));
+        }
+        match self.text() {
+            Inspect::Ready(lines) => Box::new(lines.iter().map(String::as_str)),
+            Inspect::Loading | Inspect::Failed(_) => Box::new(std::iter::empty()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        if self.tab == Tab::Logs {
+            return self.logs.len();
+        }
+        match self.text() {
+            Inspect::Ready(lines) => lines.len(),
+            Inspect::Loading | Inspect::Failed(_) => 0,
+        }
+    }
+
+    /// The first line in the window.
+    fn top(&self) -> usize {
+        if self.tab == Tab::Logs {
+            self.logs
+                .len()
+                .saturating_sub(self.from_bottom)
+                .saturating_sub(self.rows())
+        } else {
+            self.texts.get(&self.tab).map_or(0, |(_, top)| *top)
+        }
+    }
+
+    /// Everything in the tab showing, to copy or save.
+    #[must_use]
+    pub fn whole_text(&self) -> String {
+        let mut out = String::new();
+        for line in self.lines() {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// What to call a file with the text of the tab showing.
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        let name: String = self
+            .name
+            .chars()
+            .map(|letter| {
+                if letter.is_alphanumeric() || matches!(letter, '-' | '_' | '.') {
+                    letter
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        match self.tab {
+            Tab::Kube => format!("{name}.yaml"),
+            Tab::Logs => format!("{name}.log"),
+            Tab::Inspect if self.resource != Resource::Kube => format!("{name}.json"),
+            Tab::Inspect if self.inspect_label == "YAML" => format!("{name}.yaml"),
+            Tab::Summary | Tab::Processes | Tab::History | Tab::Inspect => format!("{name}.txt"),
+        }
+    }
+
     /// The log lines shown in a window of `rows` lines.
     pub fn visible_logs(&self, rows: usize) -> Vec<&str> {
         let end = self.logs.len().saturating_sub(self.from_bottom);
@@ -208,17 +332,9 @@ impl Detail {
             .collect()
     }
 
-    /// The `inspect` lines shown in a window of `rows` lines.
-    pub fn visible_inspect(&self, rows: usize) -> Vec<&str> {
-        match &self.inspect {
-            Inspect::Ready(lines) => lines
-                .iter()
-                .skip(self.inspect_top)
-                .take(rows)
-                .map(String::as_str)
-                .collect(),
-            Inspect::Loading | Inspect::Failed(_) => Vec::new(),
-        }
+    /// The lines of the text tab showing that are in a window of `rows` lines.
+    pub fn visible_text(&self, rows: usize) -> Vec<&str> {
+        self.lines().skip(self.top()).take(rows).collect()
     }
 
     /// Append streamed output, splitting it into lines.
@@ -234,6 +350,9 @@ impl Detail {
         }
         while self.logs.len() > MAX_LOG_LINES {
             self.logs.pop_front();
+            if self.tab == Tab::Logs {
+                self.found = self.found.and_then(|line| line.checked_sub(1));
+            }
         }
         // Keep the lines the reader scrolled to in place instead of letting them slide away.
         if self.from_bottom > 0 {
@@ -248,16 +367,26 @@ impl Detail {
             let rest = std::mem::take(&mut self.partial);
             self.push_logs(&format!("{rest}\n"));
         }
+        // The reason can be long: as the last lines it can be scrolled, searched and copied.
+        if let Some(error) = &error {
+            self.push_logs(&format!("{}\n", error.trim_end()));
+        }
         self.log_state = LogState::Ended(error);
     }
 
-    /// Store the answer to the `inspect` request.
-    pub fn set_inspect(&mut self, result: Result<String, String>) {
-        self.inspect = match result {
+    /// Store the text of a tab. What is being read stays where it is when the text is renewed.
+    pub fn set_text(&mut self, tab: Tab, result: Result<String, String>) {
+        let text = match result {
             Ok(text) => Inspect::Ready(text.lines().map(sanitize).collect()),
             Err(error) => Inspect::Failed(error),
         };
-        self.inspect_top = 0;
+        let len = match &text {
+            Inspect::Ready(lines) => lines.len(),
+            Inspect::Loading | Inspect::Failed(_) => 0,
+        };
+        let last = self.max_scroll(len);
+        let top = self.texts.get(&tab).map_or(0, |(_, top)| *top).min(last);
+        self.texts.insert(tab, (text, top));
     }
 
     /// The most lines that can scroll out of a window of the current height.
@@ -269,69 +398,164 @@ impl Detail {
         self.from_bottom = self.from_bottom.min(self.max_scroll(self.logs.len()));
     }
 
-    const fn inspect_len(&self) -> usize {
-        match &self.inspect {
-            Inspect::Ready(lines) => lines.len(),
-            Inspect::Loading | Inspect::Failed(_) => 0,
+    /// Make `top` the first visible line, or as close to it as the text allows.
+    fn scroll_to(&mut self, top: usize) {
+        let last = self.max_scroll(self.len());
+        let top = top.min(last);
+        if self.tab == Tab::Logs {
+            self.from_bottom = last.saturating_sub(top);
+        } else if let Some((_, first)) = self.texts.get_mut(&self.tab) {
+            *first = top;
         }
     }
 
     /// Move the window `amount` lines towards the start (`up`) or end of the text.
     fn scroll(&mut self, up: bool, amount: usize) {
-        match self.tab {
-            Tab::Logs => {
-                self.from_bottom = if up {
-                    self.from_bottom.saturating_add(amount)
-                } else {
-                    self.from_bottom.saturating_sub(amount)
-                };
-                self.clamp_logs();
-            }
-            Tab::Inspect => {
-                self.inspect_top = if up {
-                    self.inspect_top.saturating_sub(amount)
-                } else {
-                    self.inspect_top.saturating_add(amount)
-                }
-                .min(self.max_scroll(self.inspect_len()));
-            }
+        let top = self.top();
+        self.scroll_to(if up {
+            top.saturating_sub(amount)
+        } else {
+            top.saturating_add(amount)
+        });
+    }
+
+    /// Go to the next line (or previous one) that contains the needle, wrapping around.
+    fn find(&mut self, forward: bool) {
+        let needle = self.needle.to_lowercase();
+        if needle.is_empty() {
+            return;
+        }
+        let hits: Vec<usize> = self
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect();
+        let from = self.found;
+        let top = self.top();
+        let hit = if forward {
+            hits.iter()
+                .find(|hit| from.map_or(**hit >= top, |last| **hit > last))
+                .or_else(|| hits.first())
+        } else {
+            hits.iter()
+                .rev()
+                .find(|hit| from.map_or(**hit < top, |last| **hit < last))
+                .or_else(|| hits.last())
+        };
+        self.found = hit.copied();
+        if let Some(hit) = self.found {
+            // Leave a few lines above it for context.
+            self.scroll_to(hit.saturating_sub(self.rows().checked_div(3).unwrap_or(0)));
         }
     }
 
-    fn jump(&mut self, to_start: bool) {
-        let far = usize::MAX;
-        match (self.tab, to_start) {
-            (Tab::Logs, true) => {
-                self.from_bottom = far;
-                self.clamp_logs();
+    /// Whether there is something to search for that the tab does not contain.
+    #[must_use]
+    pub const fn nothing_found(&self) -> bool {
+        !self.needle.is_empty() && self.found.is_none()
+    }
+
+    /// Insert pasted text into the search.
+    pub fn paste(&mut self, text: &str) {
+        if self.searching {
+            self.needle
+                .extend(text.chars().filter(|letter| !letter.is_control()));
+        }
+    }
+
+    fn show(&mut self, tab: Tab) -> DetailKey {
+        if tab == self.tab || !Tab::of(self.resource).contains(&tab) {
+            return DetailKey::Handled;
+        }
+        self.tab = tab;
+        self.found = None;
+        DetailKey::Changed
+    }
+
+    fn show_neighbour(&mut self, forward: bool) -> DetailKey {
+        let tabs = Tab::of(self.resource);
+        let at = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        let next = if forward {
+            tabs.get(at.saturating_add(1)).or_else(|| tabs.first())
+        } else {
+            at.checked_sub(1)
+                .and_then(|before| tabs.get(before))
+                .or_else(|| tabs.last())
+        };
+        next.map_or(DetailKey::Handled, |tab| self.show(*tab))
+    }
+
+    fn searching_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => {
+                self.searching = false;
+                self.found = None;
+                self.find(true);
             }
-            (Tab::Logs, false) => self.from_bottom = 0,
-            (Tab::Inspect, true) => self.inspect_top = 0,
-            (Tab::Inspect, false) => {
-                self.inspect_top = self.max_scroll(self.inspect_len());
+            KeyCode::Esc => {
+                self.searching = false;
+                self.needle.clear();
+                self.found = None;
             }
+            KeyCode::Backspace => {
+                self.needle.pop();
+            }
+            KeyCode::Char(typed) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.needle.push(typed);
+            }
+            _ => {}
         }
     }
 
     /// Handle one key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> DetailKey {
+        if self.searching {
+            self.searching_key(key);
+            return DetailKey::Handled;
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return DetailKey::Handled;
         }
         let page = self.rows().saturating_sub(1).max(MIN_PAGE);
         match key.code {
+            KeyCode::Esc if !self.needle.is_empty() => {
+                self.needle.clear();
+                self.found = None;
+            }
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => return DetailKey::Close,
-            KeyCode::Tab | KeyCode::BackTab if self.has_logs() => self.tab = self.tab.other(),
-            KeyCode::Char('l') if self.has_logs() => self.tab = Tab::Logs,
-            KeyCode::Char('i') => self.tab = Tab::Inspect,
+            KeyCode::Tab | KeyCode::Right => return self.show_neighbour(true),
+            KeyCode::BackTab | KeyCode::Left => return self.show_neighbour(false),
+            KeyCode::Char('v') => return self.show(Tab::Summary),
+            KeyCode::Char('l') => return self.show(Tab::Logs),
+            KeyCode::Char('u') => return self.show(Tab::Processes),
+            KeyCode::Char('h') => return self.show(Tab::History),
+            KeyCode::Char('y') => return self.show(Tab::Kube),
+            KeyCode::Char('i') => return self.show(Tab::Inspect),
+            KeyCode::Char('S') if self.tab == Tab::Kube => {
+                self.service = !self.service;
+                return DetailKey::Changed;
+            }
+            KeyCode::Char('c') if self.len() > 0 => return DetailKey::Copy,
+            KeyCode::Char('w') if self.len() > 0 => return DetailKey::Save,
+            KeyCode::Char('/') => {
+                self.needle.clear();
+                self.found = None;
+                self.searching = true;
+            }
+            KeyCode::Char('n') => self.find(true),
+            KeyCode::Char('N') => self.find(false),
             KeyCode::Up | KeyCode::Char('k') => self.scroll(true, 1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll(false, 1),
             KeyCode::PageUp => self.scroll(true, page),
             KeyCode::PageDown | KeyCode::Char(' ') => self.scroll(false, page),
-            KeyCode::Home | KeyCode::Char('g') => self.jump(true),
-            KeyCode::End | KeyCode::Char('G') => self.jump(false),
+            KeyCode::Home | KeyCode::Char('g') => self.scroll_to(0),
+            KeyCode::End | KeyCode::Char('G') => self.scroll_to(usize::MAX),
             KeyCode::Char('f') if self.has_logs() => {
-                self.tab = Tab::Logs;
+                if self.tab != Tab::Logs {
+                    self.from_bottom = 0;
+                    return self.show(Tab::Logs);
+                }
                 self.from_bottom = usize::from(self.following());
                 self.clamp_logs();
             }
@@ -528,76 +752,143 @@ mod tests {
     }
 
     #[test]
-    fn inspect_scrolls_from_the_top() {
+    fn text_scrolls_from_the_top_and_stays_put_when_renewed() {
         let mut detail = detail(Tab::Inspect);
-        assert_eq!(
-            *detail.inspect(),
-            Inspect::Loading,
-            "waiting for the engine"
-        );
-        let json: Vec<String> = (0..12).map(|row| format!("row {row}\n")).collect();
-        detail.set_inspect(Ok(json.concat()));
-        assert_eq!(
-            detail.visible_inspect(2),
-            ["row 0", "row 1"],
-            "starts at the top"
-        );
+        assert_eq!(*detail.text(), Inspect::Loading, "waiting for the engine");
+        detail.set_text(Tab::Inspect, Ok(numbered(12)));
+        assert_eq!(detail.visible_text(2), ["line 0", "line 1"], "at the top");
         detail.handle_key(key(KeyCode::Down));
-        assert_eq!(
-            detail.visible_inspect(2),
-            ["row 1", "row 2"],
-            "down moves the window"
-        );
+        assert_eq!(detail.visible_text(2), ["line 1", "line 2"], "one down");
+        detail.set_text(Tab::Inspect, Ok(numbered(13)));
+        assert_eq!(detail.visible_text(1), ["line 1"], "renewing does not jump");
         detail.handle_key(key(KeyCode::Char('G')));
-        assert_eq!(detail.visible_inspect(5).len(), 5, "G fills the last page");
-        assert_eq!(
-            detail.visible_inspect(5).last().copied(),
-            Some("row 11"),
-            "ends on the last row"
-        );
+        assert_eq!(detail.visible_text(5).len(), 5, "G fills the last page");
+        assert_eq!(detail.visible_text(5).last().copied(), Some("line 12"));
         detail.handle_key(key(KeyCode::Char('g')));
-        assert_eq!(detail.visible_inspect(1), ["row 0"], "g returns to the top");
+        assert_eq!(detail.visible_text(1), ["line 0"], "g returns to the top");
     }
 
     #[test]
-    fn inspect_failures_are_kept() {
+    fn failures_are_kept() {
         let mut detail = detail(Tab::Inspect);
-        detail.set_inspect(Err("no such container".to_owned()));
+        detail.set_text(Tab::Inspect, Err("no such container".to_owned()));
         assert_eq!(
-            *detail.inspect(),
-            Inspect::Failed("no such container".to_owned()),
-            "error shown instead of text"
+            *detail.text(),
+            Inspect::Failed("no such container".to_owned())
         );
-        assert!(detail.visible_inspect(5).is_empty(), "nothing to scroll");
+        assert!(detail.visible_text(5).is_empty(), "nothing to scroll");
+        assert_eq!(
+            detail.handle_key(key(KeyCode::Char('c'))),
+            DetailKey::Handled,
+            "nor to copy"
+        );
     }
 
     #[test]
-    fn resources_other_than_containers_only_have_inspect() {
-        for resource in [Resource::Pod, Resource::Volume, Resource::Network] {
-            let mut detail = Detail::new(resource, "id".to_owned(), "x".to_owned(), Tab::Logs, 0);
-            assert!(!detail.has_logs(), "{resource:?} has no logs");
-            assert_eq!(detail.tab(), Tab::Inspect, "{resource:?} opens on inspect");
-            for code in [
-                KeyCode::Tab,
-                KeyCode::BackTab,
-                KeyCode::Char('l'),
-                KeyCode::Char('f'),
-            ] {
-                detail.handle_key(key(code));
-                assert_eq!(detail.tab(), Tab::Inspect, "{code:?} cannot leave inspect");
+    fn every_resource_has_its_own_tabs() {
+        for resource in [
+            Resource::Container,
+            Resource::Pod,
+            Resource::Image,
+            Resource::Volume,
+            Resource::Network,
+            Resource::Kube,
+            Resource::Task,
+        ] {
+            let tabs = Tab::of(resource);
+            let first = tabs.first().copied().expect("a tab");
+            let mut detail = Detail::new(resource, "id".to_owned(), "x".to_owned(), first, 0);
+            for expected in tabs.iter().skip(1).chain(tabs.iter().take(1)) {
+                detail.handle_key(key(KeyCode::Tab));
+                assert_eq!(detail.tab(), *expected, "{resource:?}");
             }
+            detail.handle_key(key(KeyCode::BackTab));
+            assert_eq!(Some(detail.tab()), tabs.last().copied(), "{resource:?}");
         }
+        let opened = Detail::new(
+            Resource::Volume,
+            "v".to_owned(),
+            "v".to_owned(),
+            Tab::Logs,
+            0,
+        );
+        assert_eq!(opened.tab(), Tab::Summary, "volumes have no logs");
     }
 
     #[test]
-    fn tabs_switch_by_key() {
+    fn tabs_switch_by_key_and_say_so() {
         let mut detail = detail(Tab::Logs);
-        detail.handle_key(key(KeyCode::Tab));
-        assert_eq!(detail.tab(), Tab::Inspect, "tab toggles");
-        detail.handle_key(key(KeyCode::Char('l')));
-        assert_eq!(detail.tab(), Tab::Logs, "l is logs");
-        detail.handle_key(key(KeyCode::Char('i')));
-        assert_eq!(detail.tab(), Tab::Inspect, "i is inspect");
+        for (pressed, tab) in [
+            ('i', Tab::Inspect),
+            ('v', Tab::Summary),
+            ('u', Tab::Processes),
+            ('y', Tab::Kube),
+            ('l', Tab::Logs),
+        ] {
+            assert_eq!(
+                detail.handle_key(key(KeyCode::Char(pressed))),
+                DetailKey::Changed
+            );
+            assert_eq!(detail.tab(), tab);
+        }
+        assert_eq!(
+            detail.handle_key(key(KeyCode::Char('h'))),
+            DetailKey::Handled,
+            "containers have no history"
+        );
+        detail.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(
+            detail.handle_key(key(KeyCode::Char('S'))),
+            DetailKey::Changed
+        );
+        assert!(detail.service(), "the YAML is made again, with a Service");
+    }
+
+    #[test]
+    fn searching_goes_from_match_to_match_and_around() {
+        let mut detail = detail(Tab::Logs);
+        detail.push_logs(&numbered(40));
+        let press = |detail: &mut Detail, text: &str| {
+            for typed in text.chars() {
+                detail.handle_key(key(KeyCode::Char(typed)));
+            }
+        };
+        press(&mut detail, "g/LINE 2q");
+        assert_eq!(detail.search(), ("LINE 2q", true), "q is text here");
+        detail.handle_key(key(KeyCode::Backspace));
+        detail.handle_key(key(KeyCode::Enter));
+        // Two lines of context above the match: 5 rows / 3.
+        assert_eq!(detail.visible_logs(5).get(1).copied(), Some("line 2"));
+        press(&mut detail, "n");
+        assert_eq!(detail.visible_logs(5).get(1).copied(), Some("line 20"));
+        press(&mut detail, "NN");
+        assert_eq!(detail.visible_logs(5).get(1).copied(), Some("line 29"));
+        press(&mut detail, "/nowhere");
+        detail.handle_key(key(KeyCode::Enter));
+        assert!(detail.nothing_found());
+        assert_eq!(detail.handle_key(key(KeyCode::Esc)), DetailKey::Handled);
+        assert!(!detail.nothing_found(), "Esc ends the search first");
+        assert_eq!(detail.handle_key(key(KeyCode::Esc)), DetailKey::Close);
+    }
+
+    #[test]
+    fn the_text_can_be_copied_and_saved_under_a_fitting_name() {
+        let mut detail = detail(Tab::Logs);
+        detail.push_logs("a\nb\n");
+        assert_eq!(detail.handle_key(key(KeyCode::Char('c'))), DetailKey::Copy);
+        assert_eq!(detail.handle_key(key(KeyCode::Char('w'))), DetailKey::Save);
+        assert_eq!(detail.whole_text(), "a\nb\n");
+        assert_eq!(detail.file_name(), "web.log");
+        detail.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(detail.file_name(), "web.yaml");
+        let odd = Detail::new(
+            Resource::Image,
+            String::new(),
+            "a/b:1".to_owned(),
+            Tab::Inspect,
+            0,
+        );
+        assert_eq!(odd.file_name(), "a-b-1.json", "no folders in a file name");
     }
 
     #[test]

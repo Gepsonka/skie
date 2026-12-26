@@ -140,7 +140,7 @@ fn podman_within<S: AsRef<str>>(args: &[S], limit: Option<Duration>) -> Result<S
     let out = match limit {
         None => cmd.output()?,
         Some(limit) => output_within(&mut cmd, limit)?.ok_or_else(|| Error::Command {
-            command: args.join(" "),
+            command: format!("podman {}", args.join(" ")),
             stderr: format!("it did not finish within {} seconds", limit.as_secs()),
         })?,
     };
@@ -148,7 +148,7 @@ fn podman_within<S: AsRef<str>>(args: &[S], limit: Option<Duration>) -> Result<S
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(Error::Command {
-            command: args.join(" "),
+            command: format!("podman {}", args.join(" ")),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
     }
@@ -437,7 +437,7 @@ pub fn validate_name(name: &str) -> std::result::Result<(), String> {
 /// carries its stderr).
 pub fn create_machine(spec: &MachineSpec) -> Result<()> {
     spec.validate().map_err(|stderr| Error::Command {
-        command: "machine init".into(),
+        command: "podman machine init".into(),
         stderr,
     })?;
     podman(&spec.init_args()).map(|_| ())
@@ -462,7 +462,7 @@ pub fn remove_machine(name: &str) -> Result<()> {
 /// carries its stderr).
 pub fn set_machine_resources(name: &str, res: &MachineResources) -> Result<()> {
     res.validate().map_err(|stderr| Error::Command {
-        command: "machine set".into(),
+        command: "podman machine set".into(),
         stderr,
     })?;
     podman(&res.set_args(name)).map(|_| ())

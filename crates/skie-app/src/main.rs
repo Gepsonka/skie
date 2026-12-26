@@ -26,7 +26,6 @@ mod engine;
 mod ext_page;
 mod extensions;
 mod fmt;
-mod forms;
 #[cfg(test)]
 mod gpui_tests;
 mod image_detail;
@@ -73,6 +72,7 @@ use gpui::{
     prelude::*, px, size,
 };
 use gpui_component::Root;
+use skie_podman::input as forms;
 
 use crate::{
     app::Skie,

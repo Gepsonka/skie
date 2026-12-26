@@ -36,7 +36,7 @@ pub enum ProjectStatus {
     Stopped,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposeProject {
     pub name: String,
     pub working_dir: Option<String>,

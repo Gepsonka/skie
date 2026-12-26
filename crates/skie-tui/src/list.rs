@@ -5,11 +5,26 @@
 //! tested without a terminal or an engine.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::detail::Tab;
 use crate::engine::{Command, Resource};
 use crate::forms::FormKind;
+use crate::picker::Picker;
+
+/// What a row is sorted by in one column.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SortKey {
+    /// Alphabetically, ignoring case.
+    Text(String),
+    /// By number: a size or a time.
+    Number(i64),
+    /// By the number the page set for the row's id with [`ListState::set_weights`].
+    Weight,
+}
 
 /// What a list page needs to know about one of its rows.
 pub trait Row {
@@ -20,7 +35,23 @@ pub trait Row {
     fn label(&self) -> String;
     /// Whether the row matches the filter. `needle` is lowercase and never empty.
     fn matches(&self, needle: &str) -> bool;
+    /// What the rows can be sorted by; the first is the order they start in.
+    #[must_use]
+    fn sort_columns() -> &'static [&'static str]
+    where
+        Self: Sized,
+    {
+        &["name"]
+    }
+    /// The row's place in the order of `column`, a position in [`Row::sort_columns`].
+    fn sort_key(&self, column: usize) -> SortKey {
+        let _ = column;
+        SortKey::Text(self.label().to_lowercase())
+    }
 }
+
+/// Rows Page Up and Page Down move by.
+const PAGE: usize = 10;
 
 /// What the page is currently asking of the keyboard.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,6 +72,8 @@ pub enum Mode {
         /// The row's display name.
         name: String,
     },
+    /// Waiting for `y` before removing several marked rows, as (id, name) pairs.
+    ConfirmRemoveMarked(Vec<(String, String)>),
 }
 
 /// What the generic list handling made of a key press.
@@ -59,6 +92,8 @@ pub enum ListKey {
         /// The row's display name.
         name: String,
     },
+    /// The user confirmed removing several rows, as (id, name) pairs.
+    RemoveMarked(Vec<(String, String)>),
     /// The user confirmed pruning.
     Prune,
     /// The user submitted the text prompt.
@@ -74,6 +109,19 @@ pub enum PageKey {
     Handled,
     /// Consumed, and the engine should do something.
     Command(Command),
+    /// Consumed, and the engine should do these things, in order.
+    Commands(Vec<Command>),
+    /// Consumed; ask first, and do these things only on `y`.
+    Confirm {
+        /// What to ask, without the `(y/N)`.
+        question: String,
+        /// What to do on `y`.
+        commands: Vec<Command>,
+    },
+    /// Consumed; let the user choose.
+    Pick(Picker),
+    /// Consumed, but it cannot be done; says why.
+    Refused(String),
     /// Consumed; show some text fetched by `command` (YAML, describe, logs) in a viewer.
     Text {
         /// Identifies the answer; the viewer and the reply share it.
@@ -95,6 +143,8 @@ pub enum PageKey {
         id: String,
         /// Its display name.
         name: String,
+        /// Which tab to start on.
+        tab: Tab,
     },
 }
 
@@ -116,6 +166,11 @@ pub fn dispatch<T: Row>(
         ListKey::Handled | ListKey::Submitted(_) => PageKey::Handled,
         ListKey::Refresh => PageKey::Command(Command::Refresh),
         ListKey::Remove { id, name } => PageKey::Command(remove(id, name)),
+        ListKey::RemoveMarked(rows) => PageKey::Commands(
+            rows.into_iter()
+                .map(|(id, name)| remove(id, name))
+                .collect(),
+        ),
         ListKey::Prune => prune.map_or(PageKey::Handled, PageKey::Command),
         ListKey::Unhandled if key.modifiers.contains(KeyModifiers::CONTROL) => PageKey::Ignored,
         ListKey::Unhandled => own(list, key, all),
@@ -131,6 +186,13 @@ pub struct ListState {
     fallback: usize,
     filter: String,
     mode: Mode,
+    /// The ids of the rows marked for an action on several at once.
+    marked: BTreeSet<String>,
+    /// Position in [`Row::sort_columns`].
+    sort: usize,
+    descending: bool,
+    /// Numbers by row id, for sorting by something the rows do not know themselves.
+    weights: BTreeMap<String, i64>,
 }
 
 impl ListState {
@@ -153,8 +215,106 @@ impl ListState {
             .iter()
             .filter(|row| needle.is_empty() || row.matches(&needle))
             .collect();
-        rows.sort_by_cached_key(|row| row.label().to_lowercase());
+        let key = |row: &&T| {
+            let main = match row.sort_key(self.sort) {
+                SortKey::Weight => {
+                    SortKey::Number(self.weights.get(&*row.id()).copied().unwrap_or(-1))
+                }
+                other => other,
+            };
+            (main, row.label().to_lowercase())
+        };
+        if self.descending {
+            rows.sort_by_cached_key(|row| Reverse(key(row)));
+        } else {
+            rows.sort_by_cached_key(key);
+        }
         rows
+    }
+
+    /// Whether the row with this id is marked.
+    #[must_use]
+    pub fn is_marked(&self, id: &str) -> bool {
+        self.marked.contains(id)
+    }
+
+    /// How many rows are marked, including ones the filter hides.
+    #[must_use]
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
+    }
+
+    /// What the rows are sorted by and whether from last to first, when it is not the order they
+    /// start in.
+    #[must_use]
+    pub fn sorting<T: Row>(&self) -> Option<(&'static str, bool)> {
+        (self.sort > 0 || self.descending)
+            .then(|| T::sort_columns().get(self.sort).copied())
+            .flatten()
+            .map(|column| (column, self.descending))
+    }
+
+    /// The numbers [`SortKey::Weight`] sorts by, for each row id.
+    pub fn set_weights(&mut self, weights: BTreeMap<String, i64>) {
+        self.weights = weights;
+    }
+
+    /// The rows an action is about: the marked ones that still exist, else the selected one.
+    pub fn targets<'a, T: Row>(&self, all: &'a [T]) -> Vec<&'a T> {
+        let marked: Vec<&T> = self
+            .visible(all)
+            .into_iter()
+            .filter(|row| self.is_marked(&row.id()))
+            .collect();
+        if marked.is_empty() {
+            self.selected(all).into_iter().collect()
+        } else {
+            marked
+        }
+    }
+
+    fn toggle_mark<T: Row>(&mut self, all: &[T]) {
+        let Some(id) = self.selected(all).map(|row| row.id().into_owned()) else {
+            return;
+        };
+        if !self.marked.remove(&id) {
+            self.marked.insert(id);
+        }
+        self.move_by(all, true);
+    }
+
+    /// Mark every row the filter shows, or none if they all are already.
+    fn toggle_all<T: Row>(&mut self, all: &[T]) {
+        let ids: BTreeSet<String> = self
+            .visible(all)
+            .iter()
+            .map(|row| row.id().into_owned())
+            .collect();
+        if ids.is_subset(&self.marked) {
+            self.marked.clear();
+        } else {
+            self.marked.extend(ids);
+        }
+    }
+
+    fn sort_by_next<T: Row>(&mut self) {
+        let last = T::sort_columns().len().saturating_sub(1);
+        self.sort = if self.sort >= last {
+            0
+        } else {
+            self.sort.saturating_add(1)
+        };
+        self.descending = false;
+    }
+
+    /// Insert pasted text wherever text is being typed.
+    pub fn paste(&mut self, text: &str) {
+        let typed = text.chars().filter(|letter| !letter.is_control());
+        match &mut self.mode {
+            Mode::Filtering => self.filter.extend(typed),
+            Mode::Prompting(prompt) => prompt.extend(typed),
+            _ => {}
+        }
     }
 
     /// The row to highlight in `rows`, if there are any.
@@ -174,9 +334,24 @@ impl ListState {
         rows.get(index).copied()
     }
 
+    /// Move the cursor to the row with this id, showing it if the filter hides it.
+    pub fn select_id(&mut self, id: &str) {
+        self.filter.clear();
+        self.mode = Mode::Browsing;
+        self.selected_id = Some(id.to_owned());
+    }
+
     /// Ask for confirmation before removing the selected row.
     pub fn ask_remove<T: Row>(&mut self, all: &[T]) {
-        if let Some(row) = self.selected(all) {
+        let targets = self.targets(all);
+        if targets.len() > 1 {
+            self.mode = Mode::ConfirmRemoveMarked(
+                targets
+                    .into_iter()
+                    .map(|row| (row.id().into_owned(), row.label()))
+                    .collect(),
+            );
+        } else if let Some(row) = targets.first() {
             self.mode = Mode::ConfirmRemove {
                 id: row.id().into_owned(),
                 name: row.label(),
@@ -219,7 +394,9 @@ impl ListState {
         match &self.mode {
             Mode::Filtering => self.filtering_key(key),
             Mode::Prompting(_) => self.prompting_key(key),
-            Mode::ConfirmRemove { .. } | Mode::ConfirmPrune => self.confirm_key(key),
+            Mode::ConfirmRemove { .. } | Mode::ConfirmRemoveMarked(_) | Mode::ConfirmPrune => {
+                self.confirm_key(key)
+            }
             Mode::Browsing => self.browsing_key(key, all),
         }
     }
@@ -272,7 +449,14 @@ impl ListState {
             return ListKey::Handled;
         }
         match asked {
-            Mode::ConfirmRemove { id, name } => ListKey::Remove { id, name },
+            Mode::ConfirmRemove { id, name } => {
+                self.marked.remove(&id);
+                ListKey::Remove { id, name }
+            }
+            Mode::ConfirmRemoveMarked(rows) => {
+                self.marked.clear();
+                ListKey::RemoveMarked(rows)
+            }
             Mode::ConfirmPrune => ListKey::Prune,
             Mode::Browsing | Mode::Filtering | Mode::Prompting(_) => ListKey::Handled,
         }
@@ -280,9 +464,19 @@ impl ListState {
 
     fn browsing_key<T: Row>(&mut self, key: KeyEvent, all: &[T]) -> ListKey {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('a') {
+                self.toggle_all(all);
+                return ListKey::Handled;
+            }
             return ListKey::Unhandled;
         }
         match key.code {
+            KeyCode::PageDown => (0..PAGE).for_each(|_| self.move_by(all, true)),
+            KeyCode::PageUp => (0..PAGE).for_each(|_| self.move_by(all, false)),
+            KeyCode::Char(' ') => self.toggle_mark(all),
+            KeyCode::Char('S') => self.sort_by_next::<T>(),
+            KeyCode::Char('O') => self.descending = !self.descending,
+            KeyCode::Esc if !self.marked.is_empty() => self.marked.clear(),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(all, true),
             KeyCode::Up | KeyCode::Char('k') => self.move_by(all, false),
             KeyCode::Home | KeyCode::Char('g') => {
@@ -299,6 +493,30 @@ impl ListState {
             _ => return ListKey::Unhandled,
         }
         ListKey::Handled
+    }
+}
+
+/// The commands for the marked rows (or the selected one) that `applies` to, or why there are
+/// none.
+pub fn each<R: Row>(
+    list: &ListState,
+    all: &[R],
+    applies: impl Fn(&R) -> bool,
+    refusal: &str,
+    command: impl Fn(&R) -> Command,
+) -> PageKey {
+    let targets = list.targets(all);
+    let mut commands: Vec<Command> = targets
+        .iter()
+        .filter(|row| applies(row))
+        .map(|row| command(row))
+        .collect();
+    match (commands.len(), targets.as_slice()) {
+        (_, []) => PageKey::Handled,
+        (0, [one]) => PageKey::Refused(format!("{} {refusal}", one.label())),
+        (0, _) => PageKey::Refused(format!("None of them: each {refusal}")),
+        (1, _) => commands.pop().map_or(PageKey::Handled, PageKey::Command),
+        _ => PageKey::Commands(commands),
     }
 }
 

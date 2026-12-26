@@ -1,4 +1,4 @@
-//! The container detail view: a tabbed, scrollable log or `inspect` viewer.
+//! The detail view: tabs of logs and other scrollable texts about one thing.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -14,13 +14,14 @@ pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
     // Scroll limits depend on how much fits; tell the state before it handles the next key.
     detail.note_viewport(usize::from(inner.height));
     let rows = usize::from(inner.height);
+    let (needle, _) = detail.search();
 
     let paragraph = match detail.tab() {
         Tab::Logs => {
             let mut lines: Vec<Line<'_>> = detail
                 .visible_logs(rows)
                 .into_iter()
-                .map(Line::from)
+                .map(|line| marked(line, needle))
                 .collect();
             if lines.is_empty() {
                 lines.push(Line::styled(
@@ -33,16 +34,16 @@ pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
             }
             Paragraph::new(lines)
         }
-        Tab::Inspect => match detail.inspect() {
+        _ => match detail.text() {
             Inspect::Loading => Paragraph::new("Loading…").alignment(Alignment::Center),
             Inspect::Failed(error) => {
                 Paragraph::new(Span::styled(error.clone(), Style::new().fg(Color::Red)))
             }
             Inspect::Ready(_) => Paragraph::new(
                 detail
-                    .visible_inspect(rows)
+                    .visible_text(rows)
                     .into_iter()
-                    .map(Line::from)
+                    .map(|line| marked(line, needle))
                     .collect::<Vec<_>>(),
             ),
         },
@@ -50,65 +51,73 @@ pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(paragraph.block(block), area);
 }
 
-/// ` web · [Logs] Inspect · following `, or ` pod web · Inspect ` for resources without logs.
+/// The line with what is searched for highlighted.
+fn marked<'a>(line: &'a str, needle: &str) -> Line<'a> {
+    let lower = line.to_lowercase();
+    // Lowercasing can change where characters are; then the line is shown without marks.
+    if needle.is_empty() || lower.len() != line.len() {
+        return Line::from(line);
+    }
+    let needle = needle.to_lowercase();
+    let mut spans = Vec::new();
+    let mut rest = line;
+    let mut at = 0_usize;
+    while let Some(found) = lower.get(at..).and_then(|left| left.find(&needle))
+        && let Some((before, from)) = rest.split_at_checked(found)
+        && let Some((hit, after)) = from.split_at_checked(needle.len())
+    {
+        spans.push(Span::raw(before));
+        spans.push(Span::styled(
+            hit,
+            Style::new().fg(Color::Black).bg(Color::Yellow),
+        ));
+        rest = after;
+        at = at.saturating_add(found).saturating_add(needle.len());
+    }
+    spans.push(Span::raw(rest));
+    Line::from(spans)
+}
+
+/// ` container web · Summary [Logs] Processes … · following `.
 fn title(detail: &Detail) -> Line<'static> {
-    let tab = |tab: Tab| {
-        let title = if tab == Tab::Inspect {
-            detail.inspect_label()
-        } else {
-            tab.title()
-        };
-        if tab == detail.tab() {
+    let mut spans = vec![Span::raw(format!(
+        " {} {} ·",
+        detail.resource().noun(),
+        detail.name()
+    ))];
+    for tab in Tab::of(detail.resource()) {
+        let title = detail.tab_title(*tab);
+        spans.push(Span::raw(" "));
+        spans.push(if *tab == detail.tab() {
             Span::styled(
                 format!("[{title}]"),
                 Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
             )
         } else {
             Span::raw(title)
-        }
-    };
-    // Only containers have logs, so for anything else the title names the kind and has one tab.
-    let mut spans = if detail.has_logs() {
-        vec![
-            Span::raw(format!(" {} · ", detail.name())),
-            tab(Tab::Logs),
-            Span::raw(" "),
-            tab(Tab::Inspect),
-        ]
-    } else {
-        vec![
-            Span::raw(format!(
-                " {} {} · ",
-                detail.resource().noun(),
-                detail.name()
-            )),
-            tab(Tab::Inspect),
-        ]
-    };
+        });
+    }
     if detail.tab() == Tab::Logs {
         let state = match detail.log_state() {
             LogState::Streaming if detail.following() => " · following",
             LogState::Streaming => " · paused (G to follow)",
             LogState::Ended(None) => " · log ended",
-            LogState::Ended(Some(_)) => " · log failed",
+            LogState::Ended(Some(_)) => " · failed",
         };
-        spans.push(Span::raw(state));
-        if let LogState::Ended(Some(error)) = detail.log_state() {
-            spans.push(Span::styled(
-                format!(": {error}"),
-                Style::new().fg(Color::Red),
-            ));
-        }
+        let style = match detail.log_state() {
+            LogState::Ended(Some(_)) => Style::new().fg(Color::Red),
+            LogState::Streaming | LogState::Ended(None) => Style::new(),
+        };
+        spans.push(Span::styled(state, style));
+    }
+    if detail.tab() == Tab::Kube && detail.service() {
+        spans.push(Span::raw(" · with a Service"));
+    }
+    let (needle, typing) = detail.search();
+    if typing || !needle.is_empty() {
+        let cursor = if typing { "█" } else { "" };
+        spans.push(Span::raw(format!(" · /{needle}{cursor}")));
     }
     spans.push(Span::raw(" "));
     Line::from(spans)
-}
-
-/// The key hint line for the detail view of `detail`.
-pub(super) const fn help(detail: &Detail) -> &'static str {
-    if detail.has_logs() {
-        " j/k: scroll   PgUp/PgDn   g/G: top/bottom   f: follow   Tab: logs/inspect   q/Esc: back "
-    } else {
-        " j/k: scroll   PgUp/PgDn   g/G: top/bottom   q/Esc: back "
-    }
 }

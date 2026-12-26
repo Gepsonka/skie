@@ -32,17 +32,23 @@ pub(super) struct Spec<'a, T> {
 }
 
 /// The state being drawn.
-pub(super) struct Data<'a, T> {
+struct Data<'a, T> {
     /// Prompt state.
-    pub mode: &'a Mode,
+    mode: &'a Mode,
     /// Filter text.
-    pub filter: &'a str,
+    filter: &'a str,
     /// The rows that passed the filter, in display order.
-    pub rows: &'a [&'a T],
+    rows: &'a [&'a T],
     /// The highlighted row.
-    pub selected: Option<usize>,
+    selected: Option<usize>,
     /// How many rows there are before filtering.
-    pub total: usize,
+    total: usize,
+    /// How many rows are marked.
+    marked: usize,
+    /// Whether the row at this position in `rows` is marked.
+    is_marked: &'a dyn Fn(&T) -> bool,
+    /// What the rows are sorted by, and whether the other way around, if it is not as usual.
+    sorting: Option<(&'static str, bool)>,
 }
 
 /// Draw a page whose state is a plain [`ListState`].
@@ -60,22 +66,33 @@ pub(super) fn render_list<T: ListRow>(
         selected: list.selected_index(&rows),
         rows: &rows,
         total: all.len(),
+        marked: list.marked_count(),
+        is_marked: &|row| list.is_marked(&row.id()),
+        sorting: list.sorting::<T>(),
     };
     render(frame, area, spec, &data);
 }
 
-pub(super) fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, data: &Data<'_, T>) {
+fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, data: &Data<'_, T>) {
     let filter = match data.mode {
         Mode::Filtering => format!("/{}█ ", data.filter),
         _ if data.filter.is_empty() => String::new(),
         _ => format!("/{} ", data.filter),
     };
-    let block = Block::bordered().title(format!(
-        " {} ({}/{}) {filter}",
-        spec.title,
-        data.rows.len(),
-        data.total
-    ));
+    let mut title = if data.rows.len() == data.total {
+        format!(" {} ({}) ", spec.title, data.total)
+    } else {
+        format!(" {} ({}/{}) ", spec.title, data.rows.len(), data.total)
+    };
+    if data.marked > 0 {
+        title = format!("{title}{} marked ", data.marked);
+    }
+    if let Some((column, descending)) = data.sorting {
+        let arrow = if descending { "↓" } else { "↑" };
+        title = format!("{title}by {column} {arrow} ");
+    }
+    title.push_str(&filter);
+    let block = Block::bordered().title(title);
 
     if data.rows.is_empty() {
         let text = if data.total == 0 {
@@ -90,10 +107,31 @@ pub(super) fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, d
             area,
         );
     } else {
-        let header = Row::new(spec.header.iter().copied())
-            .style(Style::new().add_modifier(Modifier::BOLD | Modifier::DIM));
-        let body = data.rows.iter().map(|row| Row::new((spec.cells)(row)));
-        let table = Table::new(body, spec.widths.iter().copied())
+        // Marks have a column of their own while there are any: color alone is not enough.
+        let marks = usize::from(data.marked > 0);
+        let header = Row::new(
+            vec![""; marks]
+                .into_iter()
+                .chain(spec.header.iter().copied()),
+        )
+        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::DIM));
+        let body = data.rows.iter().map(|row| {
+            let (mark, style) = if (data.is_marked)(row) {
+                let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+                ("✓", style)
+            } else {
+                ("", Style::new())
+            };
+            let mut cells = (spec.cells)(row);
+            if marks > 0 {
+                cells.insert(0, Cell::from(mark));
+            }
+            Row::new(cells).style(style)
+        });
+        let widths = vec![Constraint::Length(1); marks]
+            .into_iter()
+            .chain(spec.widths.iter().copied());
+        let table = Table::new(body, widths)
             .header(header)
             .block(block)
             .highlight_symbol("▶ ")
@@ -107,6 +145,10 @@ pub(super) fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, d
         Mode::ConfirmRemove { name, .. } => popup(frame, area, (spec.confirm)(name), Color::Red),
         Mode::Prompting(text) => {
             popup(frame, area, format!("{} {text}█", spec.prompt), Color::Cyan);
+        }
+        Mode::ConfirmRemoveMarked(rows) => {
+            let question = format!("Remove {} {}? (y/N)", rows.len(), spec.noun);
+            popup(frame, area, question, Color::Red);
         }
         Mode::Browsing | Mode::Filtering => {}
     }

@@ -1,0 +1,96 @@
+//! What the pages show besides the engine's lists: read when a page asks for it, on a thread of
+//! its own.
+
+use std::path::PathBuf;
+
+use skie_podman::diagnostics::{Diagnosis, diagnose};
+use skie_podman::docker_compat::{self, Compat};
+use skie_podman::registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult};
+use skie_podman::{Client, DiskUsage};
+
+use crate::ops::NOT_CONNECTED;
+
+/// Search results asked for.
+const SEARCH_LIMIT: u32 = 40;
+
+/// Something to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Load {
+    /// The registries Skie keeps a login for.
+    Registries,
+    /// Images in a registry.
+    Search {
+        /// Where to look.
+        registry: SearchRegistry,
+        /// What for.
+        query: String,
+    },
+    /// What images, containers and volumes take up.
+    Disk,
+    /// Who answers `docker` commands.
+    Docker,
+    /// Every step of the way to Podman.
+    Diagnosis,
+}
+
+/// What was read.
+#[derive(Debug, Clone)]
+pub enum Loaded {
+    /// The registries with a login.
+    Registries(Result<Vec<RegistryEntry>, String>),
+    /// The images found for a search.
+    Search {
+        /// What was looked for.
+        query: String,
+        /// The images, or why the search failed.
+        result: Result<Vec<SearchResult>, String>,
+    },
+    /// What takes up space.
+    Disk(Result<DiskUsage, String>),
+    /// Who answers `docker` commands, and Podman's own socket.
+    Docker(Box<Compat>, Option<PathBuf>),
+    /// Every step of the way to Podman.
+    Diagnosis(Box<Diagnosis>),
+}
+
+impl Load {
+    /// Read it. `socket` is the one in use, or the one the settings name.
+    #[must_use]
+    pub fn run(self, client: Option<&Client>, socket: Option<PathBuf>) -> Loaded {
+        match self {
+            Self::Registries => {
+                Loaded::Registries(Credentials::system().list().map_err(|e| e.to_string()))
+            }
+            Self::Search { registry, query } => Loaded::Search {
+                result: search(client, registry, &query),
+                query,
+            },
+            Self::Disk => Loaded::Disk(
+                client
+                    .ok_or_else(|| NOT_CONNECTED.to_owned())
+                    .and_then(|client| client.disk_usage().map_err(|error| error.to_string())),
+            ),
+            Self::Docker => Loaded::Docker(
+                Box::new(docker_compat::detect()),
+                client.map(|client| client.socket().to_path_buf()),
+            ),
+            Self::Diagnosis => Loaded::Diagnosis(Box::new(diagnose(socket))),
+        }
+    }
+}
+
+fn search(
+    client: Option<&Client>,
+    registry: SearchRegistry,
+    query: &str,
+) -> Result<Vec<SearchResult>, String> {
+    let client = client.ok_or_else(|| NOT_CONNECTED.to_owned())?;
+    // Without a login the search still works, only with fewer requests allowed.
+    let auth = Credentials::system()
+        .auth_for(registry.host())
+        .ok()
+        .flatten();
+    client
+        .search_images(registry, query, SEARCH_LIMIT, auth.as_ref())
+        .map_err(|error| error.to_string())
+}

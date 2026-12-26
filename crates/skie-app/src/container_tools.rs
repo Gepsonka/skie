@@ -30,15 +30,6 @@ pub struct NameForm {
     pub name: Entity<InputState>,
 }
 
-/// `1h2m3.4567s` without the part nobody can read.
-fn whole_seconds(elapsed: &str) -> String {
-    let Some((whole, fraction)) = elapsed.split_once('.') else {
-        return elapsed.to_owned();
-    };
-    let unit = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
-    format!("{whole}{unit}")
-}
-
 impl Skie {
     /// Rename, save as image and export: what is not about the container's state.
     pub fn container_tools(
@@ -250,13 +241,10 @@ fn process_table(found: &Processes) -> Div {
         .processes
         .iter()
         .map(|process| {
-            let cells = columns.iter().zip(process).map(|(&(title, width), value)| {
-                let value = match title {
-                    "ELAPSED" | "TIME" => whole_seconds(value),
-                    _ => value.clone(),
-                };
-                text_cell(width, value)
-            });
+            let cells = columns
+                .iter()
+                .zip(process)
+                .map(|(&(_, width), value)| text_cell(width, value.clone()));
             table_row().children(cells)
         })
         .collect();
@@ -272,20 +260,4 @@ fn check_container_name(name: &str, id: &str, engine: &Engine) -> Result<(), Str
         return Err(format!("There already is a container called {name}"));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn elapsed_times_are_cut_to_whole_units() {
-        for (from, to) in [
-            ("460.795618ms", "460ms"),
-            ("1h2m3.4567s", "1h2m3s"),
-            ("0s", "0s"),
-        ] {
-            assert_eq!(whole_seconds(from), to);
-        }
-    }
 }

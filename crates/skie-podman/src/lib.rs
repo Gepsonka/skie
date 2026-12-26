@@ -14,6 +14,7 @@ mod error;
 pub mod events;
 mod http;
 mod image_info;
+pub mod input;
 mod kube_yaml;
 mod live;
 pub mod machine;

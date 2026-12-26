@@ -7,90 +7,181 @@ mod help;
 mod images;
 mod kube;
 mod lists;
+mod picker;
 mod table;
-
-use std::borrow::Cow;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use crate::app::{App, UpdateStatus};
-use crate::engine::Connection;
+use crate::engine::{Connection, Resource};
+use crate::help::{DETAIL, hints, is_list, keys_now};
+use crate::info::{Lines, Look, Scroll};
+use crate::list::Mode;
 use crate::page::Page;
+
+/// Width of the list of pages on the left.
+const SIDEBAR: u16 = 22;
+/// The least terminal size that has room for it.
+const SIDEBAR_FROM: (u16, u16) = (110, 22);
 
 /// Draw the whole interface into `frame`.
 pub fn render(app: &App, frame: &mut Frame<'_>) {
-    let [tabs_area, body_area, status_area, help_area] = Layout::vertical([
-        Constraint::Length(3),
+    let area = frame.area();
+    let (width, height) = SIDEBAR_FROM;
+    let [main_area, status_area, help_area] = Layout::vertical([
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(status_height(app, area)),
         Constraint::Length(1),
     ])
-    .areas(frame.area());
-
-    let titles = Page::ALL.iter().map(|page| Line::from(page.title()));
-    let mut block = Block::bordered().title(" skie ");
-    if let Some(update) = update_badge(app.update_status()) {
-        block = block.title_top(update);
-    }
-    let tabs = Tabs::new(titles)
-        .select(app.page().index())
-        .block(block)
-        .highlight_style(
-            Style::new()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        );
-    frame.render_widget(tabs, tabs_area);
+    .areas(area);
+    let body_area = if area.width >= width && area.height >= height {
+        let [side, body] =
+            Layout::horizontal([Constraint::Length(SIDEBAR), Constraint::Min(0)]).areas(main_area);
+        sidebar(app, frame, side);
+        body
+    } else {
+        let [tabs, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(main_area);
+        frame.render_widget(tab_bar(app.page(), tabs.width), tabs);
+        body
+    };
 
     render_body(app, frame, body_area);
-    frame.render_widget(status_line(app), status_area);
+    if let Some(open) = app.picker() {
+        picker::render(open, frame, body_area);
+    }
+    if let Some(question) = app.question() {
+        popup(frame, body_area, format!("{question} (y/N)"), Color::Red);
+    }
+    render_status(app, frame, status_area);
     frame.render_widget(
-        Paragraph::new(help(app)).style(Style::new().add_modifier(Modifier::DIM)),
+        Paragraph::new(help(app, usize::from(help_area.width)))
+            .style(Style::new().add_modifier(Modifier::DIM)),
         help_area,
     );
 }
 
+/// The pages from top to bottom, with their digit and how many things they have.
+fn sidebar(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let block = Block::bordered().title(" skie ");
+    let inner = usize::from(block.inner(area).width);
+    let snapshot = app.snapshot();
+    let lines: Vec<Line<'static>> = Page::ALL
+        .into_iter()
+        .map(|page| {
+            let number = match page {
+                Page::Containers => snapshot.containers.len(),
+                Page::Pods => snapshot.pods.len(),
+                Page::Images => snapshot.images.len(),
+                Page::Volumes => snapshot.volumes.len(),
+                Page::Networks => snapshot.networks.len(),
+                Page::Compose => app.projects().len(),
+                Page::Secrets => snapshot.secrets.len(),
+                Page::Tasks => app.tasks().running().count(),
+                _ => 0,
+            };
+            let number = if number == 0 {
+                String::new()
+            } else {
+                number.to_string()
+            };
+            let digit = page.digit().unwrap_or(' ');
+            let room = inner
+                .saturating_sub(page.title().chars().count())
+                .saturating_sub(4);
+            let line = Line::from(vec![
+                Span::styled(format!(" {digit} "), Style::new().fg(Color::DarkGray)),
+                Span::raw(page.title()),
+                Span::styled(
+                    format!("{number:>room$} "),
+                    Style::new().fg(Color::DarkGray),
+                ),
+            ]);
+            if page == app.page() {
+                line.style(
+                    Style::new()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+                )
+            } else {
+                line
+            }
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The pages in one line: as many as fit around the current one, with `‹` and `›` where there
+/// are more.
+fn tab_bar(current: Page, width: u16) -> Line<'static> {
+    let title = |page: Page| {
+        page.digit().map_or_else(
+            || format!(" {} ", page.title()),
+            |digit| format!(" {digit} {} ", page.title()),
+        )
+    };
+    let room = usize::from(width).saturating_sub(2);
+    let at = current.index();
+    let last = Page::ALL.len().saturating_sub(1);
+    let long = |page: &Page| title(*page).chars().count();
+    let (mut from, mut to) = (at, at);
+    let mut used = long(&current);
+    // Grow in turn to the right and to the left while there is room.
+    loop {
+        let before_growing = (from, to);
+        if to < last
+            && let Some(more) = Page::ALL.get(to.saturating_add(1)).map(long)
+            && used.saturating_add(more) <= room
+        {
+            to = to.saturating_add(1);
+            used = used.saturating_add(more);
+        }
+        if let Some(before) = from.checked_sub(1)
+            && let Some(more) = Page::ALL.get(before).map(long)
+            && used.saturating_add(more) <= room
+        {
+            from = before;
+            used = used.saturating_add(more);
+        }
+        if (from, to) == before_growing {
+            break;
+        }
+    }
+    let mut spans = vec![Span::raw(if from > 0 { "‹" } else { " " })];
+    for page in Page::ALL.get(from..=to).unwrap_or_default() {
+        let style = if *page == current {
+            Style::new()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else {
+            Style::new()
+        };
+        spans.push(Span::styled(title(*page), style));
+    }
+    spans.push(Span::raw(if to < last { "›" } else { " " }));
+    Line::from(spans)
+}
+
 fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
-    if app.help_open() {
-        help::render(app.page(), frame, area);
+    if let Some(scroll) = app.help() {
+        help::render(app.page(), scroll, frame, area);
         return;
     }
     if let Some(open) = app.form() {
         form::render(open, frame, area);
         return;
     }
-    // An open container view stays readable even if the engine drops out underneath it.
+    // An open detail view stays readable even if the engine drops out underneath it.
     if let Some(open) = app.detail() {
         detail::render(open, frame, area);
         return;
     }
-    // Kubernetes and the machines do not go through the Podman API, so they work with the
-    // engine down.
-    match app.page() {
-        Page::Kubernetes => {
-            kube::render(app, frame, area);
-            return;
-        }
-        Page::Machines => {
-            lists::machines(app, frame, area);
-            return;
-        }
-        Page::Quadlets => {
-            lists::quadlets(app, frame, area);
-            return;
-        }
-        _ => {}
-    }
-    if *app.connection() != Connection::Running {
-        let message = Paragraph::new(app.connection().describe())
-            .alignment(Alignment::Center)
-            .wrap(Wrap { trim: true })
-            .block(Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM));
-        frame.render_widget(message, area);
+    if let Some(lines) = app.lines() {
+        text_page(app.page(), &lines, app.scroll(), frame, area);
         return;
     }
     match app.page() {
@@ -99,11 +190,47 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Pods => lists::pods(app, frame, area),
         Page::Volumes => lists::volumes(app, frame, area),
         Page::Networks => lists::networks(app, frame, area),
-        Page::Kubernetes | Page::Machines | Page::Quadlets => {}
+        Page::Compose => lists::compose(app, frame, area),
+        Page::Secrets => lists::secrets(app, frame, area),
+        Page::Registries => lists::registries(app, frame, area),
+        Page::Tasks => lists::tasks(app, frame, area),
+        Page::Kubernetes => kube::render(app, frame, area),
+        Page::Machines => lists::machines(app, frame, area),
+        Page::Quadlets => lists::quadlets(app, frame, area),
+        // Always text.
+        Page::Dashboard | Page::Docker | Page::Troubleshooting | Page::Settings => {}
     }
 }
 
-/// A quiet note in the top-right corner while a newer release is known about.
+/// A page that is text, broken to fit and scrolled.
+fn text_page(page: Page, lines: &Lines, scroll: &Scroll, frame: &mut Frame<'_>, area: Rect) {
+    let block = Block::bordered()
+        .title(format!(" {} ", page.title()))
+        .padding(ratatui::widgets::Padding::horizontal(1));
+    let inner = block.inner(area);
+    let rows = lines.wrapped(usize::from(inner.width));
+    let height = usize::from(inner.height);
+    let first = scroll.first_row(rows.len(), height);
+    let shown: Vec<Line<'static>> = rows
+        .into_iter()
+        .skip(first)
+        .take(height)
+        .map(|line| {
+            let style = match line.look {
+                Look::Plain => Style::new(),
+                Look::Heading => Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Look::Good => Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Look::Bad => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Look::Dim => Style::new().add_modifier(Modifier::DIM),
+                Look::Command => Style::new().fg(Color::Yellow),
+            };
+            Line::styled(line.text, style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(shown).block(block), area);
+}
+
+/// A quiet note at the right of the status line while a newer release is known about.
 fn update_badge(status: &UpdateStatus) -> Option<Line<'static>> {
     let text = match status {
         UpdateStatus::Idle | UpdateStatus::Checking => return None,
@@ -124,17 +251,66 @@ fn update_badge(status: &UpdateStatus) -> Option<Line<'static>> {
     Some(Line::styled(text, Style::new().fg(Color::Yellow)).right_aligned())
 }
 
-/// The notice if there is one, else the connection state.
-fn status_line(app: &App) -> Paragraph<'static> {
+/// The notice if there is one, else what is going on, else the connection state; and on the right
+/// whether there is a newer release.
+fn render_status(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    frame.render_widget(status_line(app, area.width), area);
+    if let Some(badge) = update_badge(app.update_status()) {
+        let width = u16::try_from(badge.width()).unwrap_or(u16::MAX);
+        // It never covers a notice.
+        if app.notice().is_none() && area.width > width.saturating_add(40) {
+            let [_, right] =
+                Layout::horizontal([Constraint::Min(0), Constraint::Length(width)]).areas(area);
+            frame.render_widget(badge, right);
+        }
+    }
+}
+
+/// A notice, broken to fit the screen.
+fn notice_rows(text: &str, width: u16) -> Vec<crate::info::Line> {
+    let mut lines = Lines::default();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    lines.push(Look::Plain, text);
+    lines.wrapped(usize::from(width).saturating_sub(2))
+}
+
+/// How many rows the status line takes: more than one only for a long failure, of which the Tasks
+/// page has the rest.
+fn status_height(app: &App, area: Rect) -> u16 {
+    const MOST: u16 = 5;
+    app.notice()
+        .filter(|notice| notice.is_error)
+        .map_or(1, |notice| {
+            u16::try_from(notice_rows(&notice.text, area.width).len())
+                .unwrap_or(MOST)
+                .min(MOST)
+                .min(area.height / 3)
+                .max(1)
+        })
+}
+
+fn status_line(app: &App, width: u16) -> Paragraph<'static> {
     if let Some(notice) = app.notice() {
         let color = if notice.is_error {
             Color::Red
         } else {
             Color::Green
         };
+        let lines: Vec<Line<'static>> = notice_rows(&notice.text, width)
+            .into_iter()
+            .map(|row| Line::raw(format!(" {}", row.text)))
+            .collect();
+        return Paragraph::new(lines).style(Style::new().fg(color));
+    }
+    let running = app.progress();
+    if let Some(latest) = running.last() {
+        let more = match running.len() {
+            1 => String::new(),
+            number => format!("  (+{} more, see Tasks)", number.saturating_sub(1)),
+        };
         return Paragraph::new(Span::styled(
-            format!(" {}", notice.text),
-            Style::new().fg(color),
+            format!(" ⧗ {latest}{more}"),
+            Style::new().fg(Color::Yellow),
         ));
     }
     let info = &app.snapshot().info;
@@ -150,79 +326,70 @@ fn status_line(app: &App) -> Paragraph<'static> {
 }
 
 /// The key hints for the current screen.
-fn help(app: &App) -> Cow<'static, str> {
-    if app.help_open() {
-        return Cow::Borrowed(help::HELP);
+fn help(app: &App, width: usize) -> String {
+    if app.question().is_some() {
+        return " y: yes   any other key: no ".to_owned();
     }
-    app.form().map_or_else(
-        || Cow::Borrowed(page_help(app)),
-        |open| Cow::Owned(form::help(open)),
-    )
-}
-
-fn page_help(app: &App) -> &'static str {
-    use crate::list::Mode;
+    if let Some(open) = app.form() {
+        return form::help(open);
+    }
+    if let Some(open) = app.picker() {
+        return picker::help(open).to_owned();
+    }
+    if app.help().is_some() {
+        return help::HELP.to_owned();
+    }
     if let Some(open) = app.detail() {
-        return detail::help(open);
+        if open.search().1 {
+            return " type to find   Enter: next match   Esc: stop ".to_owned();
+        }
+        let tail = if matches!(open.resource(), Resource::Kube | Resource::Task) {
+            "m actions  q back "
+        } else {
+            "v l u h y i tabs  m actions  q back "
+        };
+        return hints(DETAIL, tail, width);
     }
-    let mode = match app.page() {
-        Page::Containers => app.containers().mode(),
-        Page::Images => app.images().mode(),
-        Page::Pods => app.pods().mode(),
-        Page::Volumes => app.volumes().mode(),
-        Page::Networks => app.networks().mode(),
-        Page::Kubernetes => app
-            .kube()
-            .session()
-            .map_or_else(|| app.kube().contexts().mode(), |open| open.list().mode()),
-        Page::Machines => app.machines().list().mode(),
-        Page::Quadlets => app.quadlets().list().mode(),
-    };
-    match mode {
+    let fixed = match app.mode() {
         Mode::Filtering => " type to filter   Enter: keep   Esc: clear ",
         Mode::Prompting(_) => " type an image to pull   Enter: pull   Esc: cancel ",
-        Mode::ConfirmRemove { .. } => " y: remove   any other key: cancel ",
-        Mode::ConfirmPrune => " y: prune   any other key: cancel ",
-        Mode::Browsing if app.page() == Page::Machines => {
-            " j/k move  s start  x stop  n new  d remove  R refresh  / filter  Tab page  q quit "
+        Mode::ConfirmRemove { .. } | Mode::ConfirmRemoveMarked(_) => {
+            " y: remove   any other key: cancel "
         }
-        Mode::Browsing if app.page() == Page::Quadlets => {
-            " j/k move  s start  x stop  r restart  Enter definition  u unit  t status  o logs  e edit  n new  d remove  / filter  q quit "
-        }
-        Mode::Browsing if app.page() == Page::Kubernetes => {
-            if app.kube().session().is_some() {
-                " [ ] kind  Enter open  i describe  y yaml  a all namespaces  d delete  +/- scale  r restart  b back  / filter "
-            } else {
-                " j/k move  Enter connect  e enable/start k3s  x stop  D delete  / filter  R reload  q quit "
-            }
-        }
-        Mode::Browsing if matches!(app.page(), Page::Volumes | Page::Networks) => {
-            " j/k move  Enter inspect  n new  d remove  P prune unused  / filter  q quit "
-        }
-        Mode::Browsing if app.page() == Page::Pods => {
-            " j/k move  Enter inspect  n new  s start  x stop  d remove  / filter  q quit "
-        }
-        Mode::Browsing if app.page() == Page::Images => {
-            " j/k move  Enter run  p pull  d remove  / filter  R refresh  Tab page  q quit "
-        }
+        Mode::ConfirmPrune => " y: remove them   any other key: cancel ",
         Mode::Browsing => {
-            " j/k move  Enter logs  i inspect  n new  s/x/r start/stop/restart  d remove  / filter  q quit "
+            let keys = keys_now(app.page(), app.kube().session().is_some());
+            let tail = if is_list(app.page()) {
+                "m actions  : go to  / filter  ? keys  q quit "
+            } else {
+                "m actions  : go to  ? keys  q quit "
+            };
+            return hints(keys, tail, width);
         }
-    }
+    };
+    fixed.to_owned()
 }
 
 /// A small box centered over `area`, drawn in `color`; used for confirmations and prompts.
 fn popup(frame: &mut Frame<'_>, area: Rect, text: String, color: Color) {
-    let [row] = Layout::vertical([Constraint::Length(3)])
+    const WIDTH: u16 = 64;
+    let width = WIDTH.min(area.width);
+    let long = text.chars().count();
+    let rows = long
+        .div_ceil(usize::from(width.saturating_sub(4).max(1)))
+        .max(1);
+    let height = u16::try_from(rows.saturating_add(2)).unwrap_or(u16::MAX);
+    let [row] = Layout::vertical([Constraint::Length(height.min(area.height))])
         .flex(Flex::Center)
         .areas(area);
-    let [popup] = Layout::horizontal([Constraint::Length(60)])
+    let [popup] = Layout::horizontal([Constraint::Length(width)])
         .flex(Flex::Center)
         .areas(row);
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(text)
             .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
             .block(Block::bordered().border_style(Style::new().fg(color))),
         popup,
     );
@@ -290,7 +457,8 @@ mod tests {
             names: vec![name.to_owned()],
             image: "docker.io/library/nginx:latest".to_owned(),
             state: state.to_owned(),
-            status: "Up 3 minutes".to_owned(),
+            status: "healthy".to_owned(),
+            started_at: crate::watch::now_unix() - 180,
             ports: vec![PortMapping {
                 host_port: 8080,
                 container_port: 80,
@@ -303,14 +471,123 @@ mod tests {
     }
 
     #[test]
-    fn every_page_title_is_in_the_tab_bar() {
-        let text = screen(&app(), 100, 10);
+    fn a_narrow_screen_has_a_tab_bar_that_keeps_the_page_in_view() {
+        let mut app = app();
+        for _ in Page::ALL {
+            for width in [40, 80, 109] {
+                let text = screen(&app, width, 30);
+                let bar = text.lines().next().unwrap_or_default();
+                assert!(bar.contains(app.page().title()), "{width}: {bar}");
+            }
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        let text = screen(&app, 80, 10);
+        let bar = text.lines().next().unwrap_or_default();
+        assert!(bar.contains("1 Containers") && bar.contains('›'), "{bar}");
+    }
+
+    #[test]
+    fn a_wide_screen_lists_every_page_with_its_number() {
+        let app = connected(vec![container("web", "running"), container("db", "exited")]);
+        let text = screen(&app, 130, 30);
         for page in Page::ALL {
-            assert!(
-                text.contains(page.title()),
-                "{} missing from {text}",
-                page.title()
-            );
+            assert!(text.contains(page.title()), "{page:?}: {text}");
+        }
+        let row = text
+            .lines()
+            .find(|line| line.contains(" 1 Containers"))
+            .unwrap_or_default();
+        assert!(row.contains("2 │"), "how many there are: {row}");
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for letter in text.chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE));
+        }
+    }
+
+    #[test]
+    fn the_menu_shows_each_action_with_its_key() {
+        let mut app = connected(vec![container("web", "running")]);
+        typed(&mut app, "m");
+        let text = screen(&app, 100, 30);
+        for expected in [
+            "Containers",
+            "Enter follow the logs",
+            "K     kill",
+            "Esc: close",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_palette_narrows_down_while_typing() {
+        let mut app = connected(vec![container("web", "running")]);
+        typed(&mut app, ":troub");
+        let text = screen(&app, 100, 30);
+        assert!(text.contains("› troub█"), "{text}");
+        assert!(text.contains("▶ Troubleshooting"), "{text}");
+        typed(&mut app, "zzz");
+        assert!(screen(&app, 100, 30).contains("Nothing matches"));
+    }
+
+    #[test]
+    fn a_question_shows_over_everything_with_its_keys() {
+        let mut app = connected(vec![container("web", "running")]);
+        typed(&mut app, "K");
+        let text = screen(&app, 90, 20);
+        assert!(text.contains("Kill web?"), "{text}");
+        assert!(text.contains("y: yes"), "{text}");
+    }
+
+    #[test]
+    fn marks_and_the_sorting_show_in_the_title() {
+        let mut app = connected(vec![container("web", "running"), container("db", "exited")]);
+        typed(&mut app, " S");
+        let text = screen(&app, 90, 20);
+        assert!(
+            text.contains("Containers (2) 1 marked by image ↑"),
+            "{text}"
+        );
+        assert_eq!(text.matches('✓').count(), 1, "{text}");
+    }
+
+    #[test]
+    fn what_is_searched_for_is_marked_in_the_text() {
+        let mut app = connected(vec![container("web", "running")]);
+        typed(&mut app, "i");
+        app.handle_msg(Msg::Inspect {
+            resource: Resource::Container,
+            id: "id-web".to_owned(),
+            result: Ok("one\nTwo two\nthree".to_owned()),
+        });
+        typed(&mut app, "/two");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("test backend");
+        terminal.draw(|frame| render(&app, frame)).expect("draw");
+        let marked: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.bg == ratatui::style::Color::Yellow)
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(marked, "Twotwo", "both, whatever the case");
+    }
+
+    #[test]
+    fn every_page_draws_at_every_size() {
+        let mut app = connected(vec![container("web", "running")]);
+        for _ in Page::ALL {
+            for (width, height) in [(0, 0), (1, 1), (9, 4), (30, 8), (80, 24), (200, 60)] {
+                let _ = screen(&app, width, height);
+                typed(&mut app, "m");
+                let _ = screen(&app, width, height);
+                app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
+            app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         }
     }
 
@@ -333,10 +610,10 @@ mod tests {
             "web",
             "db",
             "nginx:latest",
-            "running",
+            "healthy",
             "exited",
             "8080->80/tcp",
-            "Up 3 minutes",
+            "3 minutes ago",
         ] {
             assert!(text.contains(expected), "{expected} missing from {text}");
         }
@@ -413,7 +690,7 @@ mod tests {
         });
         let text = screen(&app, 140, 18);
         for expected in [
-            "Kubernetes contexts (2/2)",
+            "Kubernetes contexts (2",
             "dev-cluster",
             "prod-user",
             "https://dev.example:6443",
@@ -643,6 +920,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_failure_gets_the_rows_it_needs() {
+        let mut app = connected(vec![container("web", "running")]);
+        let error = format!("{} the end", "something went wrong".repeat(8));
+        app.handle_msg(Msg::Done(Err(error)));
+        let text = screen(&app, 80, 20);
+        assert!(text.contains("the end"), "{text}");
+        assert!(text.contains("q quit"), "the keys stay: {text}");
+        app.handle_msg(Msg::Done(Err("x ".repeat(4000))));
+        assert!(screen(&app, 80, 20).contains("web"), "the page stays");
+    }
+
+    #[test]
     fn a_failed_log_stream_says_why() {
         let mut app = connected(vec![container("web", "running")]);
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -652,7 +941,8 @@ mod tests {
             error: Some("connection reset".to_owned()),
         });
         let text = screen(&app, 100, 12);
-        assert!(text.contains("log failed: connection reset"), "{text}");
+        assert!(text.contains("· failed"), "{text}");
+        assert!(text.contains("│connection reset"), "{text}");
     }
 
     #[test]
@@ -697,7 +987,7 @@ mod tests {
         ]);
         let text = screen(&app, 120, 12);
         for expected in [
-            "Images (2/2)",
+            "Images (2)",
             "docker.io/library/alpine",
             "3.20",
             "latest",
@@ -762,7 +1052,7 @@ mod tests {
         );
         let text = screen(&app, 120, 12);
         for expected in [
-            "Pods (2/2)",
+            "Pods (2)",
             "api",
             "worker",
             "Running",
@@ -809,7 +1099,7 @@ mod tests {
         );
         let text = screen(&app, 120, 12);
         for expected in [
-            "Volumes (1/1)",
+            "Volumes (1)",
             "pgdata",
             "local",
             "/var/lib/containers/pgdata/_data",
@@ -838,7 +1128,7 @@ mod tests {
             '5',
         );
         let text = screen(&app, 120, 12);
-        for expected in ["Networks (1/1)", "app-net", "bridge", "10.89.0.0/24", "dns"] {
+        for expected in ["Networks (1)", "app-net", "bridge", "10.89.0.0/24", "dns"] {
             assert!(text.contains(expected), "{expected} missing from {text}");
         }
     }
@@ -887,7 +1177,7 @@ mod tests {
             ('5', Resource::Network, "app-net"),
         ] {
             let mut app = on_page(snapshot.clone(), digit);
-            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            app.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
             app.handle_msg(Msg::Inspect {
                 resource,
                 id: id.to_owned(),
@@ -924,7 +1214,10 @@ mod tests {
             text.contains("Delete ALL unused volumes and their data?"),
             "{text}"
         );
-        assert!(text.contains("y: prune"), "help follows the prompt: {text}");
+        assert!(
+            text.contains("y: remove"),
+            "help follows the prompt: {text}"
+        );
     }
 
     #[test]
@@ -977,13 +1270,13 @@ mod tests {
     fn the_help_overlay_lists_the_current_pages_keys() {
         let mut app = on_page(Snapshot::default(), '4');
         app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-        let text = screen(&app, 100, 30);
+        let text = screen(&app, 100, 44);
         for expected in [
             "Keys · Volumes",
             "delete ALL unused volumes",
             "filter",
             "Everywhere",
-            "any key: close help",
+            "any other key: close help",
         ] {
             assert!(text.contains(expected), "{expected} missing from {text}");
         }
@@ -1054,7 +1347,7 @@ mod tests {
         ])));
         let text = screen(&app, 120, 12);
         for expected in [
-            "Machines (2/2)",
+            "Machines (2)",
             "dev",
             "wsl",
             "Stopped",
@@ -1101,7 +1394,7 @@ mod tests {
         })));
         let text = screen(&app, 120, 12);
         for expected in [
-            "Quadlets on machine dev (2/2)",
+            "Quadlets on machine dev (2)",
             "web.container",
             "active/running",
             "web.service",
@@ -1112,7 +1405,7 @@ mod tests {
             assert!(text.contains(expected), "{expected} missing from {text}");
         }
         assert!(
-            text.contains("s start") && text.contains("e edit"),
+            text.contains("s start") && text.contains("x stop"),
             "{text}"
         );
     }
@@ -1226,14 +1519,14 @@ mod tests {
     }
 
     #[test]
-    fn the_stopped_machine_message_points_at_the_machines_page() {
+    fn a_stopped_machine_says_which_key_starts_it() {
         let mut app = app();
         app.handle_msg(Msg::State {
             connection: Connection::MachineStopped("dev".to_owned()),
             snapshot: None,
         });
         let text = screen(&app, 120, 10);
-        assert!(text.contains("Machines page (7)"), "{text}");
+        assert!(text.contains("Press s to start it"), "{text}");
     }
 
     #[test]

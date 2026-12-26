@@ -9,13 +9,13 @@ use skie_kube::objects::Object;
 use skie_kube::resources::{Deployment, Health, Namespace, Node, Pod, Service, age};
 use skie_kube::{KubeContext, ResourceKind};
 
-use super::images::now_unix;
 use super::table::{self, Spec};
 use crate::app::App;
 use crate::kube::{Config, KINDS, Loadable, Session};
 use crate::kube_worker::KubeItems;
 use crate::list::ListState;
 use crate::local_cluster::{Confirm, LocalCluster};
+use crate::watch::now_unix;
 use skie_kube::cluster::State;
 
 pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
