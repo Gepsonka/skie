@@ -21,7 +21,7 @@ use crate::tasks::{Task, TaskState};
 use crate::watch::now_unix;
 use skie_podman::compose::{ComposeProject, ProjectStatus};
 use skie_podman::registry::RegistryEntry;
-use skie_podman::{Secret, SshConnection};
+use skie_podman::{Secret, SshAuth, SshConnection};
 use skie_quadlet::{Kind, Quadlet};
 
 /// How long ago a Podman RFC 3339 timestamp was, or empty when it cannot be read.
@@ -200,7 +200,7 @@ pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let state = app.connections();
     let entries = state.entries();
     let spec = Spec {
-        title: "SSH Connections (read-only)",
+        title: "SSH Connections",
         noun: "SSH engines",
         empty: "No saved SSH engines. Press n to add one.",
         header: &[
@@ -208,7 +208,8 @@ pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {
             "NAME",
             "DESTINATION",
             "PORT",
-            "IDENTITY",
+            "LOGIN",
+            "CHANGES",
             "DEFAULT",
         ],
         widths: &[
@@ -217,6 +218,7 @@ pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {
             Constraint::Fill(2),
             Constraint::Length(6),
             Constraint::Fill(2),
+            Constraint::Length(9),
             Constraint::Length(7),
         ],
         cells: &|connection: &SshConnection| {
@@ -229,12 +231,16 @@ pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 Cell::from(connection.name.clone()),
                 Cell::from(connection.destination()),
                 Cell::from(connection.port.to_string()),
-                Cell::from(
-                    connection
-                        .identity_file
-                        .as_ref()
-                        .map_or_else(|| "SSH agent".to_owned(), |path| path.display().to_string()),
-                ),
+                Cell::from(match (connection.auth, &connection.identity_file) {
+                    (SshAuth::Password, _) => "password".to_owned(),
+                    (SshAuth::Key, Some(path)) => path.display().to_string(),
+                    (SshAuth::Key, None) => "SSH agent".to_owned(),
+                }),
+                Cell::from(if connection.read_only {
+                    "read-only"
+                } else {
+                    "allowed"
+                }),
                 Cell::from(if state.is_default(&connection.name) {
                     "yes"
                 } else {

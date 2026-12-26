@@ -11,10 +11,10 @@ use skie_podman::machine::{MachineResources, MachineSpec};
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
     BuildSpec, Credentials, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions, RestartPolicy,
-    RunSpec, Security, SshConnection, VolumeSpec, input, is_cidr,
+    RunSpec, Security, SshAuth, SshConnection, VolumeSpec, input, is_cidr,
 };
 
-use crate::engine::{Command, MachineCommand};
+use crate::engine::{Command, MachineCommand, RemoteAnswer};
 use crate::ext_worker::ExtCommand;
 use crate::form::{Field, Form, expand_home};
 use crate::kube_worker::{KubeCommand, KubeObject, KubeQuery};
@@ -38,6 +38,13 @@ pub enum FormKind {
     Network,
     /// Add or edit a saved SSH Podman engine.
     Connection { existing: Option<SshConnection> },
+    /// The password or passphrase the SSH engine in use asked for.
+    RemoteSecret {
+        /// The engine's name.
+        engine: String,
+        /// What is asked for.
+        label: &'static str,
+    },
     /// Create a pod.
     Pod {
         /// Names of the containers to move into it.
@@ -231,6 +238,7 @@ pub fn new_form(kind: &FormKind) -> Form {
             ],
         ),
         FormKind::Connection { existing } => connection_form(existing.as_ref()),
+        FormKind::RemoteSecret { engine, label } => remote_secret_form(engine, label),
         FormKind::Machine => {
             let defaults = MachineSpec::default();
             Form::new(
@@ -582,7 +590,9 @@ fn connection_form(existing: Option<&SshConnection>) -> Form {
         host: String::new(),
         user: "podman".to_owned(),
         port: 22,
+        auth: SshAuth::Key,
         identity_file: None,
+        read_only: true,
     });
     Form::new(
         if existing.is_some() {
@@ -596,10 +606,14 @@ fn connection_form(existing: Option<&SshConnection>) -> Form {
             Field::text("host", "Host", "server.example.com").with_text(&current.host),
             Field::text("user", "User", "podman").with_text(&current.user),
             Field::text("port", "Port", "22").with_text(&current.port.to_string()),
+            Field::choice("auth", "Log in with", LOGINS).with_text(match current.auth {
+                SshAuth::Key => KEY_LOGIN,
+                SshAuth::Password => PASSWORD_LOGIN,
+            }),
             Field::path(
                 "identity",
-                "Identity file",
-                "~/.ssh/id_ed25519 (optional; agent also works)",
+                "Key file",
+                "~/.ssh/id_ed25519 (empty for the SSH agent and default keys)",
             )
             .with_text(
                 &current
@@ -607,9 +621,30 @@ fn connection_form(existing: Option<&SshConnection>) -> Form {
                     .as_ref()
                     .map_or_else(String::new, |path| path.display().to_string()),
             ),
+            Field::toggle(
+                "changes",
+                "Allow changes (start, stop, create, remove, shells)",
+                !current.read_only,
+            ),
         ],
     )
 }
+
+fn remote_secret_form(engine: &str, label: &'static str) -> Form {
+    Form::new(
+        &format!("Connect to {engine}"),
+        "Connect",
+        vec![
+            Field::hidden("secret", label, ""),
+            Field::toggle("remember", "Remember it in the system keychain", false),
+        ],
+    )
+}
+
+const KEY_LOGIN: &str = "Key";
+/// The password itself is asked for when connecting.
+const PASSWORD_LOGIN: &str = "Password";
+const LOGINS: &[&str] = &[KEY_LOGIN, PASSWORD_LOGIN];
 
 /// Turn a filled-in form into the command that carries it out, or say what is wrong with it.
 ///
@@ -626,6 +661,17 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
         })),
         FormKind::Network => build_network(form).map(Command::CreateNetwork),
         FormKind::Connection { existing } => build_connection(existing.as_ref(), form),
+        FormKind::RemoteSecret { label, .. } => {
+            // As typed: a password may start or end with a space.
+            let secret = form.raw("secret").to_owned();
+            if secret.is_empty() {
+                return Err(format!("{label} is required"));
+            }
+            Ok(Command::AnswerRemote(RemoteAnswer::Secret {
+                secret: Hidden(secret),
+                remember: form.is_on("remember"),
+            }))
+        }
         FormKind::Machine => {
             build_machine(form).map(|spec| Command::Machine(MachineCommand::Create(spec)))
         }
@@ -1024,9 +1070,15 @@ fn build_connection(existing: Option<&SshConnection>, form: &Form) -> Result<Com
             .text("port")
             .parse::<u16>()
             .map_err(|_error| "Port must be a number from 1 to 65535".to_owned())?,
+        auth: if form.text("auth") == PASSWORD_LOGIN {
+            SshAuth::Password
+        } else {
+            SshAuth::Key
+        },
         identity_file: Some(form.text("identity"))
             .filter(|path| !path.is_empty())
             .map(expand_home),
+        read_only: !form.is_on("changes"),
     };
     connection.validate().map_err(|error| error.to_string())?;
     Ok(Command::SaveConnection {
@@ -1224,6 +1276,8 @@ pub fn parse_cpus(text: &str) -> Result<Option<f64>, String> {
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use skie_podman::{Mount, NetworkMode, RestartPolicy};
+
+    use skie_podman::{SshAuth, SshConnection};
 
     use super::{
         FormKind, build, new_form, parse_cpus, parse_memory, parse_mounts, parse_network,
@@ -1565,6 +1619,21 @@ mod tests {
             Some(std::path::PathBuf::from("/keys/id_ed25519"))
         );
         assert_eq!(previous, None);
+        assert_eq!(connection.auth, SshAuth::Key);
+        assert!(connection.read_only, "changes are only allowed on request");
+
+        let password = SshConnection {
+            auth: SshAuth::Password,
+            read_only: false,
+            ..connection
+        };
+        let kind = FormKind::Connection {
+            existing: Some(password.clone()),
+        };
+        let Ok(Command::SaveConnection { connection, .. }) = build(&kind, &new_form(&kind)) else {
+            panic!("expected a save-connection command");
+        };
+        assert_eq!(connection, password, "editing keeps what is not touched");
 
         let mut form = new_form(&kind);
         fill(&mut form, "name", "bad");

@@ -13,6 +13,10 @@ use skie_tui::settings::Settings;
 use skie_tui::update;
 
 fn main() -> color_eyre::Result<ExitCode> {
+    // OpenSSH starts this program to ask for the password of an SSH engine.
+    if let Some(code) = skie_podman::run_askpass() {
+        return Ok(ExitCode::from(code));
+    }
     // A previous self-update on Windows leaves the replaced executable behind.
     update::install::remove_old_executable();
     let invocation = match cli::parse(std::env::args().skip(1)) {

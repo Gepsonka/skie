@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,7 +11,8 @@ use crate::{
     http,
     models::{Container, Image, Info, Network, Pod, Volume},
     run_spec::RunSpec,
-    ssh::{self, SshConnection},
+    ssh::SshConnection,
+    tunnel::Tunnel,
 };
 
 /// Podman only serves `/libpod/*` (other than `_ping`) under a versioned prefix.
@@ -20,36 +22,32 @@ pub const API_PREFIX: &str = "/v5.0.0";
 #[derive(Debug, Clone)]
 pub struct Client {
     socket: PathBuf,
-    ssh: Option<SshConnection>,
+    tunnel: Option<Arc<Tunnel>>,
 }
 
 impl Client {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
             socket: socket.into(),
-            ssh: None,
+            tunnel: None,
         }
     }
 
-    /// Creates a client that reaches the Podman API through OpenSSH.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the SSH connection fields are invalid.
-    pub fn over_ssh(connection: SshConnection) -> Result<Self> {
-        connection.validate()?;
-        let socket = PathBuf::from(connection.display_url());
-        Ok(Self {
-            socket,
-            ssh: Some(connection),
-        })
+    /// A client for the engine behind `tunnel`, which stays open as long as a clone of it lives.
+    pub(crate) fn through(tunnel: Tunnel) -> Self {
+        Self {
+            socket: tunnel.endpoint().to_path_buf(),
+            tunnel: Some(Arc::new(tunnel)),
+        }
     }
 
+    /// The SSH engine this client talks to, or `None` for a local one.
     #[must_use]
-    pub const fn is_remote(&self) -> bool {
-        self.ssh.is_some()
+    pub fn remote(&self) -> Option<&SshConnection> {
+        self.tunnel.as_deref().map(Tunnel::connection)
     }
 
+    /// The local socket, also for an SSH engine.
     #[must_use]
     pub fn socket(&self) -> &Path {
         &self.socket
@@ -426,19 +424,8 @@ impl Client {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<http::Response> {
-        self.ensure_remote_read(method)?;
         let target = format!("{API_PREFIX}{target}");
-        let resp = if let Some(connection) = &self.ssh {
-            ssh::request(
-                connection,
-                method,
-                &target,
-                headers,
-                body,
-                "application/json",
-                timeout,
-            )?
-        } else if headers.is_empty() {
+        let resp = if headers.is_empty() {
             http::request(&self.socket, method, &target, body, timeout)?
         } else {
             http::request_with_headers(&self.socket, method, &target, headers, body, timeout)?
@@ -455,31 +442,9 @@ impl Client {
         content_type: &str,
         timeout: Duration,
     ) -> Result<http::Response> {
-        self.ensure_remote_read(method)?;
         let target = format!("{API_PREFIX}{target}");
-        let resp = if let Some(connection) = &self.ssh {
-            ssh::request(
-                connection,
-                method,
-                &target,
-                &[],
-                body,
-                content_type,
-                timeout,
-            )?
-        } else {
-            http::request_typed(&self.socket, method, &target, body, content_type, timeout)?
-        };
+        let resp = http::request_typed(&self.socket, method, &target, body, content_type, timeout)?;
         Self::check(resp)
-    }
-
-    fn ensure_remote_read(&self, method: &str) -> Result<()> {
-        if self.is_remote() && !matches!(method, "GET" | "HEAD") {
-            return Err(Error::Protocol(
-                "SSH engines are read-only; select the local engine to make changes".into(),
-            ));
-        }
-        Ok(())
     }
 
     fn check(resp: http::Response) -> Result<http::Response> {
@@ -573,7 +538,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn lists_containers_over_a_socket() {
         let body = r#"[{"Id":"abcdef0123456789","Names":["db"],"State":"exited"}]"#;
         let response: &'static str = Box::leak(

@@ -292,20 +292,38 @@ fn keychain_error(e: &keyring::Error) -> Error {
     Error::Keychain(e.to_string())
 }
 
-/// The operating system's keychain (Keychain Access, Credential Manager, keyutils).
+/// The operating system's keychain (Keychain Access, Credential Manager, keyutils), for registry
+/// logins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct KeyringStore;
 
 impl SecretStore for KeyringStore {
     fn set(&self, account: &str, secret: &str) -> Result<()> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, account)
+        KeyringService(KEYCHAIN_SERVICE).set(account, secret)
+    }
+
+    fn get(&self, account: &str) -> Result<Option<String>> {
+        KeyringService(KEYCHAIN_SERVICE).get(account)
+    }
+
+    fn delete(&self, account: &str) -> Result<()> {
+        KeyringService(KEYCHAIN_SERVICE).delete(account)
+    }
+}
+
+/// The operating system's keychain, for the entries under one service name.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyringService(pub &'static str);
+
+impl SecretStore for KeyringService {
+    fn set(&self, account: &str, secret: &str) -> Result<()> {
+        keyring::Entry::new(self.0, account)
             .and_then(|e| e.set_password(secret))
             .map_err(|e| keychain_error(&e))
     }
 
     fn get(&self, account: &str) -> Result<Option<String>> {
-        let entry =
-            keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| keychain_error(&e))?;
+        let entry = keyring::Entry::new(self.0, account).map_err(|e| keychain_error(&e))?;
         match entry.get_password() {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
@@ -314,8 +332,7 @@ impl SecretStore for KeyringStore {
     }
 
     fn delete(&self, account: &str) -> Result<()> {
-        let entry =
-            keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| keychain_error(&e))?;
+        let entry = keyring::Entry::new(self.0, account).map_err(|e| keychain_error(&e))?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(keychain_error(&e)),

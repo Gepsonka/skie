@@ -27,7 +27,7 @@ use crate::ext_worker::{self, ExtCommand};
 use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
 use crate::load::{Load, Loaded};
 use crate::local::Local;
-use crate::ops::{NOT_CONNECTED, Op};
+use crate::ops::{Hidden, NOT_CONNECTED, Op};
 use crate::quadlet_worker::{self, QuadletCommand, QuadletList};
 use crate::tasks::TaskEvent;
 use crate::watch::{self, Watch};
@@ -38,8 +38,12 @@ use skie_podman::events::{self, Update};
 use skie_podman::machine::MachineResources;
 use skie_podman::machine::{Machine, MachineSpec};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
+use skie_podman::registry::SecretStore as _;
 use skie_podman::stats::Totals;
-use skie_podman::{CancelHandle, Client, LogOptions, LogStream, SshConnection, machine};
+use skie_podman::{
+    CancelHandle, Client, LogOptions, LogStream, Programs, Remote, SshConnection, SshProblem,
+    machine,
+};
 use skie_podman::{NetworkSpec, Secret, VolumeSpec};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
@@ -65,6 +69,15 @@ pub enum Connection {
     MachineStarting(String),
     /// The engine did not answer; carries the reason.
     Unreachable(String),
+    /// There is no connection to the chosen SSH engine.
+    Ssh {
+        /// The engine's name.
+        name: String,
+        /// What is wrong, or what it needs.
+        problem: SshProblem,
+        /// Counts what the user has done about it, so that the same answer twice is news twice.
+        attempt: u64,
+    },
     /// Connected and listing.
     Running,
 }
@@ -84,16 +97,36 @@ impl Connection {
             }
             Self::MachineStarting(name) => format!("Podman machine {name} is starting…"),
             Self::Unreachable(reason) => format!("Podman is unreachable: {reason}"),
+            Self::Ssh { name, problem, .. } => format!("SSH engine {name}: {problem}"),
             Self::Running => "Connected".to_owned(),
         }
     }
 }
 
+/// What the user tells an SSH engine that asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteAnswer {
+    /// The password, or the key's passphrase.
+    Secret {
+        /// What was typed.
+        secret: Hidden,
+        /// Keep it in the system keychain once it has worked.
+        remember: bool,
+    },
+    /// The server's key is the right one.
+    Trust {
+        /// The key's fingerprint.
+        fingerprint: String,
+    },
+}
+
 /// Everything the lists show, fetched together so they are consistent with each other.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
-    /// The engine's socket.
+    /// The engine's socket; for an SSH engine, the local one that leads to it.
     pub socket: Option<PathBuf>,
+    /// The SSH engine, unless it is a local one.
+    pub remote: Option<SshConnection>,
     /// Engine and host information.
     pub info: Info,
     /// Containers, without pods' infrastructure containers.
@@ -318,6 +351,10 @@ pub enum Command {
     UseSocket(Option<PathBuf>),
     /// Use this saved SSH engine, or `None` to return to local discovery.
     UseRemote(Option<SshConnection>),
+    /// Give the SSH engine in use what it asked for, and connect again.
+    AnswerRemote(RemoteAnswer),
+    /// Delete the password or passphrase saved under this name.
+    ForgetSecret(String),
     /// Select a saved SSH engine by name, or `None` for local discovery.
     SelectConnection(Option<String>),
     /// Add or update a saved SSH engine and connect to it.
@@ -529,6 +566,7 @@ impl Engine {
         let worker = Worker {
             socket_override,
             remote: None,
+            attempt: 0,
             client: Arc::clone(&shared),
             kube: kube_worker::spawn(Arc::clone(&send), Arc::clone(&forwards)),
             extensions,
@@ -593,7 +631,9 @@ pub(crate) type Reporter = dyn Fn(Msg) -> bool + Send + Sync;
 /// The state the worker thread owns.
 struct Worker {
     socket_override: Option<PathBuf>,
-    remote: Option<SshConnection>,
+    remote: Option<Remote>,
+    /// What the user has done about the SSH engine, counted.
+    attempt: u64,
     /// Shared with the events thread, which needs the current client to open its stream.
     client: Arc<Mutex<Option<Client>>>,
     /// Shared with the log thread, which reports on its own.
@@ -706,12 +746,27 @@ impl Worker {
                     }
                     self.refresh()
                 }
-                Command::UseRemote(remote) => {
-                    if self.remote != remote {
-                        self.remote = remote;
-                        self.set_client(None);
+                Command::UseRemote(connection) => {
+                    self.use_remote(connection);
+                    self.refresh()
+                }
+                Command::AnswerRemote(answer) => {
+                    self.attempt = self.attempt.wrapping_add(1);
+                    if let Some(remote) = &mut self.remote {
+                        match answer {
+                            RemoteAnswer::Secret { secret, remember } => {
+                                remote.answer(secret.0, remember);
+                            }
+                            RemoteAnswer::Trust { fingerprint } => remote.trust(fingerprint),
+                        }
                     }
                     self.refresh()
+                }
+                Command::ForgetSecret(account) => {
+                    if let Err(error) = skie_podman::ssh_secrets().delete(&account) {
+                        (self.send)(Msg::Done(Err(error.to_string())));
+                    }
+                    true
                 }
                 Command::Quadlet(command) => self.quadlet(command),
                 Command::Cluster(command) => self.cluster(command),
@@ -733,6 +788,33 @@ impl Worker {
         self.stop_logs();
         self.watching.store(true, Ordering::Release);
         drop(self.kube.send(KubeCommand::Shutdown));
+    }
+
+    /// Switch to an SSH engine, or back to the local one. The same engine again is another try.
+    fn use_remote(&mut self, connection: Option<SshConnection>) {
+        self.attempt = self.attempt.wrapping_add(1);
+        if let (Some(remote), Some(connection)) = (&mut self.remote, &connection)
+            && remote.connection() == connection
+        {
+            remote.retry();
+            return;
+        }
+        if self.remote.is_none() && connection.is_none() {
+            return;
+        }
+        self.remote = connection.map(|connection| {
+            Remote::new(
+                connection,
+                Arc::new(skie_podman::ssh_secrets()),
+                Programs::system(),
+            )
+        });
+        self.set_client(None);
+        // Logging in can take a while.
+        (self.send)(Msg::State {
+            connection: Connection::Connecting,
+            snapshot: None,
+        });
     }
 
     fn stop_logs(&mut self) {
@@ -1007,11 +1089,12 @@ impl Worker {
     }
 
     /// Re-discover if needed, fetch a snapshot, and report. `false` means the UI is gone.
-    fn refresh(&self) -> bool {
+    fn refresh(&mut self) -> bool {
         let (connection, snapshot, client) = discover(
             self.current_client(),
             self.socket_override.as_deref(),
-            self.remote.as_ref(),
+            self.remote.as_mut(),
+            self.attempt,
         );
         self.set_client(client);
         (self.send)(Msg::State {
@@ -1025,7 +1108,8 @@ impl Worker {
 fn discover(
     previous: Option<Client>,
     socket_override: Option<&Path>,
-    remote: Option<&SshConnection>,
+    remote: Option<&mut Remote>,
+    attempt: u64,
 ) -> (Connection, Option<Snapshot>, Option<Client>) {
     if let Some(client) = previous
         && client.ping().is_ok()
@@ -1034,23 +1118,25 @@ fn discover(
         return (Connection::Running, Some(snapshot), Some(client));
     }
 
-    if let Some(connection) = remote {
-        let client = match Client::over_ssh(connection.clone()) {
-            Ok(client) => client,
+    if let Some(remote) = remote {
+        let result = remote
+            .connect()
+            .and_then(|client| fetch(&client).map(|snapshot| (snapshot, client)));
+        return match result {
+            Ok((snapshot, client)) => (Connection::Running, Some(snapshot), Some(client)),
             Err(error) => {
-                return (Connection::Unreachable(error.to_string()), None, None);
+                let problem = match error {
+                    skie_podman::Error::Ssh { problem, .. } => problem,
+                    other => SshProblem::Failed(other.to_string()),
+                };
+                let name = remote.connection().name.clone();
+                let connection = Connection::Ssh {
+                    name,
+                    problem,
+                    attempt,
+                };
+                (connection, None, None)
             }
-        };
-        return match client.ping().and_then(|()| fetch(&client)) {
-            Ok(mut snapshot) => {
-                snapshot.socket = Some(connection.display_url().into());
-                (Connection::Running, Some(snapshot), Some(client))
-            }
-            Err(error) => (
-                Connection::Unreachable(format!("SSH engine {}: {error}", connection.name)),
-                None,
-                None,
-            ),
         };
     }
 
@@ -1200,6 +1286,7 @@ fn without_refreshes(commands: impl Iterator<Item = Command>) -> Vec<Command> {
 fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
     Ok(Snapshot {
         socket: Some(client.socket().to_path_buf()),
+        remote: client.remote().cloned(),
         info: client.info()?,
         // Pod infrastructure containers are an implementation detail; Podman Desktop hides them
         // too.

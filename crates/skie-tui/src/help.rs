@@ -217,13 +217,16 @@ const SECRETS: &[Entry] = &[
 ];
 
 const CONNECTIONS: &[Entry] = &[
-    enter("use", "browse this SSH engine read-only"),
+    enter(
+        "use",
+        "use this SSH engine; asks for a password if it needs one",
+    ),
     act('L', "L", "local", "return to local Podman discovery"),
     act('n', "n", "new", "save an SSH engine"),
     act('e', "e", "edit", "edit the selected engine"),
     act('d', "d", "remove", "remove the saved engine"),
     act('D', "D", "default", "use this engine at startup"),
-    note("read-only", "remote changes and live streams are disabled"),
+    note("read-only", "an engine refuses changes until e allows them"),
 ];
 
 const REGISTRIES: &[Entry] = &[

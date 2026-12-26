@@ -229,6 +229,17 @@ pub fn offline(connection: &Connection) -> Lines {
                 "The Troubleshooting page finds out why. R tries again.",
             );
         }
+        Connection::Ssh { name, problem, .. } => {
+            lines.push(
+                Look::Bad,
+                format!("The SSH engine {name} cannot be used yet."),
+            );
+            lines.text(Look::Plain, &problem.to_string());
+            lines.push(
+                Look::Plain,
+                "R tries again. On the Connections page, e edits the engine and L returns to the local one.",
+            );
+        }
     }
     lines
 }

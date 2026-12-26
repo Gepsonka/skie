@@ -7,9 +7,8 @@
 //! uses: `Read`/`Write`, `set_read_timeout`/`set_write_timeout`, `try_clone` and `shutdown`.
 //!
 //! Everything above this module is transport-agnostic and just calls [`connect`]. The [`Listener`]
-//! type is the matching server side; it exists for the fake engines used in tests.
+//! type is the matching server side, for SSH engines ([`crate::Tunnel`]) and for fake engines in tests.
 
-#[cfg(unix)]
 use std::io;
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Conn};
@@ -27,6 +26,17 @@ pub fn connect(path: &Path) -> io::Result<Conn> {
 
 #[cfg(windows)]
 pub use win::{Conn, Listener, PipeAddr, connect};
+
+/// An address only this user can reach: a socket in `dir`, which must be private, or on Windows a
+/// pipe with a name nobody can guess.
+pub(crate) fn private_endpoint(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    if cfg!(windows) {
+        let token = crate::askpass::random_token()?;
+        Ok(PathBuf::from(format!(r"\\.\pipe\skie-{name}-{token}")))
+    } else {
+        Ok(dir.join(name))
+    }
+}
 
 /// A fresh endpoint for a fake engine in tests. Unix socket paths are limited to ~104 bytes on
 /// macOS, so the unix form stays short; on Windows it is a unique pipe name.
@@ -184,8 +194,8 @@ mod win {
         System::{
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
             Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-                PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
             },
             Threading::{CreateEventW, INFINITE, WaitForSingleObject},
         },
@@ -602,7 +612,7 @@ mod win {
     #[derive(Debug, Clone, Copy)]
     pub struct PipeAddr;
 
-    /// Server side of a named pipe, mirroring `UnixListener`: used by the fake engines in tests.
+    /// Server side of a named pipe, mirroring `UnixListener`.
     pub struct Listener {
         name: Vec<u16>,
         /// A pipe instance that is already listening, so clients never find the pipe missing.
@@ -620,7 +630,7 @@ mod win {
             CreateNamedPipeW(
                 name.as_ptr(),
                 open_mode,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 64 * 1024,
                 64 * 1024,

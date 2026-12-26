@@ -82,6 +82,20 @@ impl RemoteConnections {
         self.engines.connections()
     }
 
+    /// The saved engine with this name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&SshConnection> {
+        self.engines.get(name)
+    }
+
+    /// Whether a saved engine logs in with the secret saved under this name.
+    #[must_use]
+    pub fn uses_secret(&self, account: &str) -> bool {
+        self.entries()
+            .iter()
+            .any(|engine| engine.keychain_account() == account)
+    }
+
     /// The active saved engine, or `None` for local discovery.
     #[must_use]
     pub fn active(&self) -> Option<&str> {
@@ -253,6 +267,8 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[SshConnection]) -> PageKe
 
 #[cfg(test)]
 mod tests {
+    use skie_podman::SshAuth;
+
     use super::*;
 
     fn connection(name: &str) -> SshConnection {
@@ -261,7 +277,9 @@ mod tests {
             host: format!("{name}.example.test"),
             user: "podman".into(),
             port: 22,
+            auth: SshAuth::Key,
             identity_file: None,
+            read_only: true,
         }
     }
 

@@ -156,11 +156,6 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached, the request cannot be written, the
     /// response headers are malformed or cut short, or Podman answers with a non-2xx status.
     pub fn events(&self) -> Result<EventStream> {
-        if self.is_remote() {
-            return Err(Error::Protocol(
-                "event streams are unavailable for read-only SSH engines".into(),
-            ));
-        }
         EventStream::open(
             self.socket(),
             &format!("{API_PREFIX}/libpod/events?stream=true"),
@@ -437,7 +432,8 @@ pub fn watch(
     let mut backoff = Backoff::default();
     let mut reported_down = false;
     while !stop.load(Ordering::Relaxed) {
-        let Some(client) = client() else {
+        let current = &client;
+        let Some(client) = current() else {
             // No engine yet: look again soon, without growing the backoff.
             if !reported_down {
                 on_update(Update::Disconnected("Podman is not connected".into()));
@@ -446,11 +442,6 @@ pub fn watch(
             sleep_unless_stopped(MIN_BACKOFF, stop);
             continue;
         };
-        if client.is_remote() {
-            // SSH snapshots use the worker's ordinary polling timer, not a local-only stream.
-            sleep_unless_stopped(MIN_BACKOFF, stop);
-            continue;
-        }
         match client.events() {
             Ok(mut stream) => {
                 on_update(Update::Connected);
@@ -463,6 +454,10 @@ pub fn watch(
                         Ok(Next::Event(ev)) => on_update(Update::Event(ev)),
                         Ok(Next::Idle) => {}
                         Err(e) => break e,
+                    }
+                    // Another engine was chosen. This one may well go on, but is of no interest.
+                    if current().is_some_and(|now| now.socket() != client.socket()) {
+                        break Error::Protocol("switched to another engine".into());
                     }
                 };
                 if connected_at.elapsed() >= HEALTHY_AFTER {

@@ -82,12 +82,22 @@ What takes a while runs in the background and is listed on the Tasks page, so yo
 asks first and says what goes with it. The lists follow Podman's events, with a refresh every 30 s in
 case one is missed.
 
-The Connections page browses another Podman server through the system's OpenSSH client. It uses
-`podman system dial-stdio` on the server, your SSH agent or an optional identity file, and
-never saves passwords or private-key contents. Endpoints are shared with the desktop app in
-`~/.skie/connections.json`. SSH engines are read-only in this increment: snapshots and inspect work,
-while mutations, interactive exec and live log following are refused; local Podman remains the
-default unless you choose a startup engine with `D`.
+The Connections page uses Podman on another machine through the system's OpenSSH client, which has to
+have `podman` and its socket there (`systemctl --user enable --now podman.socket`). Everything works
+as it does locally: lists, live logs, events, shells, builds and Compose.
+
+- **Key:** a key file, or the SSH agent and OpenSSH's default keys. A key with a passphrase asks for it.
+- **Password:** asked for when connecting. `Remember it in the system keychain` saves it there once it
+  has worked; it is never in a file, on a command line or in an environment variable, and is only ever
+  given to the server it belongs to.
+- **A new server** shows the fingerprint of its key and is only used, and added to `known_hosts`, once
+  you trust it. A server whose key has changed is refused.
+- **Changes:** an engine is read-only until you turn on `Allow changes` (`e`). A read-only engine
+  refuses everything else, whichever program asks.
+
+After a wrong password Skie waits for you instead of trying again, so that it does not lock the
+account. Engines are shared with the desktop app in `~/.skie/connections.json`. Local Podman remains
+the default unless you choose a startup engine with `D`.
 
 ## Extensions
 

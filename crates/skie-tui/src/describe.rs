@@ -4,7 +4,9 @@
 use serde_json::Value;
 use skie_podman::models::{Container, PortMapping, parse_rfc3339};
 use skie_podman::stats::History;
-use skie_podman::{Connections, HealthCheck, HistoryEntry, PlatformImage, Processes};
+use skie_podman::{
+    Connections, HealthCheck, HistoryEntry, PlatformImage, Processes, SshConnection,
+};
 
 use crate::fmt::{bar, format_age, format_size, sparkline};
 
@@ -109,7 +111,7 @@ fn labels(value: &Value, pointer: &str) -> Vec<String> {
 }
 
 /// The published ports of an `inspect` answer: `http://localhost:8080 → 80/tcp`.
-fn ports(inspect: &Value) -> Vec<String> {
+fn ports(inspect: &Value, engine: Option<&SshConnection>) -> Vec<String> {
     let mut found = Vec::new();
     let published = inspect
         .pointer("/NetworkSettings/Ports")
@@ -125,7 +127,7 @@ fn ports(inspect: &Value) -> Vec<String> {
                 protocol: protocol.to_owned(),
             };
             let from = mapping
-                .url()
+                .url_on(engine)
                 .unwrap_or_else(|| mapping.host_port.to_string());
             found.push(format!("{from} → {inside}"));
         }
@@ -136,7 +138,12 @@ fn ports(inspect: &Value) -> Vec<String> {
 
 /// A container: what it is, how it is doing, and what it is connected to.
 #[must_use]
-pub fn container(inspect: &Value, usage: Option<&History>, now: i64) -> String {
+pub fn container(
+    inspect: &Value,
+    engine: Option<&SshConnection>,
+    usage: Option<&History>,
+    now: i64,
+) -> String {
     let mut text = Text::default();
     let status = string(inspect, "/State/Status");
     let exit = number(inspect, "/State/ExitCode");
@@ -162,7 +169,7 @@ pub fn container(inspect: &Value, usage: Option<&History>, now: i64) -> String {
     if memory > 0 {
         text.pair("Memory limit", &format_size(memory));
     }
-    text.pairs("Ports", ports(inspect));
+    text.pairs("Ports", ports(inspect, engine));
 
     if let Some(point) = usage.and_then(History::latest) {
         text.heading("Usage");
@@ -502,7 +509,7 @@ mod tests {
                 "Networks": {"front": {"IPAddress": "10.89.0.2"}}},
             "Mounts": [{"Name": "data", "Destination": "/data", "RW": false}]
         });
-        let text = container(&inspect, None, NOW);
+        let text = container(&inspect, None, None, NOW);
         for expected in [
             "State           running",
             "nginx -g",
@@ -525,7 +532,7 @@ mod tests {
     fn a_stopped_container_says_how_it_ended() {
         let inspect = json!({"State": {"Status": "exited", "ExitCode": 137,
             "FinishedAt": "2026-01-05T09:59:00Z"}});
-        let text = container(&inspect, None, NOW);
+        let text = container(&inspect, None, None, NOW);
         assert!(text.contains("exited with code 137"), "{text}");
         assert!(text.contains("Finished"), "{text}");
     }
