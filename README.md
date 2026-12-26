@@ -71,14 +71,18 @@ unwrap, index and panic. Unsafe code is denied except in the Windows named-pipe 
 - `crates/skie-tui` – terminal UI (ratatui) on the same engine, Kubernetes and Quadlet crates; see [its README](crates/skie-tui/README.md)
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
-Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
+Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. **Prune…** on each of them removes what is not in use, after asking: stopped containers and pods, untagged or all unused images, unused volumes and networks. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `image-detail:<ref>` / `image-load` / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
 
 ## Image workflows
 
 - **Pull** shows per-layer byte progress (streamed from the Docker-compatible `/images/create` endpoint, the one that reports sizes).
 - **Tag / Push** (Images → row action): add a name to an image, or push it to a registry with progress. Optional username/password are sent as `X-Registry-Auth` for that push only and never stored; leave them empty to use the credentials saved on the Registries page (system keychain), else the engine's `podman login` credentials. "Skip TLS verification" is for plain-HTTP/self-signed registries such as a local `registry:2`.
+- **Image page** (click an image's name): names and the containers using it, **History** (the build steps, with what each added) and the inspect JSON.
+- **Save** (image page, or select several in the list): writes a `docker-archive` file that Skie, `podman load` and `docker load` read. All names of an image are kept.
+- **Load / Import** (Images): load such archives, or turn a tar of files into a one-layer image. **Export** on a container's page writes that tar (without its volumes).
+- Archives are streamed, so size does not matter, and written to a temporary file first: a failed save never leaves half a file or replaces a good one.
 - **Build** (Images → Build image): choose a context folder (native picker or a typed path), optional Containerfile path, tags, build args, target stage, platform and `--no-cache`. The context is tarred to a temp file (honouring `.containerignore`/`.dockerignore`) and POSTed to `/libpod/build`; the log streams into the page.
 - **Run** form: ports, env, command, volumes (`/host/path:/ctr[:ro]` bind or `name:/ctr` named), network (default/host/none/any user network), restart policy, memory and CPU limits, remove-on-exit.
 

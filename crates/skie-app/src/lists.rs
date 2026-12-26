@@ -295,6 +295,11 @@ impl Skie {
         if targets.is_empty() {
             return;
         }
+        if action == BulkAction::Save {
+            // Keeps the selection, as the file dialog can still be cancelled.
+            self.save_images(&targets, cx);
+            return;
+        }
         let n = targets.len();
         let title = format!("{} {n} {}", action.verb(), list.noun(n));
         let keys = targets.iter().map(|id| busy_key(list, id)).collect();

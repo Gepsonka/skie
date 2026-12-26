@@ -138,6 +138,10 @@ pub enum Route {
     Build,
     /// Tag and push the named local image.
     Image(String),
+    /// One image's summary, history and inspect output, by id or name.
+    ImageDetail(String),
+    /// Load image archives or import a filesystem.
+    ImageLoad,
     Pod(String),
     PodCreate,
     PlayKube,
@@ -459,6 +463,10 @@ impl Skie {
             }
             (Some("build"), _) => self.go(Route::Build, window, cx),
             (Some("image"), Some(image)) => self.go(Route::Image(image.to_owned()), window, cx),
+            (Some("image-detail"), Some(image)) => {
+                self.go(Route::ImageDetail(image.to_owned()), window, cx);
+            }
+            (Some("image-load"), _) => self.go(Route::ImageLoad, window, cx),
             (Some("pod-create"), _) => self.go(Route::PodCreate, window, cx),
             (Some("play-kube"), _) => self.go(Route::PlayKube, window, cx),
             (Some("volume-create"), _) => self.go(Route::VolumeCreate, window, cx),
@@ -746,7 +754,11 @@ impl Skie {
         Some(match &self.route {
             Route::Page(p) => *p,
             Route::Container(_) => Page::Containers,
-            Route::Run(_) | Route::Build | Route::Image(_) => Page::Images,
+            Route::Run(_)
+            | Route::Build
+            | Route::Image(_)
+            | Route::ImageDetail(_)
+            | Route::ImageLoad => Page::Images,
             Route::Pod(_) | Route::PodCreate | Route::PlayKube => Page::Pods,
             Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
             Route::Network(_) | Route::NetworkCreate => Page::Networks,
@@ -1183,6 +1195,8 @@ impl Render for Skie {
             Route::Run(_) => self.run_form(cx),
             Route::Build => self.build_page(cx),
             Route::Image(_) => self.image_ops(cx),
+            Route::ImageDetail(id) => self.image_detail(&id, engine, cx),
+            Route::ImageLoad => self.image_load(engine, cx),
             Route::Pod(id) => self.pod_detail(&id, engine, cx),
             Route::PodCreate => self.pod_create(engine, cx),
             Route::PlayKube => self.play_kube_form(cx),

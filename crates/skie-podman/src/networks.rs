@@ -7,6 +7,7 @@ use crate::{
     client::url_encode,
     error::Result,
     models::{Container, Network},
+    prune::Prune,
 };
 
 /// What the "Create network" form edits.
@@ -108,21 +109,11 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
     /// status, or the response is not the expected JSON.
     pub fn prune_networks_where(&self, label: Option<&str>) -> Result<Vec<PrunedNetwork>> {
-        let resp = self.send(
-            "POST",
-            &crate::volumes::prune_target("networks", label),
-            None,
-        )?;
-        let v: Value = serde_json::from_slice(&resp.body)?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
-            .map(|e| PrunedNetwork {
-                name: e["Name"].as_str().unwrap_or_default().to_owned(),
-                error: e["Error"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
+        let pruned = self.prune(Prune::Networks, label)?.into_iter();
+        Ok(pruned
+            .map(|p| PrunedNetwork {
+                name: p.name,
+                error: p.error,
             })
             .collect())
     }
