@@ -11,7 +11,7 @@ use skie_podman::machine::{MachineResources, MachineSpec};
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
     BuildSpec, Credentials, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions, RestartPolicy,
-    RunSpec, Security, VolumeSpec, input, is_cidr,
+    RunSpec, Security, SshConnection, VolumeSpec, input, is_cidr,
 };
 
 use crate::engine::{Command, MachineCommand};
@@ -36,6 +36,8 @@ pub enum FormKind {
     Volume,
     /// Create a network.
     Network,
+    /// Add or edit a saved SSH Podman engine.
+    Connection { existing: Option<SshConnection> },
     /// Create a pod.
     Pod {
         /// Names of the containers to move into it.
@@ -228,6 +230,7 @@ pub fn new_form(kind: &FormKind) -> Form {
                 Field::text("labels", "Labels", "key=value, other=value"),
             ],
         ),
+        FormKind::Connection { existing } => connection_form(existing.as_ref()),
         FormKind::Machine => {
             let defaults = MachineSpec::default();
             Form::new(
@@ -569,8 +572,44 @@ const STARTUP_PAGES: &[&str] = &[
     "Compose",
     "Secrets",
     "Registries",
+    "Connections",
     "Tasks",
 ];
+
+fn connection_form(existing: Option<&SshConnection>) -> Form {
+    let current = existing.cloned().unwrap_or_else(|| SshConnection {
+        name: String::new(),
+        host: String::new(),
+        user: "podman".to_owned(),
+        port: 22,
+        identity_file: None,
+    });
+    Form::new(
+        if existing.is_some() {
+            "Edit SSH engine"
+        } else {
+            "Add SSH engine"
+        },
+        "Save",
+        vec![
+            Field::text("name", "Name", "production").with_text(&current.name),
+            Field::text("host", "Host", "server.example.com").with_text(&current.host),
+            Field::text("user", "User", "podman").with_text(&current.user),
+            Field::text("port", "Port", "22").with_text(&current.port.to_string()),
+            Field::path(
+                "identity",
+                "Identity file",
+                "~/.ssh/id_ed25519 (optional; agent also works)",
+            )
+            .with_text(
+                &current
+                    .identity_file
+                    .as_ref()
+                    .map_or_else(String::new, |path| path.display().to_string()),
+            ),
+        ],
+    )
+}
 
 /// Turn a filled-in form into the command that carries it out, or say what is wrong with it.
 ///
@@ -586,6 +625,7 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             labels: parse_pairs(form.text("labels"), "Labels")?,
         })),
         FormKind::Network => build_network(form).map(Command::CreateNetwork),
+        FormKind::Connection { existing } => build_connection(existing.as_ref(), form),
         FormKind::Machine => {
             build_machine(form).map(|spec| Command::Machine(MachineCommand::Create(spec)))
         }
@@ -973,6 +1013,26 @@ fn build_machine(form: &Form) -> Result<MachineSpec, String> {
     };
     spec.validate()?;
     Ok(spec)
+}
+
+fn build_connection(existing: Option<&SshConnection>, form: &Form) -> Result<Command, String> {
+    let connection = SshConnection {
+        name: required(form, "name", "A name")?,
+        host: required(form, "host", "A host")?,
+        user: required(form, "user", "A user")?,
+        port: form
+            .text("port")
+            .parse::<u16>()
+            .map_err(|_error| "Port must be a number from 1 to 65535".to_owned())?,
+        identity_file: Some(form.text("identity"))
+            .filter(|path| !path.is_empty())
+            .map(expand_home),
+    };
+    connection.validate().map_err(|error| error.to_string())?;
+    Ok(Command::SaveConnection {
+        connection,
+        previous: existing.map(|connection| connection.name.clone()),
+    })
 }
 
 fn build_network(form: &Form) -> Result<NetworkSpec, String> {
@@ -1478,6 +1538,39 @@ mod tests {
             "other toggles default off"
         );
         assert_eq!(spec.subnet, "10.89.0.0/24", "subnet");
+    }
+
+    #[test]
+    fn the_connection_form_validates_and_saves_only_ssh_settings() {
+        let kind = FormKind::Connection { existing: None };
+        let mut form = new_form(&kind);
+        fill(&mut form, "name", "build");
+        fill(&mut form, "host", "builder.example.test");
+        fill(&mut form, "user", "podman");
+        fill(&mut form, "port", "");
+        form.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        fill(&mut form, "port", "2222");
+        fill(&mut form, "identity", "/keys/id_ed25519");
+        let Ok(Command::SaveConnection {
+            connection,
+            previous,
+        }) = build(&kind, &form)
+        else {
+            panic!("expected a save-connection command");
+        };
+        assert_eq!(connection.name, "build");
+        assert_eq!(connection.port, 2222);
+        assert_eq!(
+            connection.identity_file,
+            Some(std::path::PathBuf::from("/keys/id_ed25519"))
+        );
+        assert_eq!(previous, None);
+
+        let mut form = new_form(&kind);
+        fill(&mut form, "name", "bad");
+        fill(&mut form, "host", "host name");
+        fill(&mut form, "user", "podman");
+        assert!(build(&kind, &form).is_err());
     }
 
     #[test]

@@ -194,6 +194,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Compose => lists::compose(app, frame, area),
         Page::Secrets => lists::secrets(app, frame, area),
         Page::Registries => lists::registries(app, frame, area),
+        Page::Connections => lists::connections(app, frame, area),
         Page::Tasks => lists::tasks(app, frame, area),
         Page::Extensions => lists::extensions(app, frame, area),
         Page::Kubernetes => kube::render(app, frame, area),

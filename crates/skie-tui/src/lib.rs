@@ -36,6 +36,7 @@ pub mod app;
 pub mod cli;
 pub mod cluster_worker;
 pub mod compose;
+pub mod connections;
 pub mod containers;
 pub mod describe;
 pub mod desktop;

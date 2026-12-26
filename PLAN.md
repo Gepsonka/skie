@@ -107,7 +107,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] zstd extension image layers (`ruzstd`, pure Rust, size-capped)
 - [x] Extension registry suggestions (`registry.suggestRegistry`, Registries page; WASM `suggest-registry`)
 - [x] Extensions follow-ups: authentication providers and registry credential providers (JS + opt-in WASM services WIT)
-- [ ] Remote Podman engines over SSH: browse a remote machine's containers, images, pods, volumes and networks; save, select, edit and remove named SSH connections
+- [x] Remote Podman engines over SSH (terminal UI, read-only): browse a remote machine's containers, images, pods, volumes and networks; save, select, edit and remove named SSH connections; mutations, interactive exec and live log following are explicitly refused
 
 ### M3 — Polish & distribution
 - [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)

@@ -113,6 +113,7 @@ All of these stream through `skie-podman`'s own incremental reader (`stream.rs`)
 
 - **Compose** page: containers are grouped by their `com.docker.compose.project` / `io.podman.compose.project` label. Start, stop, restart and remove use the API; Up and Down run `podman compose` (needs `docker-compose` or `podman-compose` installed).
 - **Registries** page: search Docker Hub / Quay and pull from the results; save registry credentials in the system keychain (only the registry/username index lives in `~/.skie/registries.json`). Stored credentials are sent as `X-Registry-Auth` on pulls. On Linux the keychain backend is the kernel keyutils store for now.
+- **SSH connections** (terminal UI): browse saved remote Podman engines through the system's OpenSSH client. The shared `~/.skie/connections.json` stores endpoints and optional identity-file paths, never passwords or key contents. This first increment is read-only: mutations, interactive exec and live log following are refused, and snapshots use a 30-second fallback poll.
 - **Stats**: CPU, memory and network charts on a running container's Summary tab, and engine-wide usage on the Dashboard. Sampled every 2 s from `/libpod/containers/stats?stream=false` while those pages are open.
 
 Live tests against a real Podman (create `skie-live-*` throwaway resources and remove them): `cargo test -p skie-podman --test live -- --ignored --test-threads=1`.
