@@ -2,8 +2,8 @@
 
 use crate::ui::Clickable as _;
 use gpui::{
-    App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Window, div, prelude::*, px, rems,
-    uniform_list,
+    App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Stateful, Window, div, prelude::*,
+    px, rems, uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName,
@@ -54,6 +54,11 @@ fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
         ContainerState::Exited => (theme::gray(), "Exited"),
         ContainerState::Other => (theme::gray(), "Unknown"),
     }
+}
+
+/// What the button that gets a container going is called.
+fn start_verb(c: &Container) -> &'static str {
+    if c.is_paused() { "Resume" } else { "Start" }
 }
 
 pub fn matches_filter(query: &str, fields: &[&str]) -> bool {
@@ -338,10 +343,11 @@ impl Skie {
                                         move |cl| cl.stop_container(&id),
                                     ))
                             } else {
-                                button(format!("start-{}", c.id), "Start", Kind::Subtle, busy)
+                                let verb = start_verb(c);
+                                button(format!("start-{}", c.id), verb, Kind::Subtle, busy)
                                     .on_click(run(
                                         cx,
-                                        format!("Start container {name}"),
+                                        format!("{verb} container {name}"),
                                         key.clone(),
                                         move |cl| cl.start_container(&id),
                                     ))
@@ -460,6 +466,61 @@ impl Skie {
             .child(term.clone())
     }
 
+    /// Start, stop and the like, as far as they apply to the state the container is in.
+    fn state_buttons(
+        c: &Container,
+        key: &str,
+        busy: bool,
+        cx: &Context<'_, Self>,
+    ) -> impl Iterator<Item = Stateful<Div>> + use<> {
+        let name = c.name().to_owned();
+        let cid = c.id.clone();
+        let toggle = if c.is_running() {
+            button("d-stop", "Stop", Kind::Subtle, busy).on_click(run(
+                cx,
+                format!("Stop container {name}"),
+                key.to_owned(),
+                move |cl| cl.stop_container(&cid),
+            ))
+        } else {
+            let verb = start_verb(c);
+            button("d-start", verb, Kind::Primary, busy).on_click(run(
+                cx,
+                format!("{verb} container {name}"),
+                key.to_owned(),
+                move |cl| cl.start_container(&cid),
+            ))
+        };
+        let cid = c.id.clone();
+        let pause = c.is_running().then(|| {
+            button("d-pause", "Pause", Kind::Subtle, busy).on_click(run(
+                cx,
+                format!("Pause container {name}"),
+                key.to_owned(),
+                move |cl| cl.pause_container(&cid),
+            ))
+        });
+        let cid = c.id.clone();
+        let kill = (c.is_running() || c.is_paused()).then(|| {
+            button("d-kill", "Kill", Kind::Danger, busy).on_click(run(
+                cx,
+                format!("Kill container {name}"),
+                key.to_owned(),
+                move |cl| cl.kill_container(&cid),
+            ))
+        });
+        let cid = c.id.clone();
+        let restart = button("d-restart", "Restart", Kind::Subtle, busy).on_click(run(
+            cx,
+            format!("Restart container {name}"),
+            key.to_owned(),
+            move |cl| cl.restart_container(&cid),
+        ));
+        [Some(toggle), pause, Some(restart), kill]
+            .into_iter()
+            .flatten()
+    }
+
     pub fn container_detail(&self, id: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back = button("back", "← Containers", Kind::Subtle, false).on_click(cx.listener(
             |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Containers), window, cx),
@@ -484,29 +545,7 @@ impl Skie {
         let (_, label) = container_badge(c.container_state());
 
         let name = c.name().to_owned();
-        let cid = c.id.clone();
-        let toggle = if c.is_running() {
-            button("d-stop", "Stop", Kind::Subtle, busy).on_click(run(
-                cx,
-                format!("Stop container {name}"),
-                key.clone(),
-                move |cl| cl.stop_container(&cid),
-            ))
-        } else {
-            button("d-start", "Start", Kind::Primary, busy).on_click(run(
-                cx,
-                format!("Start container {name}"),
-                key.clone(),
-                move |cl| cl.start_container(&cid),
-            ))
-        };
-        let cid = c.id.clone();
-        let restart = button("d-restart", "Restart", Kind::Subtle, busy).on_click(run(
-            cx,
-            format!("Restart container {name}"),
-            key.clone(),
-            move |cl| cl.restart_container(&cid),
-        ));
+        let state_buttons = Self::state_buttons(c, &key, busy, cx);
         let cid = c.id.clone();
         let delete = button("d-delete", "Delete", Kind::Danger, busy).on_click({
             let title = format!("Remove container {name}");
@@ -635,8 +674,7 @@ impl Skie {
                 .flex()
                 .gap_2()
                 .child(back)
-                .child(toggle)
-                .child(restart)
+                .children(state_buttons)
                 .child(Self::export_button(c, busy, cx))
                 .child(delete)
                 .children(self.ext_menu(

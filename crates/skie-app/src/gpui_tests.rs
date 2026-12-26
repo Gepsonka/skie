@@ -2427,6 +2427,63 @@ async fn archives_are_loaded_and_filesystems_imported(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// ---- Pause and kill --------------------------------------------------------------------------
+
+#[gpui::test]
+async fn a_running_container_can_be_paused_and_a_paused_one_resumed(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    for action in ["pause", "start"] {
+        fake.route(
+            "POST",
+            &format!("/libpod/containers/{WEB}/{action}"),
+            204,
+            "",
+        );
+    }
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-pause");
+    assert!(vcx.debug_bounds("d-kill").is_some());
+    // From here on the engine lists it as paused.
+    fake.route(
+        "GET",
+        "/libpod/containers/json",
+        200,
+        &format!(r#"[{{"Id":"{WEB}","Names":["web"],"Image":"nginx","State":"paused"}}]"#),
+    );
+    click(&mut vcx, "d-pause");
+    wait_for_element(cx, &mut vcx, "d-start");
+    assert!(fake.saw(&format!("POST /libpod/containers/{WEB}/pause")));
+    assert!(
+        vcx.debug_bounds("d-kill").is_some(),
+        "it can still be killed"
+    );
+    click(&mut vcx, "d-start");
+    wait_until(cx, "the start request", |_| {
+        fake.saw(&format!("POST /libpod/containers/{WEB}/start"))
+    });
+    let titles: Vec<String> = h.engine.read_with(&vcx, |e, _| {
+        e.tasks.newest_first().map(|t| t.title.clone()).collect()
+    });
+    assert!(
+        titles.iter().any(|t| t == "Resume container web"),
+        "{titles:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_container_can_be_killed(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("POST", &format!("/libpod/containers/{WEB}/kill"), 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-kill");
+    click(&mut vcx, "d-kill");
+    wait_until(cx, "the kill request", |_| {
+        fake.saw(&format!("POST /libpod/containers/{WEB}/kill"))
+    });
+}
+
 // ---- Prune -----------------------------------------------------------------------------------
 
 #[gpui::test]

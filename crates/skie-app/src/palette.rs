@@ -267,6 +267,8 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<Match> {
 pub enum ContainerOp {
     Start,
     Stop,
+    Pause,
+    Kill,
     Restart,
     Remove,
 }
@@ -398,6 +400,11 @@ pub fn build_items(engine: &Engine, ext: &Extensions, query: &str) -> Vec<Item> 
         );
         if c.is_running() {
             items.push(go(ContainerOp::Stop, "Stop"));
+            items.push(go(ContainerOp::Pause, "Pause"));
+            items.push(go(ContainerOp::Kill, "Kill"));
+        } else if c.is_paused() {
+            items.push(go(ContainerOp::Start, "Resume"));
+            items.push(go(ContainerOp::Kill, "Kill"));
         } else {
             items.push(go(ContainerOp::Start, "Start"));
         }
@@ -608,6 +615,8 @@ impl Skie {
                     e.run_op(key, cx, move |c| match op {
                         ContainerOp::Start => c.start_container(&id),
                         ContainerOp::Stop => c.stop_container(&id),
+                        ContainerOp::Pause => c.pause_container(&id),
+                        ContainerOp::Kill => c.kill_container(&id),
                         ContainerOp::Restart => c.restart_container(&id),
                         ContainerOp::Remove => c.remove_container(&id, true),
                     });
