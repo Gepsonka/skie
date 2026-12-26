@@ -255,6 +255,12 @@ const KUBERNETES: &[Entry] = &[
     act('A', "A", "apply", "apply Kubernetes YAML"),
     act('f', "f", "forward", "forward a port to this computer"),
     act('F', "F", "", "open or stop a forwarded port"),
+    act(
+        'R',
+        "R",
+        "refresh",
+        "read it again: nothing asks the cluster by itself",
+    ),
     act('i', "i", "", "describe"),
     act('y', "y", "yaml", "show its YAML"),
     act('v', "v", "", "show a secret with its values"),

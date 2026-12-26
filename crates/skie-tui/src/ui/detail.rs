@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::detail::{Detail, Inspect, LogState, Tab};
+use crate::engine::Resource;
 
 pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
     let block = Block::bordered().title(title(detail));
@@ -80,11 +81,12 @@ fn marked<'a>(line: &'a str, needle: &str) -> Line<'a> {
 
 /// ` container web · Summary [Logs] Processes … · following `.
 fn title(detail: &Detail) -> Line<'static> {
-    let mut spans = vec![Span::raw(format!(
-        " {} {} ·",
-        detail.resource().noun(),
-        detail.name()
-    ))];
+    // What is from a cluster or a quadlet says what it is by its name.
+    let noun = match detail.resource() {
+        Resource::Kube => String::new(),
+        resource => format!("{} ", resource.noun()),
+    };
+    let mut spans = vec![Span::raw(format!(" {noun}{} ·", detail.name()))];
     for tab in Tab::of(detail.resource()) {
         let title = detail.tab_title(*tab);
         spans.push(Span::raw(" "));

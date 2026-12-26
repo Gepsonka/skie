@@ -324,7 +324,8 @@ pub fn new_form(kind: &FormKind) -> Form {
                 &format!("Forward a port of {}", object.name),
                 "Forward",
                 vec![
-                    Field::text("remote", "Its port", "80").with_text(&port),
+                    Field::text("remote", "Its port", "the one it listens on, such as 80")
+                        .with_text(&port),
                     Field::text("local", "Port on this computer", "empty for a fitting one"),
                 ],
             )

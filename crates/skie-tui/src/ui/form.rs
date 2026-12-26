@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::form::{Field, FieldKind, Form};
 
 /// Width reserved for the label column.
-const LABEL_WIDTH: usize = 24;
+const LABEL_WIDTH: usize = 30;
 
 pub(super) fn render(form: &Form, frame: &mut Frame<'_>, area: Rect) {
     let block = Block::bordered().title(format!(" {} ", form.title()));
