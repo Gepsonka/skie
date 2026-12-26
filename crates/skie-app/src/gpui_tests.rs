@@ -2152,6 +2152,280 @@ async fn a_stopped_container_has_no_terminal(cx: &mut TestAppContext) {
     assert!(!fake.saw(&format!("POST /libpod/containers/{DB}/exec")));
 }
 
+// ---- Image page, archives ---------------------------------------------------------------------
+
+/// A fresh folder for the files of one test.
+fn test_folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("skie-archives-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Waits until the engine has no unfinished task and returns the titles and errors of all tasks,
+/// newest first.
+fn finished_tasks(cx: &mut TestAppContext, h: &Harness) -> Vec<(String, Option<String>)> {
+    wait_until(cx, "the tasks to finish", |cx| {
+        cx.read_entity(&h.engine, |e, _| {
+            !e.tasks.is_empty() && e.tasks.running() == 0
+        })
+    });
+    cx.read_entity(&h.engine, |e, _| {
+        e.tasks
+            .newest_first()
+            .map(|t| {
+                let error = match &t.state {
+                    TaskState::Failed(e) => Some(e.clone()),
+                    _ => None,
+                };
+                (t.title.clone(), error)
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn an_image_opens_from_the_list_and_shows_its_history(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/images/img1/history",
+        200,
+        r#"[{"Created":1700000000,"CreatedBy":"/bin/sh -c apk add curl","Size":42},{"CreatedBy":"/bin/sh -c LONG"}]"#
+            .replace("LONG", &"make install && ".repeat(40))
+            .as_str(),
+    );
+    fake.route("GET", "/libpod/images/img1/json", 200, r#"{"Id":"img1"}"#);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    wait_for_element(cx, &mut vcx, "open-img-img1");
+    click(&mut vcx, "open-img-img1");
+    assert_eq!(route(&h, &mut vcx), Route::ImageDetail("img1".into()));
+    wait_until(cx, "history and inspect", |cx| {
+        h.skie.read_with(cx, |s, _| {
+            s.res.history.is_some() && s.res.inspect.is_some() && s.res.users.is_some()
+        })
+    });
+    h.skie.read_with(&vcx, |s, _| {
+        let history = s.res.history.clone().unwrap().unwrap();
+        assert_eq!(history[0].instruction(), "RUN apk add curl");
+        assert!(s.res.inspect.clone().unwrap().unwrap().contains("img1"));
+    });
+    // A long step opens and closes; a short one has nothing to open.
+    click(&mut vcx, "res-tab-History");
+    for (step, open) in [(0, None), (1, Some(1)), (1, None)] {
+        wait_for_element(cx, &mut vcx, "history-step-1");
+        click(&mut vcx, leak(format!("history-step-{step}")));
+        h.skie
+            .read_with(&vcx, |s, _| assert_eq!(s.res.history_open, open));
+    }
+    for tab in ["res-tab-Inspect", "res-tab-Summary"] {
+        wait_for_element(cx, &mut vcx, tab);
+        click(&mut vcx, tab);
+    }
+}
+
+#[gpui::test]
+async fn saving_an_image_writes_the_file_the_user_picked(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("GET", "/libpod/images/export", 200, "ARCHIVE");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let dir = test_folder("save");
+    go(&h, &mut vcx, Route::ImageDetail("img1".into()));
+    wait_for_element(cx, &mut vcx, "img-save");
+
+    // Cancelling the dialog does nothing.
+    click(&mut vcx, "img-save");
+    vcx.simulate_new_path_selection(|_| None);
+    vcx.run_until_parked();
+    assert!(!fake.saw("GET /libpod/images/export"));
+
+    click(&mut vcx, "img-save");
+    let dest = dir.join("nginx.tar");
+    vcx.simulate_new_path_selection(|_| Some(dest.clone()));
+    let tasks = finished_tasks(cx, &h);
+    assert_eq!(
+        tasks,
+        [(
+            "Save image docker.io/library/nginx:alpine to nginx.tar".to_owned(),
+            None
+        )]
+    );
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "ARCHIVE");
+    assert!(fake.requests().iter().any(|r| {
+        r.starts_with("GET /libpod/images/export")
+            && r.contains("references=docker.io/library/nginx:alpine")
+    }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+async fn selected_images_are_saved_together(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/images/json",
+        200,
+        r#"[{"Id":"img1","RepoTags":["localhost/a:1","localhost/a:2"]},{"Id":"img2","RepoTags":null},{"Id":"img3","RepoTags":["localhost/c:1"]}]"#,
+    );
+    fake.route("GET", "/libpod/images/export", 200, "ARCHIVE");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let dir = test_folder("bulk");
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    for checkbox in ["sel-Images-img1", "sel-Images-img2"] {
+        wait_for_element(cx, &mut vcx, checkbox);
+        click(&mut vcx, checkbox);
+    }
+    wait_for_element(cx, &mut vcx, "bulk-Images-Save");
+    click(&mut vcx, "bulk-Images-Save");
+    vcx.simulate_new_path_selection(|_| Some(dir.join("both.tar")));
+    let tasks = finished_tasks(cx, &h);
+    assert_eq!(tasks, [("Save 2 images to both.tar".to_owned(), None)]);
+    // Every name of an image, or its id when it has none; not the image left out.
+    let request = fake
+        .requests()
+        .into_iter()
+        .find(|r| r.starts_with("GET /libpod/images/export"))
+        .unwrap();
+    assert!(
+        request.ends_with("&references=localhost/a:1&references=localhost/a:2&references=img2"),
+        "{request}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+async fn a_container_is_exported_to_a_file(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        &format!("/libpod/containers/{WEB}/export"),
+        200,
+        "FILES",
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let dir = test_folder("export");
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-export");
+    click(&mut vcx, "d-export");
+    vcx.simulate_new_path_selection(|_| Some(dir.join("web.tar")));
+    let tasks = finished_tasks(cx, &h);
+    assert_eq!(
+        tasks,
+        [("Export container web to web.tar".to_owned(), None)]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("web.tar")).unwrap(),
+        "FILES"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+async fn archives_are_loaded_and_filesystems_imported(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/images/load",
+        200,
+        r#"{"Names":["localhost/a:1"]}"#,
+    );
+    fake.route("POST", "/libpod/images/import", 200, r#"{"Id":"sha256:1"}"#);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let dir = test_folder("load");
+    let file = dir.join("My App.tar");
+    std::fs::write(&file, "TAR").unwrap();
+
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    wait_for_element(cx, &mut vcx, "load-open");
+    click(&mut vcx, "load-open");
+    assert_eq!(route(&h, &mut vcx), Route::ImageLoad);
+    // The test platform has no dialog for picking files, so this starts where it ends.
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        s.load_archives(vec![file.clone()], window, cx);
+    });
+    assert_eq!(route(&h, &mut vcx), Route::Page(Page::Images));
+    finished_tasks(cx, &h);
+    assert_eq!(fake.body_of("POST /libpod/images/load").unwrap(), "TAR");
+
+    go(&h, &mut vcx, Route::ImageLoad);
+    wait_for_element(cx, &mut vcx, "import-go");
+    click(&mut vcx, "import-go");
+    let error = h.engine.read_with(&vcx, |e, _| e.last_error.clone());
+    assert_eq!(error.as_deref(), Some("Choose a tar file to import"));
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        s.set_import_file(vec![file.clone()], window, cx);
+    });
+    click(&mut vcx, "import-go");
+    let tasks = finished_tasks(cx, &h);
+    assert!(
+        tasks.contains(&(
+            "Import My App.tar as localhost/my-app:latest".to_owned(),
+            None
+        )),
+        "{tasks:?}"
+    );
+    assert!(fake.saw("POST /libpod/images/import?reference=localhost/my-app:latest"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- Prune -----------------------------------------------------------------------------------
+
+#[gpui::test]
+async fn pruning_asks_first_and_reports_what_went(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/containers/prune",
+        200,
+        r#"[{"Id":"b","Size":2000}]"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    wait_for_element(cx, &mut vcx, "prune-Containers");
+    click(&mut vcx, "prune-Containers");
+    wait_for_element(cx, &mut vcx, "prune-cancel");
+    click(&mut vcx, "prune-cancel");
+    h.skie
+        .read_with(&vcx, |s, _| assert!(s.res.prune.is_none()));
+    assert!(!fake.saw("POST /libpod/containers/prune"), "cancelled");
+
+    click(&mut vcx, "prune-Containers");
+    wait_for_element(cx, &mut vcx, "prune-go");
+    click(&mut vcx, "prune-go");
+    wait_until(cx, "the report", |cx| {
+        h.skie.read_with(cx, |s, _| s.res.notice.is_some())
+    });
+    let notice = h.skie.read_with(&vcx, |s, _| s.res.notice.clone());
+    assert_eq!(
+        notice.as_deref(),
+        Some("Removed 1 stopped container (2.0 KB freed).")
+    );
+}
+
+#[gpui::test]
+async fn untagged_images_can_be_pruned_without_the_others(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("POST", "/libpod/images/prune", 200, "[]");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    for (choice, request) in [
+        ("prune-untagged", "POST /libpod/images/prune"),
+        ("prune-go", "POST /libpod/images/prune?all=true"),
+    ] {
+        wait_until(cx, "the previous prune to finish", |cx| {
+            cx.read_entity(&h.engine, |e, _| !e.is_busy("prune:Images"))
+        });
+        wait_for_element(cx, &mut vcx, "prune-Images");
+        click(&mut vcx, "prune-Images");
+        wait_for_element(cx, &mut vcx, choice);
+        click(&mut vcx, choice);
+        wait_until(cx, "the request", |_| {
+            fake.requests().iter().any(|r| r == request)
+        });
+    }
+}
+
 // ---- Selecting text ---------------------------------------------------------------------------
 
 /// Where to press to start at the beginning of the row under `selector`, and where to release to

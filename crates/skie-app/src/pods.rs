@@ -36,6 +36,7 @@ impl Skie {
             .items_center()
             .gap_2()
             .child(self.search_box())
+            .child(Self::prune_button(List::Pods, engine, cx))
             .child(
                 button("play-kube", "Play Kube", Kind::Subtle, false).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| this.go(Route::PlayKube, window, cx),
@@ -53,7 +54,6 @@ impl Skie {
             fmt::count(s.pods.len(), "pod"),
             actions,
             || {
-                let notice = self.notice_bar(cx);
                 if s.pods.is_empty() {
                     return div()
                         .flex()
@@ -61,7 +61,6 @@ impl Skie {
                         .flex_1()
                         .min_h_0()
                         .gap_3()
-                        .children(notice)
                         .child(empty(
                             "No pods",
                             "Create a pod or play a Kubernetes YAML file.",
@@ -164,7 +163,6 @@ impl Skie {
                     .flex_1()
                     .min_h_0()
                     .gap_3()
-                    .children(notice)
                     .child(self.with_bulk_bar(
                         List::Pods,
                         engine,
@@ -241,7 +239,7 @@ impl Skie {
             ],
         );
         let body = match self.res.tab {
-            ResTab::Summary => Self::pod_summary(pod, engine, cx),
+            ResTab::Summary | ResTab::History => Self::pod_summary(pod, engine, cx),
             ResTab::Kube => {
                 let service = check("kube-service", "Include a Service", self.res.kube_service)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

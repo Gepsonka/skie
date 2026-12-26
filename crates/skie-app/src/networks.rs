@@ -24,64 +24,12 @@ impl Skie {
     pub fn networks(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let s = &engine.snapshot;
         let q = self.query(cx);
-        let prune = button(
-            "prune-networks",
-            if self.res.prune_armed {
-                "Click again to prune"
-            } else {
-                "Prune unused"
-            },
-            if self.res.prune_armed {
-                Kind::Danger
-            } else {
-                Kind::Subtle
-            },
-            engine.is_busy("network:prune"),
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            if !this.res.prune_armed {
-                this.res.prune_armed = true;
-                cx.notify();
-                return;
-            }
-            this.res.prune_armed = false;
-            this.res_op(
-                "network:prune",
-                window,
-                cx,
-                |c| c.prune_networks(),
-                |this, pruned, _, cx| {
-                    let removed: Vec<_> = pruned
-                        .iter()
-                        .filter(|p| p.error.is_none())
-                        .map(|p| p.name.as_str())
-                        .collect();
-                    let failed: Vec<_> = pruned.iter().filter_map(|p| p.error.as_deref()).collect();
-                    let mut msg = if removed.is_empty() && failed.is_empty() {
-                        "No unused networks to remove.".to_owned()
-                    } else {
-                        format!(
-                            "Removed {} unused network{}: {}.",
-                            removed.len(),
-                            if removed.len() == 1 { "" } else { "s" },
-                            removed.join(", ")
-                        )
-                    };
-                    if !failed.is_empty() {
-                        msg.push_str(" Failed: ");
-                        msg.push_str(&failed.join("; "));
-                    }
-                    this.res.notice = Some(msg);
-                    cx.notify();
-                },
-            );
-        }));
         let actions = div()
             .flex()
             .items_center()
             .gap_2()
             .child(self.search_box())
-            .child(prune)
+            .child(Self::prune_button(List::Networks, engine, cx))
             .child(
                 button("create-network", "Create network", Kind::Primary, false).on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -194,7 +142,6 @@ impl Skie {
                     .flex_1()
                     .min_h_0()
                     .gap_3()
-                    .children(self.notice_bar(cx))
                     .child(self.with_bulk_bar(
                         List::Networks,
                         engine,

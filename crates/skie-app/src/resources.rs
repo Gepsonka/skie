@@ -9,10 +9,12 @@ use gpui::{
     Stateful, Task, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
-use skie_podman::Client;
+use skie_podman::{Client, HistoryEntry};
 
 use crate::{
     app::{Route, Skie},
+    archives::ImportForm,
+    sort::List,
     theme,
     ui::{Kind, button, card, code_block, eid, empty},
 };
@@ -22,6 +24,8 @@ pub enum ResTab {
     #[default]
     Summary,
     Kube,
+    /// How an image was built.
+    History,
     Inspect,
 }
 
@@ -61,8 +65,12 @@ pub struct Resources {
     pub kube_form: Option<KubeForm>,
     pub volume_form: Option<VolumeForm>,
     pub network_form: Option<NetworkForm>,
+    pub import_form: Option<ImportForm>,
     pub tab: ResTab,
     pub inspect: Option<Result<String, String>>,
+    pub history: Option<Result<Vec<HistoryEntry>, String>>,
+    /// The long history step that is shown in full, by row.
+    pub history_open: Option<usize>,
     pub kube: Option<Result<String, String>>,
     /// Include a Service object when generating Kubernetes YAML.
     pub kube_service: bool,
@@ -73,7 +81,8 @@ pub struct Resources {
     /// One-line result of the last action (prune, play kube, save…), shown above the content.
     pub notice: Option<String>,
     /// A destructive button was clicked once and waits for a second click to confirm.
-    pub prune_armed: bool,
+    /// The list whose prune question is open (see `prune.rs`).
+    pub prune: Option<List>,
     tasks: Vec<Task<()>>,
 }
 
@@ -183,6 +192,30 @@ impl Skie {
                     internal: false,
                     ipv6: false,
                 });
+            }
+            Route::ImageLoad => self.res.import_form = Some(ImportForm::new(window, cx)),
+            Route::ImageDetail(id) => {
+                let (i, h) = (id.clone(), id.clone());
+                self.load(cx, move |c| c.inspect_image(&i), |r, v| r.inspect = Some(v));
+                self.load(cx, move |c| c.image_history(&h), |r, v| r.history = Some(v));
+                self.load(
+                    cx,
+                    move |c| {
+                        // The route may hold a name; containers only say which id they run.
+                        let images = c.images()?;
+                        let image = images
+                            .iter()
+                            .find(|i| i.id == id || i.repo_tags.contains(&id));
+                        let users = c.containers()?.into_iter().filter(|c| {
+                            image.is_some_and(|i| {
+                                i.id.trim_start_matches("sha256:")
+                                    == c.image_id.trim_start_matches("sha256:")
+                            })
+                        });
+                        Ok(users.map(|c| (c.id.clone(), c.name().to_owned())).collect())
+                    },
+                    |r, v| r.users = Some(v),
+                );
             }
             Route::Pod(id) => {
                 let i = id;
@@ -454,6 +487,7 @@ impl Skie {
                 let active = self.res.tab == tab;
                 div()
                     .id(eid(format!("res-tab-{name}")))
+                    .debug_selector(move || format!("res-tab-{name}"))
                     .px_3()
                     .py_1()
                     .rounded_md()
