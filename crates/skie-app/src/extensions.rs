@@ -6,7 +6,7 @@ use gpui::{Context, Task};
 use serde_json::Value;
 use skie_extensions::{
     EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, MenuInfo, ProviderInfo,
-    SuggestedRegistry, default_extensions_dir, when::Context as WhenContext,
+    RegistryLogins, SuggestedRegistry, default_extensions_dir, when::Context as WhenContext,
 };
 
 #[derive(Clone, Debug)]
@@ -69,6 +69,16 @@ impl Extensions {
             next_notice: 0,
             _events: task,
         }
+    }
+
+    /// A handle for work that waits for an extension, on a background thread.
+    pub fn host(&self) -> ExtensionHost {
+        self.host.clone()
+    }
+
+    /// The registry logins that extensions provide.
+    pub fn registry_logins(&self) -> RegistryLogins {
+        self.host.registry_logins()
     }
 
     /// Registries the active extensions suggest, sorted by name, without duplicate hosts.

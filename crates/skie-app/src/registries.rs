@@ -7,9 +7,10 @@ use gpui_component::{
     Icon, IconName,
     input::{Input, InputState},
 };
+use skie_extensions::{ExtensionHost, RegistryLogins, provided_logins, registry_providers};
 use skie_podman::{
     Client,
-    registry::{RegistryEntry, SearchRegistry, SearchResult},
+    registry::{RegistryAuth, RegistryEntry, SearchRegistry, SearchResult, normalize_registry},
 };
 
 use crate::{
@@ -19,13 +20,23 @@ use crate::{
     ui::{Kind, W, button, cell, eid, empty, table, table_header, table_row, text_cell},
 };
 
-/// Pulls `reference`, authenticating with the stored credential for its registry if there is
-/// one. A keychain failure falls back to an anonymous pull, which still works for public images.
-pub fn pull_with_credentials(client: &Client, reference: &str) -> skie_podman::Result<()> {
-    let auth = crate::keychain::credentials()
+/// The login for the registry of `reference`: the one the user saved, else an extension's. A
+/// keychain failure counts as none, which still works for public images.
+pub fn login_for(reference: &str, logins: &RegistryLogins) -> Option<RegistryAuth> {
+    crate::keychain::credentials()
         .auth_for_reference(reference)
         .ok()
-        .flatten();
+        .flatten()
+        .or_else(|| logins.auth_for_reference(reference))
+}
+
+/// Pulls `reference`, authenticating with the login for its registry if there is one.
+pub fn pull_with_credentials(
+    client: &Client,
+    reference: &str,
+    logins: &RegistryLogins,
+) -> skie_podman::Result<()> {
+    let auth = login_for(reference, logins);
     client.pull_image_with_auth(reference, auth.as_ref(), true)
 }
 
@@ -56,6 +67,8 @@ pub struct Registries {
     pub host: Entity<InputState>,
     pub user: Entity<InputState>,
     pub pass: Entity<InputState>,
+    /// The extension's provider that keeps a new login, instead of the system keychain.
+    pub provider: Option<String>,
     pub notice: Option<Notice>,
     pub saving: bool,
 }
@@ -81,12 +94,18 @@ impl Registries {
             host,
             user,
             pass,
+            provider: None,
             notice: None,
             saving: false,
         }
     }
 
-    pub fn run_search(&mut self, client: Option<Client>, cx: &mut Context<'_, Self>) {
+    pub fn run_search(
+        &mut self,
+        client: Option<Client>,
+        logins: RegistryLogins,
+        cx: &mut Context<'_, Self>,
+    ) {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             return;
@@ -106,7 +125,8 @@ impl Registries {
                     let auth = crate::keychain::credentials()
                         .auth_for(registry.host())
                         .ok()
-                        .flatten();
+                        .flatten()
+                        .or_else(|| logins.auth_for(registry.host()));
                     client.search_images(registry, &query, 40, auth.as_ref())
                 })
                 .await;
@@ -122,34 +142,38 @@ impl Registries {
         .detach();
     }
 
-    pub fn save_credential(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    /// Saves the login in the system keychain, or leaves it to the chosen extension.
+    pub fn save_credential(
+        &mut self,
+        extensions: ExtensionHost,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.saving {
             return;
         }
         let read = |s: &Entity<InputState>| s.read(cx).value().to_string();
         let (host, user, pass) = (read(&self.host), read(&self.user), read(&self.pass));
+        let provider = self.provider.clone();
         self.saving = true;
         self.notice = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::keychain::credentials().add(&host, &user, &pass) })
+                .spawn(async move { save(&extensions, provider, &host, &user, pass) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
-                    Ok(entry) => {
-                        this.notice = Some(Notice::Ok(format!(
-                            "Saved credentials for {} to the system keychain.",
-                            entry.registry
-                        )));
+                    Ok(done) => {
+                        this.notice = Some(Notice::Ok(done));
                         for input in [&this.host, &this.user, &this.pass] {
                             input.update(cx, |s, cx| s.set_value("", window, cx));
                         }
                         this.entries = crate::keychain::credentials().list().unwrap_or_default();
                     }
-                    Err(e) => this.notice = Some(Notice::Err(e.to_string())),
+                    Err(e) => this.notice = Some(Notice::Err(e)),
                 }
                 cx.notify();
             })
@@ -177,6 +201,42 @@ impl Registries {
         })
         .detach();
     }
+}
+
+/// Keeps a login where the user wants it, and says where that is.
+fn save(
+    extensions: &ExtensionHost,
+    provider: Option<String>,
+    registry: &str,
+    username: &str,
+    password: String,
+) -> Result<String, String> {
+    let Some(provider) = provider else {
+        return crate::keychain::credentials()
+            .add(registry, username, &password)
+            .map(|entry| {
+                format!(
+                    "Saved credentials for {} to the system keychain.",
+                    entry.registry
+                )
+            })
+            .map_err(|e| e.to_string());
+    };
+    let registry = normalize_registry(registry);
+    let username = username.trim().to_owned();
+    if registry.is_empty() || username.is_empty() || password.is_empty() {
+        return Err("Enter a registry, a username and a password".to_owned());
+    }
+    let login = RegistryAuth {
+        registry,
+        username,
+        password,
+    };
+    extensions.log_in(&provider, &login)?;
+    Ok(format!(
+        "{provider} keeps the login for {}.",
+        login.registry
+    ))
 }
 
 impl Skie {
@@ -340,9 +400,10 @@ impl Skie {
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, _, cx| {
                                         let (key, name) = (key.clone(), name.clone());
+                                        let logins = this.extensions.read(cx).registry_logins();
                                         this.engine.update(cx, |e, cx| {
                                             e.run_op(key, cx, move |c| {
-                                                pull_with_credentials(&c, &name)
+                                                pull_with_credentials(&c, &name, &logins)
                                             });
                                         });
                                     },
@@ -363,13 +424,66 @@ impl Skie {
             .child(results)
     }
 
+    /// The choice of who keeps a new login, if an extension can.
+    fn keepers(&self, cx: &Context<'_, Self>) -> Option<Div> {
+        let chosen = &self.registries.read(cx).provider;
+        let providers = registry_providers(&self.extensions.read(cx).list);
+        if providers.is_empty() && chosen.is_none() {
+            return None;
+        }
+        let choice = |id: String, label: &str, keeper: Option<String>| {
+            let kind = if *chosen == keeper {
+                Kind::Primary
+            } else {
+                Kind::Subtle
+            };
+            button(id, label, kind, false).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    let keeper = keeper.clone();
+                    this.registries.update(cx, |r, cx| {
+                        r.provider = keeper;
+                        cx.notify();
+                    });
+                },
+            ))
+        };
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(div().text_sm().child("Keep it in"))
+                .child(choice("reg-keep-keychain".into(), "System keychain", None))
+                .children(providers.iter().map(|p| {
+                    choice(
+                        format!("reg-keep-{}", p.name),
+                        &format!("{} ({})", p.name, p.extension),
+                        Some(p.name.clone()),
+                    )
+                })),
+        )
+    }
+
     fn credentials_tab(&self, cx: &Context<'_, Self>) -> Div {
         let r = self.registries.read(cx);
         let cols = [
             ("Registry", W::Flex),
             ("Username", W::Flex),
+            ("Kept in", W::Flex),
             ("", W::Fixed(100.)),
         ];
+        let extensions = &self.extensions.read(cx).list;
+        let from_extensions = provided_logins(extensions).into_iter().map(|login| {
+            table_row()
+                .child(text_cell(cols[0].1, login.registry))
+                .child(text_cell(cols[1].1, login.username))
+                .child(text_cell(
+                    cols[2].1,
+                    format!("Extension {}", login.extension),
+                ))
+                .child(cell(cols[3].1, div()))
+        });
         let rows: Vec<Div> = r
             .entries
             .iter()
@@ -378,8 +492,9 @@ impl Skie {
                 table_row()
                     .child(text_cell(cols[0].1, e.registry.clone()))
                     .child(text_cell(cols[1].1, e.username.clone()))
+                    .child(text_cell(cols[2].1, "System keychain"))
                     .child(cell(
-                        cols[2].1,
+                        cols[3].1,
                         button(
                             format!("reg-rm-{}", e.registry),
                             "Remove",
@@ -396,6 +511,7 @@ impl Skie {
                         )),
                     ))
             })
+            .chain(from_extensions)
             .collect();
         let field = |label: &str, input: &Entity<InputState>| {
             div()
@@ -479,7 +595,11 @@ impl Skie {
             .gap_3()
             .child(
                 crate::ui::card()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Add registry"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Add registry"),
+                    )
                     .child(
                         div()
                             .flex()
@@ -497,22 +617,25 @@ impl Skie {
                                     )
                                     .on_click(cx.listener(
                                         |this, _: &ClickEvent, window, cx| {
-                                            this.registries
-                                                .update(cx, |r, cx| r.save_credential(window, cx));
+                                            let host = this.extensions.read(cx).host();
+                                            this.registries.update(cx, |r, cx| {
+                                                r.save_credential(host, window, cx);
+                                            });
                                         },
                                     )),
                                 ),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_faint())
-                            .child(
-                                "Passwords are stored in your system keychain, never on disk. \
-                                 They are sent only to the matching registry when pulling or pushing.",
-                            ),
-                    ),
+                    .children(self.keepers(cx))
+                    .child(div().text_xs().text_color(theme::text_faint()).child(
+                        if r.provider.is_some() {
+                            "The extension gets the password and decides how it is kept. Skie \
+                             sends it only to the matching registry when pulling or pushing."
+                        } else {
+                            "Passwords are stored in your system keychain, never on disk. \
+                             They are sent only to the matching registry when pulling or pushing."
+                        },
+                    )),
             )
             .children(suggested)
             .children(notice)
@@ -529,6 +652,8 @@ impl Skie {
     /// Starts a search with the current engine connection.
     pub fn search_registry(&self, cx: &mut Context<'_, Self>) {
         let client = self.engine.read(cx).client();
-        self.registries.update(cx, |r, cx| r.run_search(client, cx));
+        let logins = self.extensions.read(cx).registry_logins();
+        self.registries
+            .update(cx, |r, cx| r.run_search(client, logins, cx));
     }
 }

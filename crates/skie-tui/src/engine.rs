@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use skie_extensions::{ExtensionHost, ExtensionInfo, HostEvent};
+use skie_extensions::{ExtensionHost, ExtensionInfo, HostEvent, RegistryLogins};
 
 use crate::cluster_worker::{self, ClusterCommand, ClusterReport};
 use crate::detail::Tab;
@@ -1006,6 +1006,14 @@ impl Worker {
         )
     }
 
+    /// The registry logins that extensions provide.
+    fn logins(&self) -> RegistryLogins {
+        self.extensions
+            .as_ref()
+            .map(ExtensionHost::registry_logins)
+            .unwrap_or_default()
+    }
+
     /// Run an operation on its own thread, so the worker keeps serving other commands.
     fn operate(&mut self, op: Op) {
         self.operations = self.operations.wrapping_add(1);
@@ -1013,7 +1021,17 @@ impl Worker {
         let client = self.current_client();
         let send = Arc::clone(&self.send);
         let refresh = self.commands.clone();
-        thread::spawn(move || run_op(op, number, client.as_ref(), send.as_ref(), &refresh));
+        let logins = self.logins();
+        thread::spawn(move || {
+            run_op(
+                op,
+                number,
+                client.as_ref(),
+                &logins,
+                send.as_ref(),
+                &refresh,
+            );
+        });
     }
 
     /// Read something for a page on its own thread.
@@ -1024,7 +1042,8 @@ impl Worker {
             .as_ref()
             .map(|client| client.socket().to_path_buf())
             .or_else(|| self.socket_override.clone());
-        thread::spawn(move || send(Msg::Loaded(load.run(client.as_ref(), socket))));
+        let logins = self.logins();
+        thread::spawn(move || send(Msg::Loaded(load.run(client.as_ref(), socket, &logins))));
     }
 
     /// Watch this instead of what was watched before.
@@ -1204,6 +1223,7 @@ fn run_op(
     op: Op,
     number: u64,
     client: Option<&Client>,
+    logins: &RegistryLogins,
     send: &dyn Fn(Msg) -> bool,
     refresh: &Sender<Command>,
 ) {
@@ -1220,7 +1240,9 @@ fn run_op(
         target: op.target(),
         brief: false,
     });
-    let result = op.run(client, &|progress| news(TaskEvent::Progress(progress)));
+    let result = op.run(client, logins, &|progress| {
+        news(TaskEvent::Progress(progress));
+    });
     if is_task {
         news(TaskEvent::Finished(result));
     } else {

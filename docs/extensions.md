@@ -170,7 +170,13 @@ are owned by their extension and are removed on disable, uninstall or reload.
 returns a disposable. Registrations with the same source, server URL and username replace an
 existing registration owned by the same extension, and fire register, update and unregister events.
 A registry provider implements `registry.registerRegistryProvider({ name, create(options) })`.
-The native host can then create a registry through `ExtensionHost::create_registry`.
+The Registries page then offers `name` as a place to keep a new login; `create` gets
+`{ serverUrl, username, secret }`, checks and stores them, and returns the registry (throw an
+`Error` to refuse, its message is shown).
+
+Published registries are listed on the Registries page next to the ones in the system keychain.
+Skie uses them to pull, push and search on the matching server, unless the user saved a login of
+their own for it. They last as long as the extension runs, so register them again in `activate`.
 
 Credential values are passed to the provider and to registry event subscribers. They are not
 included in `ExtensionInfo`, extension-list debug output or host-generated log messages. Extensions

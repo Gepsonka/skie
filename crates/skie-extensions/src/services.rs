@@ -5,7 +5,31 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use std::sync::{Arc, Mutex};
+
 use serde_json::Value;
+use skie_podman::registry::{RegistryAuth, normalize_registry, registry_of};
+
+use crate::bridge::lock;
+
+/// The registry logins that running extensions provide, with their secrets. It stays up to date,
+/// and reading it never waits for an extension.
+#[derive(Clone, Default)]
+pub struct RegistryLogins(pub(crate) Arc<Mutex<Services>>);
+
+impl RegistryLogins {
+    /// The login for `registry`, if an extension provides one.
+    #[must_use]
+    pub fn auth_for(&self, registry: &str) -> Option<RegistryAuth> {
+        lock(&self.0).auth_for(&normalize_registry(registry))
+    }
+
+    /// The login for the registry an image reference points at.
+    #[must_use]
+    pub fn auth_for_reference(&self, reference: &str) -> Option<RegistryAuth> {
+        self.auth_for(&registry_of(reference))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
@@ -128,6 +152,48 @@ pub struct Services {
 }
 
 impl Services {
+    /// The first login that was registered for `registry` (a normalized one).
+    fn auth_for(&self, registry: &str) -> Option<RegistryAuth> {
+        self.registries.iter().find_map(|record| {
+            let server = normalize_registry(string(&record.value, "serverUrl")?);
+            let username = string(&record.value, "username")?;
+            let secret = string(&record.value, "secret")?;
+            (server == registry && !username.is_empty() && !secret.is_empty()).then(|| {
+                RegistryAuth {
+                    registry: server,
+                    username: username.to_owned(),
+                    password: secret.to_owned(),
+                }
+            })
+        })
+    }
+
+    /// The registry and user of each login `owner` provides.
+    pub(crate) fn logins_of(&self, owner: &str) -> Vec<(String, String)> {
+        self.registries
+            .iter()
+            .filter(|record| record.owner == owner)
+            .filter_map(|record| {
+                Some((
+                    normalize_registry(string(&record.value, "serverUrl")?),
+                    string(&record.value, "username")?.to_owned(),
+                ))
+            })
+            .collect()
+    }
+
+    /// The names of `owner`'s registry providers, sorted.
+    pub(crate) fn registry_providers_of(&self, owner: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .registry_providers
+            .values()
+            .filter(|provider| provider.owner == owner)
+            .map(|provider| provider.id.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
     fn id(&mut self) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id

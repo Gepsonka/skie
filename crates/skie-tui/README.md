@@ -109,7 +109,9 @@ says how to write one. `n` installs one from a folder and `p` from an image, `s`
 
 What extensions add to the desktop app is here too: entries for containers and images are in the `m`
 menu, commands (and items for the status bar and the tray) are in the `:` palette, providers and
-status texts are on the Dashboard, and `s` on the Registries page logs in to a registry one suggests.
+status texts are on the Dashboard, `s` on the Registries page logs in to a registry one suggests, and
+`n` there asks who keeps the login if an extension can. Logins from extensions are listed and used,
+but only the extension can change them.
 An extension installed in one app shows up in the other after a reload (`R`) or restart.
 
 ## Layout
@@ -215,9 +217,9 @@ Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, 
 maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
 a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's
 values are left out; `v` shows them), `N` chooses the namespace, `a` toggles all namespaces, `A`
-applies YAML from a file or your editor, `t` opens a shell in a pod (in its default container),
-`f` forwards a port to this computer (`F` lists the open
-ones, which end with skie-tui), `d` (then `y`) deletes (never nodes, `default` or `kube-*`), `+` / `-`
+applies YAML from a file or your editor, `t` opens a shell in a pod (it asks for the container if
+there are several), `f` forwards a port to this computer (`F` lists the open ones, which end with
+skie-tui), `d` (then `y`) deletes (never nodes, `default` or `kube-*`), `+` / `-`
 scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts. Needs `kubectl` on
 `PATH`.
 

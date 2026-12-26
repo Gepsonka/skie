@@ -17,6 +17,25 @@ pub struct SuggestedRegistry {
     pub url: String,
 }
 
+/// A registry login that a running extension provides. Its secret is only in
+/// [`RegistryLogins`](crate::RegistryLogins).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvidedLogin {
+    /// The extension's display name.
+    pub extension: String,
+    pub registry: String,
+    pub username: String,
+}
+
+/// A running extension that can log in to registries and keep the logins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryProvider {
+    /// The extension's display name.
+    pub extension: String,
+    /// What [`log_in`](crate::ExtensionHost::log_in) knows it by.
+    pub name: String,
+}
+
 fn running(list: &[ExtensionInfo]) -> impl Iterator<Item = &ExtensionInfo> {
     list.iter().filter(|extension| extension.is_active())
 }
@@ -38,6 +57,41 @@ pub fn suggested_registries(list: &[ExtensionInfo]) -> Vec<SuggestedRegistry> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The registry logins that running extensions provide, sorted by registry.
+#[must_use]
+pub fn provided_logins(list: &[ExtensionInfo]) -> Vec<ProvidedLogin> {
+    let mut out: Vec<ProvidedLogin> = running(list)
+        .flat_map(|extension| {
+            extension
+                .registry_logins
+                .iter()
+                .map(|(registry, username)| ProvidedLogin {
+                    extension: extension.name.clone(),
+                    registry: registry.clone(),
+                    username: username.clone(),
+                })
+        })
+        .collect();
+    out.sort_by(|a, b| a.registry.cmp(&b.registry));
+    out
+}
+
+/// Which running extensions can log in to registries.
+#[must_use]
+pub fn registry_providers(list: &[ExtensionInfo]) -> Vec<RegistryProvider> {
+    running(list)
+        .flat_map(|extension| {
+            extension
+                .registry_providers
+                .iter()
+                .map(|name| RegistryProvider {
+                    extension: extension.name.clone(),
+                    name: name.clone(),
+                })
+        })
+        .collect()
 }
 
 /// Menu entries contributed to `menu` by running extensions: `(extension id, entry)`.

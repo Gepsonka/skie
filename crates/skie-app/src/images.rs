@@ -19,6 +19,7 @@ use skie_podman::{
 use crate::{
     app::{Page, Route, Skie},
     fmt, forms,
+    registries::login_for,
     run_options::RunOptions,
     theme,
     transfers::{Status, TransferView},
@@ -629,16 +630,14 @@ impl Skie {
             return;
         }
         // Typed credentials win; otherwise use the ones saved for that registry on the
-        // Registries page (password from the system keychain), else the engine's `podman login`.
+        // Registries page (password from the system keychain) or by an extension, else the engine's `podman login`.
         let credentials = if username.is_empty() {
-            crate::keychain::credentials()
-                .auth_for_reference(&destination)
-                .ok()
-                .flatten()
-                .map(|a| Credentials {
+            login_for(&destination, &self.extensions.read(cx).registry_logins()).map(|a| {
+                Credentials {
                     username: a.username,
                     password: a.password,
-                })
+                }
+            })
         } else {
             Some(Credentials { username, password })
         };

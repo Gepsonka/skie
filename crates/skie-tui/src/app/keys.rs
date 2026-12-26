@@ -426,9 +426,7 @@ impl App {
             Page::Kubernetes => self.kube.handle_key(key),
             Page::Machines => self.machines.handle_key(key),
             Page::Quadlets => self.quadlets.handle_key(key),
-            Page::Registries => self
-                .registries
-                .handle_key(key, &self.extensions.registries()),
+            Page::Registries => self.registries.handle_key(key, self.extensions.all()),
             Page::Connections => self.connections.handle_key(key),
             Page::Extensions => self.extensions.handle_key(key),
             Page::Tasks => self.tasks.handle_key(key),

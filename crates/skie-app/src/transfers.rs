@@ -10,9 +10,10 @@ use std::{
 };
 
 use gpui::{Context, Entity, ScrollHandle, Task};
+use skie_extensions::RegistryLogins;
 use skie_podman::{BuildSpec, Client, PushOptions, TransferProgress};
 
-use crate::engine::Engine;
+use crate::{engine::Engine, registries::login_for};
 
 const UI_TICK: Duration = Duration::from_millis(150);
 /// Keeps the build log bounded; the tail is what matters while a build runs.
@@ -154,6 +155,7 @@ impl Transfers {
         &mut self,
         engine: &Entity<Engine>,
         reference: String,
+        logins: RegistryLogins,
         cx: &mut Context<'_, Self>,
     ) {
         if self.pulling() {
@@ -175,11 +177,7 @@ impl Transfers {
             TransferProgress::default(),
             cx,
             move |slot| {
-                // Stored keychain credentials for this registry, if any.
-                let auth = crate::keychain::credentials()
-                    .auth_for_reference(&reference)
-                    .ok()
-                    .flatten();
+                let auth = login_for(&reference, &logins);
                 client
                     .pull_image_with_progress_auth(&reference, auth.as_ref(), |p| {
                         lock(&slot).value = p.clone();
