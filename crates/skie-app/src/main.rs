@@ -18,6 +18,8 @@ mod archives;
 mod assets;
 mod background;
 mod compose;
+mod container_tools;
+mod disk;
 mod docker;
 mod engine;
 mod ext_page;

@@ -258,10 +258,21 @@ pub struct VersionInfo {
     pub api_version: String,
 }
 
+/// The disk that images, containers and volumes are on. In bytes.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StoreInfo {
+    #[serde(rename = "graphRootAllocated")]
+    pub allocated: u64,
+    #[serde(rename = "graphRootUsed")]
+    pub used: u64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Info {
     pub host: HostInfo,
+    pub store: StoreInfo,
     pub version: VersionInfo,
 }
 

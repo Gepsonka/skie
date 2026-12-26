@@ -43,10 +43,18 @@ impl Drop for Cleanup {
         for pod in ["skie-test-pod", "skie-test-pod2", "skie-test-played"] {
             let _ = self.0.remove_pod(pod, true);
         }
-        for c in ["skie-test-solo", "skie-test-solo-skie-moving"] {
+        for c in [
+            "skie-test-solo",
+            "skie-test-solo-skie-moving",
+            "skie-test-renamed",
+        ] {
             let _ = self.0.remove_container(c, true);
         }
-        for image in [IMPORTED, "localhost/skie-test-fs:2"] {
+        for image in [
+            IMPORTED,
+            "localhost/skie-test-fs:2",
+            "localhost/skie-test-commit:1",
+        ] {
             let _ = self.0.remove_image(image, true);
         }
         let _ = self.0.remove_volume("skie-test-vol", true);
@@ -566,4 +574,63 @@ fn multi_platform_images_are_built_rebuilt_and_removed() {
     }
     assert_eq!(untagged(), before);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs a running Podman (and an alpine:3.20 image or network access)"]
+fn containers_are_renamed_listed_measured_and_committed() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    for name in ["skie-test-solo", "skie-test-renamed"] {
+        let _ = c.remove_container(name, true);
+    }
+    let run = |name: &str, image: &str, command: &str| {
+        let spec = RunSpec {
+            image: image.into(),
+            name: name.into(),
+            command: ["sh", "-c", command].map(str::to_owned).to_vec(),
+            ..Default::default()
+        };
+        c.run_container(&spec, true).unwrap()
+    };
+    let id = run(
+        "skie-test-solo",
+        "alpine:3.20",
+        "dd if=/dev/zero of=/big bs=1M count=3; echo hi > /file; sleep 600",
+    );
+    std::thread::sleep(std::time::Duration::from_secs(1));
+
+    c.rename_container(&id, "skie-test-renamed").unwrap();
+    let containers = c.containers().unwrap();
+    let renamed = containers.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(renamed.name(), "skie-test-renamed");
+    assert!(c.rename_container(&id, "not allowed").is_err());
+
+    let list = c.processes(&id).unwrap();
+    assert_eq!(
+        list.titles,
+        ["USER", "PID", "PPID", "%CPU", "ELAPSED", "TIME", "COMMAND"]
+    );
+    let command = |p: &Vec<String>| p.last().is_some_and(|c| c.contains("sleep 600"));
+    assert!(list.processes.iter().any(command), "{list:?}");
+
+    let info = c.info().unwrap();
+    assert!(info.store.used > 0 && info.store.used < info.store.allocated);
+    match c.disk_usage() {
+        Ok(usage) => {
+            assert!(usage.containers >= 3 << 20, "{usage:?}");
+            assert!(usage.images > 0 && usage.unused_images <= usage.images);
+            assert!(usage.unused_volumes <= usage.volumes);
+        }
+        // This machine may have a pod from before its last boot.
+        Err(e) => assert!(e.to_string().contains("Creating any pod"), "{e}"),
+    }
+
+    let image = "localhost/skie-test-commit:1";
+    c.commit_container(&id, image).unwrap();
+    c.stop_container(&id).unwrap();
+    assert!(c.processes(&id).is_err(), "not running");
+    let id = run("skie-test-solo", image, "cat /file");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(c.container_logs(&id, 10).unwrap().contains("hi"));
 }

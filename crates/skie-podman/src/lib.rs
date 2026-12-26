@@ -5,6 +5,8 @@ mod body_stream;
 mod build;
 mod client;
 pub mod compose;
+mod container_tools;
+mod disk;
 pub mod docker_compat;
 mod error;
 pub mod events;
@@ -41,6 +43,8 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
 
 pub use build::{BuildLine, BuildOutcome, BuildSpec, IgnoreRules, parse_build_line};
 pub use client::{Client, qualify_image_ref};
+pub use container_tools::Processes;
+pub use disk::DiskUsage;
 pub use error::{Error, Result};
 pub use image_info::HistoryEntry;
 pub use live::{ExecConn, ExecSpec, ExecState, LogOptions};
