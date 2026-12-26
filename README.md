@@ -73,7 +73,11 @@ unwrap, index and panic. Unsafe code is denied except in the Windows named-pipe 
 
 Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. **Prune…** on each of them removes what is not in use, after asking: stopped containers and pods, untagged or all unused images, unused volumes and networks. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|processes|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `image-detail:<ref>` / `image-load` / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|processes|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `image-detail:<ref>` / `image-load` / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) / `troubleshooting` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+
+## Troubleshooting
+
+When Podman cannot be reached, **Troubleshoot** (also in Settings, the Help menu and the command palette) checks every step of the way to it: the `podman` program, the machine and each socket. It names the first thing that is wrong and offers what helps, such as starting or restarting the machine. The report below it can be copied or saved for an issue; Skie sends it nowhere.
 
 ## Containers
 

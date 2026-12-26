@@ -6,6 +6,7 @@ mod build;
 mod client;
 pub mod compose;
 mod container_tools;
+pub mod diagnostics;
 mod disk;
 pub mod docker_compat;
 mod error;

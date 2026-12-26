@@ -6,8 +6,10 @@
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output, Stdio},
     sync::RwLock,
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Deserializer};
@@ -117,7 +119,15 @@ pub fn find_podman() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// For commands that only look something up. Podman can hang on a broken machine, and Skie must
+/// not wait for it forever.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
+    podman_within(args, None)
+}
+
+fn podman_within<S: AsRef<str>>(args: &[S], limit: Option<Duration>) -> Result<String> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let bin = find_podman().ok_or(Error::PodmanNotInstalled)?;
     let proxy_env = OVERRIDES
@@ -126,7 +136,14 @@ fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
         .unwrap_or_default();
     let mut cmd = Command::new(bin);
     crate::process::no_console(&mut cmd);
-    let out = cmd.args(&args).envs(proxy_env).output()?;
+    cmd.args(&args).envs(proxy_env);
+    let out = match limit {
+        None => cmd.output()?,
+        Some(limit) => output_within(&mut cmd, limit)?.ok_or_else(|| Error::Command {
+            command: args.join(" "),
+            stderr: format!("it did not finish within {} seconds", limit.as_secs()),
+        })?,
+    };
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -137,6 +154,49 @@ fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
     }
 }
 
+/// Runs `cmd`, or stops it and returns `None` once `limit` has passed.
+fn output_within(cmd: &mut Command, limit: Duration) -> std::io::Result<Option<Output>> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Read while it runs: a child that fills a pipe nobody reads would never finish.
+    let stdout = child.stdout.take().map(read_all);
+    let stderr = child.stderr.take().map(read_all);
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            child.kill()?;
+            child.wait()?;
+            // The readers are left to end by themselves: a process the child started may still
+            // hold the pipes open.
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let collect = |reader: Option<thread::JoinHandle<Vec<u8>>>| {
+        reader.and_then(|r| r.join().ok()).unwrap_or_default()
+    };
+    Ok(Some(Output {
+        status,
+        stdout: collect(stdout),
+        stderr: collect(stderr),
+    }))
+}
+
+fn read_all(mut pipe: impl std::io::Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut out = Vec::new();
+        // What was read before an error is still worth showing.
+        let _ = pipe.read_to_end(&mut out);
+        out
+    })
+}
+
 /// The installed `podman` version, e.g. `5.3.1`.
 ///
 /// # Errors
@@ -144,7 +204,7 @@ fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
 /// Returns an error if the `podman` executable cannot be found or started, or the command exits
 /// with a failure status (the error carries its stderr).
 pub fn podman_version() -> Result<String> {
-    let out = podman(&["--version"])?;
+    let out = podman_within(&["--version"], Some(LOOKUP_TIMEOUT))?;
     Ok(out.trim().trim_start_matches("podman version ").to_owned())
 }
 
@@ -155,8 +215,11 @@ pub fn podman_version() -> Result<String> {
 /// Returns an error if the `podman` executable cannot be found or started, `podman machine list`
 /// exits with a failure status (the error carries its stderr), or its JSON output cannot be parsed.
 pub fn list_machines() -> Result<Vec<Machine>> {
-    let mut machines: Vec<Machine> =
-        serde_json::from_str(&podman(&["machine", "list", "--format", "json"])?)?;
+    let json = podman_within(
+        &["machine", "list", "--format", "json"],
+        Some(LOOKUP_TIMEOUT),
+    )?;
+    let mut machines: Vec<Machine> = serde_json::from_str(&json)?;
     for m in &mut machines {
         m.name = m.name.trim_end_matches('*').to_owned();
         if let Some((socket, rootful)) = inspect_machine(&m.name) {
@@ -169,7 +232,7 @@ pub fn list_machines() -> Result<Vec<Machine>> {
 
 /// Host-side API socket and rootful flag from `podman machine inspect`.
 fn inspect_machine(name: &str) -> Option<(Option<PathBuf>, bool)> {
-    let json = podman(&["machine", "inspect", name]).ok()?;
+    let json = podman_within(&["machine", "inspect", name], Some(LOOKUP_TIMEOUT)).ok()?;
     parse_inspect(&json)
 }
 
@@ -210,6 +273,29 @@ pub fn start_machine(name: &str) -> Result<()> {
 /// with a failure status (the error carries its stderr).
 pub fn stop_machine(name: &str) -> Result<()> {
     podman(&["machine", "stop", name]).map(|_| ())
+}
+
+/// The machine Skie connects to: the default one, else the first.
+#[must_use]
+pub fn default_machine(machines: &[Machine]) -> Option<&Machine> {
+    machines
+        .iter()
+        .find(|m| m.default)
+        .or_else(|| machines.first())
+}
+
+/// Stops a machine and starts it again.
+///
+/// # Errors
+///
+/// Returns an error if the machine does not start. Failing to stop is only part of that error: a
+/// machine that is broken enough to need this may well not stop properly.
+pub fn restart_machine(name: &str) -> Result<()> {
+    let stopped = stop_machine(name);
+    start_machine(name).map_err(|start| match stopped {
+        Ok(()) => start,
+        Err(stop) => Error::Invalid(format!("{start} (and before that, {stop})")),
+    })
 }
 
 /// Whether this platform runs Podman inside a VM managed by `podman machine`.
@@ -420,11 +506,7 @@ pub fn socket_candidates(machines: &[Machine]) -> Vec<PathBuf> {
     {
         out.push(host);
     }
-    let default = machines
-        .iter()
-        .find(|m| m.default)
-        .or_else(|| machines.first());
-    out.extend(default.and_then(|m| m.socket.clone()));
+    out.extend(default_machine(machines).and_then(|m| m.socket.clone()));
     // There is no native engine on Windows: only the machine's pipe is a candidate.
     if !cfg!(windows) {
         if let Some(dir) = env::var_os("XDG_RUNTIME_DIR") {
@@ -448,6 +530,24 @@ mod tests {
         assert_eq!(ms[0].memory, 4_000_000_000);
         assert_eq!(ms[0].disk_size, 50_000_000_000);
         assert!(!ms[0].running);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_commands_are_stopped() {
+        let sh = |script: &str, limit| {
+            output_within(Command::new("sh").args(["-c", script]), limit).unwrap()
+        };
+        let started = Instant::now();
+        assert!(sh("sleep 30", Duration::from_millis(100)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // More output than a pipe holds.
+        let script = "head -c 300000 /dev/zero; echo oops >&2; exit 3";
+        let out = sh(script, Duration::from_secs(20)).unwrap();
+        assert_eq!(out.stdout.len(), 300_000);
+        assert_eq!(out.stderr, b"oops\n");
+        assert_eq!(out.status.code(), Some(3));
     }
 
     #[test]

@@ -47,6 +47,14 @@ pub fn run(
     })
 }
 
+fn troubleshoot_button(kind: Kind, cx: &Context<'_, Skie>) -> Div {
+    div().mt_3().child(
+        button("troubleshoot", "Troubleshoot", kind, false).on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| this.go(Route::Troubleshooting, window, cx),
+        )),
+    )
+}
+
 fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
     match state {
         ContainerState::Running => (theme::green(), "Running"),
@@ -124,8 +132,10 @@ impl Skie {
             }
             Connection::MachineStarting(name) => {
                 empty(&format!("Starting “{name}”…"), "This can take a minute.")
+                    .child(troubleshoot_button(Kind::Subtle, cx))
             }
-            Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg),
+            Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg)
+                .child(troubleshoot_button(Kind::Primary, cx)),
             Connection::Connecting | Connection::Running => empty("Connecting to Podman…", ""),
         }
     }

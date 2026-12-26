@@ -811,8 +811,15 @@ fn discover(
         return (Connection::NoPodman, None, None);
     }
 
-    // Fails on hosts without `podman machine` (native Linux); that is fine.
-    let machines = machine::list_machines().unwrap_or_default();
+    let listed = machine::list_machines();
+    // Fails on hosts without `podman machine` (native Linux); that is fine. Elsewhere it must not
+    // pass for having no machine.
+    let list_error = listed
+        .as_ref()
+        .err()
+        .filter(|_| machine::machines_supported())
+        .map(ToString::to_string);
+    let machines = listed.unwrap_or_default();
     let candidates = socket_override.map_or_else(
         || machine::socket_candidates(&machines),
         |path| vec![path.to_path_buf()],
@@ -822,11 +829,8 @@ fn discover(
         .map(Client::new)
         .find(|client| client.ping().is_ok())
     else {
-        let default = machines
-            .iter()
-            .find(|candidate| candidate.default)
-            .or_else(|| machines.first());
-        let connection = match default {
+        let connection = match machine::default_machine(&machines) {
+            None if let Some(error) = list_error => Connection::Unreachable(error),
             None if machine::machines_supported() => Connection::NoMachine,
             Some(found) if found.starting => Connection::MachineStarting(found.name.clone()),
             Some(found) if !found.running => Connection::MachineStopped(found.name.clone()),

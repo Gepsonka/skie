@@ -59,6 +59,7 @@ mod test_support;
 mod theme;
 mod titlebar;
 mod transfers;
+mod trouble;
 mod ui;
 mod volumes;
 

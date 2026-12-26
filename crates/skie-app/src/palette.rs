@@ -360,6 +360,11 @@ pub fn build_items(engine: &Engine, ext: &Extensions, query: &str) -> Vec<Item> 
     ));
     items.push(Item::new(
         "Action",
+        "Troubleshooting",
+        Command::Go(Route::Troubleshooting),
+    ));
+    items.push(Item::new(
+        "Action",
         "Reload extensions",
         Command::ReloadExtensions,
     ));

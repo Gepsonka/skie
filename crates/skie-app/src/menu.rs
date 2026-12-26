@@ -51,6 +51,7 @@ actions_eq!(
         ShowSkie,
         OpenRepository,
         ReportIssue,
+        Troubleshoot,
     ]
 );
 
@@ -187,6 +188,8 @@ pub fn menus() -> Vec<Menu> {
         menu(
             "Help",
             vec![
+                MenuItem::action("Troubleshooting", Troubleshoot),
+                MenuItem::separator(),
                 MenuItem::action("Skie on GitHub", OpenRepository),
                 MenuItem::action("Report an Issue…", ReportIssue),
             ],

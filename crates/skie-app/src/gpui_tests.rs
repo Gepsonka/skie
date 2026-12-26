@@ -22,7 +22,8 @@ use crate::{
     engine::Connection,
     tasks::TaskState,
     test_support::{
-        FakePodman, Harness, connected_engine, init_app, open_skie, open_skie_first_run, wait_until,
+        FakePodman, Harness, connected_engine, init_app, open_skie, open_skie_first_run,
+        open_skie_with, wait_until,
     },
 };
 
@@ -899,6 +900,71 @@ async fn a_fresh_settings_file_opens_the_setup_screen_until_continue(cx: &mut Te
     assert!(cx.read(|cx| crate::settings::get(cx).setup_done));
 }
 
+/// An engine that does not answer leads to the Troubleshooting page, which notices when it does.
+#[gpui::test]
+async fn an_unreachable_engine_leads_to_troubleshooting(cx: &mut TestAppContext) {
+    let fake = FakePodman::empty();
+    let (h, mut vcx) = open_skie_with(cx, &fake, false);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    wait_for_element(cx, &mut vcx, "troubleshoot");
+    click(&mut vcx, "troubleshoot");
+    assert_eq!(route(&h, &mut vcx), Route::Troubleshooting);
+
+    let report = |vcx: &VisualTestContext| {
+        h.skie.read_with(vcx, |s, _| {
+            let found = s.trouble.found.as_ref().filter(|_| !s.trouble.checking);
+            found.map(|f| f.report.clone()).unwrap_or_default()
+        })
+    };
+    wait_for_element(cx, &mut vcx, "trouble-problem");
+    // The socket comes from the settings, so that is where to look.
+    assert!(vcx.debug_bounds("trouble-settings").is_some());
+    assert!(report(&vcx).contains("Podman is not responding"));
+
+    let healthy = FakePodman::healthy();
+    let socket = healthy.socket.display().to_string();
+    cx.update(|cx| crate::settings::update(cx, |s| s.socket_path = socket));
+    click(&mut vcx, "trouble-reconnect");
+    wait_until(cx, "the report to say that Podman runs", |_| {
+        report(&vcx).contains("Connection: Podman is running")
+    });
+    wait_for_element(cx, &mut vcx, "trouble-fine");
+
+    click(&mut vcx, "trouble-copy");
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied, Some(report(&vcx)));
+    assert!(vcx.debug_bounds("dismiss-notice").is_some());
+}
+
+/// Only after a second click: a restart stops every container in the machine.
+#[gpui::test]
+async fn troubleshooting_restarts_a_machine_that_does_not_answer(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cli;
+    if !skie_podman::machine::machines_supported() {
+        return;
+    }
+    let _machines = fake_cli::exclusive();
+    fake_cli::set_machines(&MACHINES.replace("skie-t-", "skie-r-"));
+    let fake = FakePodman::empty();
+    let (h, mut vcx) = open_skie_with(cx, &fake, false);
+    crate::test_support::assert_fake_podman();
+    // Look for the engine in the machine instead of at the fake's socket.
+    cx.update(|cx| crate::settings::update(cx, |s| s.socket_path.clear()));
+    go(&h, &mut vcx, Route::Troubleshooting);
+    wait_for_element(cx, &mut vcx, "trouble-restart");
+
+    click(&mut vcx, "trouble-restart");
+    wait_for_element(cx, &mut vcx, "trouble-restart-confirm");
+    click(&mut vcx, "trouble-restart-cancel");
+    click(&mut vcx, "trouble-restart");
+    assert!(!fake_cli::saw("machine st", "skie-r-a"), "it only asks");
+    click(&mut vcx, "trouble-restart-confirm");
+    fake_cli::wait_for_call(cx, "machine start", "skie-r-a");
+    assert!(fake_cli::saw("machine stop", "skie-r-a"));
+
+    fake_cli::set_machines("[]");
+}
+
 #[gpui::test]
 async fn setup_can_be_run_again_from_settings(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
@@ -1239,7 +1305,7 @@ async fn kubernetes_page_loads_the_kubeconfig_without_contacting_a_cluster(
 }
 
 fn open_skie_offline(cx: &mut TestAppContext, fake: &FakePodman) -> (Harness, VisualTestContext) {
-    crate::test_support::open_skie_with(cx, fake, false)
+    open_skie_with(cx, fake, false)
 }
 
 // ---- Quadlets -------------------------------------------------------------------------------

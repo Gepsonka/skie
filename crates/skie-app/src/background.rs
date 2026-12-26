@@ -169,16 +169,11 @@ impl TrayModel {
         machines: &[Machine],
     ) -> Self {
         let mut status = match connection {
-            Connection::Connecting => "Connecting to Podman…".to_owned(),
-            Connection::NoPodman => "Podman is not installed".to_owned(),
-            Connection::NoMachine => "No Podman machine yet".to_owned(),
-            Connection::MachineStopped(n) => format!("Machine {n} is stopped"),
-            Connection::MachineStarting(n) => format!("Starting machine {n}…"),
-            Connection::Unreachable(_) => "Podman is not responding".to_owned(),
             Connection::Running => format!(
                 "Podman is running · {containers_running} of {} up",
                 fmt::count(containers_total, "container")
             ),
+            other => other.summary(),
         };
         if tasks_running > 0 {
             let _ = write!(status, " · {} running", fmt::count(tasks_running, "task"));

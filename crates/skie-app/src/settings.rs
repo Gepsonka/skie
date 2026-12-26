@@ -409,22 +409,33 @@ impl SettingsView {
 pub enum SettingsEvent {
     /// Open the first-run setup screen again.
     RunSetup,
+    /// Open the Troubleshooting page.
+    Troubleshoot,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
-/// The "Run setup again" card.
+/// The card that leads to the setup and troubleshooting screens.
 fn setup_section(cx: &Context<'_, SettingsView>) -> Div {
     section(
         "Setup",
-        "Check Podman, its engine, Quadlets, Compose and Kubernetes again, with a fix for anything missing.",
+        "Check Podman, its engine, Quadlets, Compose and Kubernetes again, with a fix for anything missing. If Podman is there but does not work, see Troubleshooting.",
     )
     .child(
-        div().flex().child(
-            ui::button("settings-run-setup", "Run setup again", Kind::Subtle, false).on_click(
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RunSetup)),
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                ui::button("settings-run-setup", "Run setup again", Kind::Subtle, false).on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RunSetup)),
+                ),
+            )
+            .child(
+                ui::button("settings-troubleshoot", "Troubleshooting", Kind::Subtle, false)
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.emit(SettingsEvent::Troubleshoot);
+                    })),
             ),
-        ),
     )
 }
 

@@ -79,6 +79,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Multi-platform images: build for several platforms, view, push, delete (`manifests.rs`)
 - [x] Secrets: list, create (typed or from a file), replace, delete, use in the run form (`secrets.rs`)
 - [x] Rename and commit containers, list their processes (`container_tools.rs`); disk usage on the dashboard (`disk.rs`)
+- [x] Troubleshooting page: checks each step of the way to the engine, restarts the machine, writes a report (`trouble.rs`, `skie-podman/src/diagnostics.rs`)
 - [x] Pause, resume and kill containers (container page and palette); start, stop and restart work on paused ones
 - [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
