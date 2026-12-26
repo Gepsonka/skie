@@ -1,0 +1,7 @@
+{
+  "name": "services-wasm",
+  "publisher": "acme",
+  "version": "1.0.0",
+  "description": "WASM credential services fixture",
+  "wasm": "services.wasm"
+}

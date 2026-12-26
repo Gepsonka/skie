@@ -33,6 +33,27 @@
 
   const lifecycles = new Map();
   const configEvents = new EventEmitter();
+  const authenticationProviders = new Map();
+  const registryProviders = new Map();
+  const pendingRequests = new Map();
+  const authenticationEvents = new EventEmitter();
+  const registryRegisterEvents = new EventEmitter();
+  const registryUpdateEvents = new EventEmitter();
+  const registryUnregisterEvents = new EventEmitter();
+
+  const request = (name, args) => new Promise((resolve, reject) => {
+    const id = call(name, args);
+    pendingRequests.set(id, { resolve, reject });
+  });
+  const completeProvider = (id, providerId, callback, completion = 'completeAuthenticationRequest') => {
+    Promise.resolve().then(callback).then(
+      (result) => call(completion, { id, providerId, result }),
+      (error) => call(completion, {
+        id, providerId, error: String((error && error.message) || error),
+      }),
+    );
+  };
+
   let statusBarCounter = 0;
   const api = {
     Disposable,
@@ -102,6 +123,35 @@
       isMac: platform === 'macos', isLinux: platform === 'linux', isWindows: platform === 'windows',
       openExternal: (uri) => { call('openExternal', { uri: String(uri) }); return Promise.resolve(true); },
     },
+    authentication: {
+      getSession(providerId, scopes, options) {
+        return request('authentication.getSession', { providerId, scopes, options });
+      },
+      createSession(providerId, scopes) {
+        return request('authentication.createSession', { providerId, scopes });
+      },
+      onDidChangeSessions: authenticationEvents.event,
+      registerAuthenticationProvider(id, label, provider) {
+        if (!provider || typeof provider.getSessions !== 'function' || typeof provider.createSession !== 'function') {
+          throw new Error('authentication provider needs getSessions and createSession');
+        }
+        const changed = provider.onDidChangeSessions
+          ? provider.onDidChangeSessions(() => call('authenticationChanged', { id }))
+          : new Disposable(() => {});
+        try {
+          call('registerAuthenticationProvider', { id, label });
+        } catch (error) {
+          changed.dispose();
+          throw error;
+        }
+        authenticationProviders.set(id, provider);
+        return new Disposable(() => {
+          changed.dispose();
+          authenticationProviders.delete(id);
+          call('unregisterAuthenticationProvider', { id });
+        });
+      },
+    },
     configuration: {
       // Values come from the settings schema (`contributes.configuration`) and what the user saved.
       getConfiguration(section) {
@@ -116,6 +166,28 @@
       onDidChangeConfiguration: configEvents.event,
     },
     registry: {
+      onDidRegisterRegistry: registryRegisterEvents.event,
+      onDidUpdateRegistry: registryUpdateEvents.event,
+      onDidUnregisterRegistry: registryUnregisterEvents.event,
+      registerRegistryProvider(provider) {
+        if (!provider || typeof provider.name !== 'string' || typeof provider.create !== 'function') {
+          throw new Error('registry provider needs a name and create function');
+        }
+        const name = provider.name;
+        call('registerRegistryProvider', { name });
+        registryProviders.set(name, provider);
+        return new Disposable(() => {
+          registryProviders.delete(name);
+          call('unregisterRegistryProvider', { name });
+        });
+      },
+      registerRegistry(registry) {
+        const registered = call('registry.registerRegistry', registry);
+        return new Disposable(() => {
+          if (registered) call('registry.unregisterRegistry', registry);
+        });
+      },
+      unregisterRegistry(registry) { call('registry.unregisterRegistry', registry); },
       // Offers a registry on the Registries page (`{ name, url }`, `url` is the host). Disposing
       // withdraws it. Credentials are still entered by the user and kept in the keychain.
       suggestRegistry(suggestion) {
@@ -194,6 +266,9 @@
     },
     deactivate() {
       try { if (mod && typeof mod.exports.deactivate === 'function') mod.exports.deactivate(); } finally {
+        pendingRequests.clear();
+        authenticationProviders.clear();
+        registryProviders.clear();
         ctx.subscriptions.forEach((d) => d && d.dispose && d.dispose());
         ctx.subscriptions.length = 0;
       }
@@ -210,6 +285,49 @@
     },
     configChanged(key) {
       configEvents.fire({ key, affectsConfiguration: (section) => key === section || key.startsWith(section + '.') });
+    },
+    completeRequest(payloadJson) {
+      const [id, resultJson, error] = JSON.parse(payloadJson);
+      const pending = pendingRequests.get(id);
+      if (!pending) return;
+      pendingRequests.delete(id);
+      if (error) pending.reject(new Error(error));
+      else {
+        const result = JSON.parse(resultJson);
+        pending.resolve(result === null ? undefined : result);
+      }
+    },
+    authenticationRequest(id, providerId, scopesJson) {
+      const provider = authenticationProviders.get(providerId);
+      if (!provider) {
+        call('completeAuthenticationRequest', { id, providerId, error: 'provider is not registered' });
+        return;
+      }
+      completeProvider(id, providerId, () => provider.getSessions(JSON.parse(scopesJson)));
+    },
+    authenticationCreateSession(id, providerId, scopesJson) {
+      const provider = authenticationProviders.get(providerId);
+      if (!provider) {
+        call('completeAuthenticationRequest', { id, providerId, error: 'provider is not registered' });
+        return;
+      }
+      completeProvider(id, providerId, () => provider.createSession(JSON.parse(scopesJson)));
+    },
+    registryCreate(id, providerId, optionsJson) {
+      const provider = registryProviders.get(providerId);
+      if (!provider) {
+        call('completeAuthenticationRequest', { id, providerId, error: 'provider is not registered' });
+        return;
+      }
+      completeProvider(id, providerId, () => provider.create(JSON.parse(optionsJson)), 'completeRegistryRequest');
+    },
+    authenticationChanged(payloadJson) { authenticationEvents.fire(JSON.parse(payloadJson)); },
+    registryChanged(payloadJson) {
+      const [kind, registryJson] = JSON.parse(payloadJson);
+      const registry = JSON.parse(registryJson);
+      if (kind === 'register') registryRegisterEvents.fire(registry);
+      else if (kind === 'update') registryUpdateEvents.fire(registry);
+      else registryUnregisterEvents.fire(registry);
     },
   };
 })

@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -17,6 +18,7 @@ use crate::{
     bridge::{Bridge, ProviderInfo, RegistrySuggestion, Shared, WasmBridge, lock},
     install,
     manifest::{Kind, Manifest},
+    services::{ProviderKind, RequestCaller, RequestKind, ServiceRequest, Services, Work},
     state::Store,
     when::{Context as WhenContext, When},
 };
@@ -219,6 +221,11 @@ enum Request {
         action: String,
         reply: Sender<Result<(), String>>,
     },
+    CreateRegistry {
+        provider: String,
+        options: Value,
+        reply: Sender<Result<Value, String>>,
+    },
 }
 
 /// Cheap, cloneable handle to the host thread.
@@ -299,6 +306,13 @@ impl ExtensionHost {
                             reply,
                         } => {
                             let _ = reply.send(state.lifecycle(&extension, &provider, &action));
+                        }
+                        Request::CreateRegistry {
+                            provider,
+                            options,
+                            reply,
+                        } => {
+                            let _ = reply.send(state.create_registry(&provider, options));
                         }
                     }
                 }
@@ -451,6 +465,20 @@ impl ExtensionHost {
         })
     }
 
+    /// Creates a registry through a registered extension registry-provider.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the provider is not registered, its extension rejects or returns an invalid
+    /// registry, or the host thread has stopped.
+    pub fn create_registry(&self, provider: &str, options: Value) -> Result<Value, String> {
+        self.ask_result(|reply| Request::CreateRegistry {
+            provider: provider.to_owned(),
+            options,
+            reply,
+        })
+    }
+
     /// Starts or stops a provider (`action`: `start` or `stop`).
     ///
     /// # Errors
@@ -475,7 +503,7 @@ impl ExtensionHost {
 enum Code {
     None,
     Js(Context),
-    Wasm(RefCell<WasmExtension>),
+    Wasm(Box<RefCell<WasmExtension>>),
 }
 
 struct Loaded {
@@ -500,6 +528,9 @@ struct HostState {
     wasm: Option<WasmRuntime>,
     store: Arc<Mutex<Store>>,
     pending_config: Arc<Mutex<Vec<String>>>,
+    services: Arc<Mutex<Services>>,
+    pending_requests: HashMap<u64, ServiceRequest>,
+    native_results: HashMap<u64, Result<Value, String>>,
     loaded: Vec<Loaded>,
 }
 
@@ -518,6 +549,9 @@ impl HostState {
             wasm: None,
             store,
             pending_config: Arc::default(),
+            services: Arc::default(),
+            pending_requests: HashMap::new(),
+            native_results: HashMap::new(),
             loaded: Vec::new(),
         }
     }
@@ -549,11 +583,14 @@ impl HostState {
             let loaded = self.load_one(&dir);
             self.loaded.push(loaded);
         }
+        self.pump();
+        self.refresh_failure_states();
         self.changed();
     }
 
     /// Calls the extension's `deactivate` and tells the UI to forget its status items.
-    fn stop(&self, ext: &mut Loaded) {
+    fn stop(&mut self, ext: &mut Loaded) {
+        let extension = ext.id();
         match &ext.code {
             Code::None => {}
             Code::Js(ctx) => {
@@ -563,6 +600,15 @@ impl HostState {
             Code::Wasm(w) => w.borrow_mut().deactivate(),
         }
         ext.code = Code::None;
+        lock(&self.services).remove_owner(&extension);
+        lock(&self.services).cancel_caller(&extension);
+        self.cancel_requests(
+            |request| {
+                request.provider.owner == extension
+                    || matches!(&request.caller, RequestCaller::Extension(caller) if caller == &extension)
+            },
+            "extension stopped",
+        );
         lock(&ext.shared.providers).clear();
         lock(&ext.shared.registries).clear();
         lock(&ext.shared.registered).clear();
@@ -578,6 +624,8 @@ impl HostState {
         let loaded = self.load_one(dir);
         self.loaded.push(loaded);
         self.loaded.sort_by(|a, b| a.path.cmp(&b.path));
+        self.pump();
+        self.refresh_failure_states();
         self.changed();
     }
 
@@ -589,6 +637,7 @@ impl HostState {
             if forget_schema {
                 lock(&self.store).unregister_schema(&old.id());
             }
+            self.pump();
         }
     }
 
@@ -635,12 +684,12 @@ impl HostState {
             shared: Arc::clone(&shared),
             store: Arc::clone(&self.store),
             pending_config: Arc::clone(&self.pending_config),
+            services: Arc::clone(&self.services),
         };
         let activated = match manifest.kind() {
             Kind::JavaScript => self.activate_js(&manifest, dir, bridge),
             Kind::Wasm => self.activate_wasm(&manifest, dir, bridge),
         };
-        self.pump();
         let (code, state) = match activated {
             Ok(code) => {
                 let failure = lock(&shared.failure).clone();
@@ -724,18 +773,351 @@ impl HostState {
             .load(&manifest.entry_path(dir), Box::new(WasmBridge(bridge)))
             .map_err(|e| e.to_string())?;
         ext.activate().map_err(|e| e.to_string())?;
-        Ok(Code::Wasm(RefCell::new(ext)))
+        Ok(Code::Wasm(Box::new(RefCell::new(ext))))
     }
 
-    /// Runs queued promise jobs (async/await continuations) until the queue is empty, then
-    /// announces configuration changes made through the API.
-    fn pump(&self) {
+    fn refresh_failure_states(&mut self) {
+        for ext in &mut self.loaded {
+            if matches!(ext.state, ExtState::Active)
+                && let Some(failure) = lock(&ext.shared.failure).clone()
+            {
+                ext.state = ExtState::Failed(failure);
+            }
+        }
+    }
+
+    /// Drives guest jobs and deferred service calls to a fixed point without re-entering a guest
+    /// from its own bridge call. The bound prevents a faulty extension from starving the host.
+    fn pump(&mut self) {
+        const MAX_ROUNDS: usize = 64;
+        for _ in 0..MAX_ROUNDS {
+            self.drain_jobs();
+            self.flush_config();
+            self.settle_unavailable_requests();
+            let work = lock(&self.services).pop_work();
+            let Some(work) = work else {
+                self.drain_jobs();
+                return;
+            };
+            self.process_work(work);
+        }
         self.drain_jobs();
+        self.flush_config();
+        let _ = self.events.send(HostEvent::Log {
+            extension: "skie-extension-host".to_owned(),
+            level: Level::Error,
+            text: "extension service work did not settle after 64 rounds".to_owned(),
+        });
+    }
+
+    fn flush_config(&self) {
         let keys: Vec<String> = lock(&self.pending_config).drain(..).collect();
         for key in keys {
             self.notify_config(&key);
         }
-        self.drain_jobs();
+    }
+
+    fn process_work(&mut self, work: Work) {
+        match work {
+            Work::Call(request) => self.begin_request(request),
+            Work::ProviderReply {
+                id,
+                provider,
+                result,
+            } => {
+                let Some(request) = self.pending_requests.get(&id) else {
+                    return;
+                };
+                let same_target = request.provider.owner == provider.owner
+                    && request.provider.id == provider.id
+                    && request.provider.kind == provider.kind;
+                if !same_target {
+                    return;
+                }
+                let Some(request) = self.pending_requests.remove(&id) else {
+                    return;
+                };
+                if request.provider.generation != provider.generation {
+                    self.finish_request(request, Err("stale provider response".to_owned()));
+                    return;
+                }
+                let result = if lock(&self.services).provider_is_current(&provider) {
+                    result
+                } else {
+                    Err(format!("provider {} is no longer registered", provider.id))
+                };
+                self.finish_provider_request(request, result);
+            }
+            Work::AuthenticationChanged { provider } => {
+                if !lock(&self.services).provider_is_current(&provider) {
+                    return;
+                }
+                let payload = serde_json::json!({
+                    "provider": { "id": provider.id, "label": provider.label }
+                });
+                for ext in &self.loaded {
+                    if matches!(ext.state, ExtState::Active) {
+                        Self::notify(ext, "authenticationChanged", &payload.to_string());
+                    }
+                }
+            }
+            Work::RegistryChanged { kind, registry } => {
+                let kind = match kind {
+                    crate::services::RegistryChangeKind::Register => "register",
+                    crate::services::RegistryChangeKind::Update => "update",
+                    crate::services::RegistryChangeKind::Unregister => "unregister",
+                };
+                let payload = serde_json::json!([kind, registry.to_string()]);
+                for ext in &self.loaded {
+                    if matches!(ext.state, ExtState::Active) {
+                        Self::notify(ext, "registryChanged", &payload.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    fn begin_request(&mut self, request: ServiceRequest) {
+        let id = request.id;
+        if !lock(&self.services).provider_is_current(&request.provider) {
+            self.finish_request(request, Err("provider is no longer registered".to_owned()));
+            return;
+        }
+        self.pending_requests.insert(id, request);
+        let result = {
+            let Some(request) = self.pending_requests.get(&id) else {
+                return;
+            };
+            self.active(&request.provider.owner)
+                .and_then(|ext| self.invoke_provider(ext, request))
+        };
+        if let Err(error) = result
+            && let Some(request) = self.pending_requests.remove(&id)
+        {
+            self.finish_request(request, Err(error));
+        }
+    }
+
+    fn invoke_provider(&self, ext: &Loaded, request: &ServiceRequest) -> Result<(), String> {
+        let (method, payload) = match &request.kind {
+            RequestKind::GetSession { scopes, .. } => {
+                let method = match &request.kind {
+                    RequestKind::GetSession { options, .. } if options.force_new_session => {
+                        "authenticationCreateSession"
+                    }
+                    _ => "authenticationRequest",
+                };
+                (
+                    method,
+                    serde_json::to_string(scopes).map_err(|e| e.to_string())?,
+                )
+            }
+            RequestKind::CreateRegistry { options } => ("registryCreate", options.to_string()),
+        };
+        match &ext.code {
+            Code::Js(context) => context.with(|ctx| {
+                let sdk: rquickjs::Object<'_> =
+                    ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+                let function: Function<'_> = sdk.get(method).map_err(|e| describe(&ctx, &e))?;
+                function
+                    .call::<_, ()>((request.id, request.provider.id.clone(), payload))
+                    .map_err(|e| describe(&ctx, &e))
+            }),
+            Code::Wasm(wasm) => match &request.kind {
+                RequestKind::GetSession { options, .. } => wasm
+                    .borrow_mut()
+                    .authentication_request(
+                        request.id,
+                        &request.provider.id,
+                        &payload,
+                        options.force_new_session,
+                    )
+                    .map_err(|error| error.to_string()),
+                RequestKind::CreateRegistry { .. } => {
+                    let result = wasm
+                        .borrow_mut()
+                        .registry_create(request.id, &payload)
+                        .map_err(|error| error.to_string())
+                        .and_then(|json| {
+                            serde_json::from_str(&json).map_err(|error| {
+                                format!("registry provider returned invalid JSON: {error}")
+                            })
+                        });
+                    lock(&self.services).complete_provider(
+                        request.id,
+                        &request.provider.owner,
+                        &request.provider.id,
+                        ProviderKind::Registry,
+                        result,
+                    );
+                    Ok(())
+                }
+            },
+            Code::None => Err(format!("{} is not running", request.provider.owner)),
+        }
+    }
+
+    fn finish_provider_request(&mut self, request: ServiceRequest, result: Result<Value, String>) {
+        let RequestKind::GetSession { scopes, options } = &request.kind else {
+            self.finish_request(request, result);
+            return;
+        };
+        if options.force_new_session {
+            self.finish_request(request, result);
+            return;
+        }
+        let session = match result {
+            Ok(Value::Array(sessions)) => Ok(sessions.into_iter().next()),
+            Ok(_) => Err("authentication provider getSessions must return an array".to_owned()),
+            Err(error) => Err(error),
+        };
+        match session {
+            Ok(Some(session)) => self.finish_request(request, Ok(session)),
+            Ok(None) if options.create_if_none => {
+                let retry = ServiceRequest {
+                    id: request.id,
+                    caller: request.caller.clone(),
+                    provider: request.provider.clone(),
+                    kind: RequestKind::GetSession {
+                        scopes: scopes.clone(),
+                        options: crate::services::GetSessionOptions {
+                            force_new_session: true,
+                            ..options.clone()
+                        },
+                    },
+                };
+                self.begin_request(retry);
+            }
+            Ok(None) => self.finish_request(request, Ok(Value::Null)),
+            Err(error) => self.finish_request(request, Err(error)),
+        }
+    }
+
+    fn finish_request(&mut self, request: ServiceRequest, result: Result<Value, String>) {
+        match request.caller {
+            RequestCaller::Extension(caller) => {
+                let Ok(ext) = self.active(&caller) else {
+                    return;
+                };
+                let payload = match &result {
+                    Ok(value) => serde_json::json!([request.id, value.to_string(), ""]),
+                    Err(error) => serde_json::json!([request.id, "null", error]),
+                };
+                Self::notify(ext, "completeRequest", &payload.to_string());
+            }
+            RequestCaller::Native => {
+                let result = result.and_then(|registry| {
+                    lock(&self.services)
+                        .register_registry(&request.provider.owner, registry.clone())
+                        .map(|_| registry)
+                });
+                self.native_results.insert(request.id, result);
+            }
+        }
+    }
+
+    /// Calls an internal SDK method with one JSON array containing its arguments.
+    fn notify(ext: &Loaded, method: &str, payload: &str) {
+        match &ext.code {
+            Code::Js(context) => {
+                let _ = context.with(|ctx| -> Result<(), String> {
+                    let sdk: rquickjs::Object<'_> =
+                        ctx.globals().get("__sdk").map_err(|e| describe(&ctx, &e))?;
+                    let function: Function<'_> = sdk.get(method).map_err(|e| describe(&ctx, &e))?;
+                    function
+                        .call::<_, ()>((payload,))
+                        .map_err(|e| describe(&ctx, &e))
+                });
+            }
+            Code::Wasm(wasm) => {
+                let Ok(payload) = serde_json::from_str::<Value>(payload) else {
+                    return;
+                };
+                match method {
+                    "completeRequest" => {
+                        let Some(parts) = payload.as_array().map(Vec::as_slice) else {
+                            return;
+                        };
+                        let [id, result, error] = parts else {
+                            return;
+                        };
+                        let (Some(id), Some(result)) = (id.as_u64(), result.as_str()) else {
+                            return;
+                        };
+                        let error = error.as_str().filter(|error| !error.is_empty());
+                        let _ = wasm.borrow_mut().complete_request(id, result, error);
+                    }
+                    "authenticationChanged" => {
+                        let Some(provider) = payload.get("provider") else {
+                            return;
+                        };
+                        let _ = wasm
+                            .borrow_mut()
+                            .authentication_changed(&provider.to_string());
+                    }
+                    "registryChanged" => {
+                        let Some(parts) = payload.as_array().map(Vec::as_slice) else {
+                            return;
+                        };
+                        let [kind, registry] = parts else {
+                            return;
+                        };
+                        let (Some(kind), Some(registry)) = (kind.as_str(), registry.as_str())
+                        else {
+                            return;
+                        };
+                        let _ = wasm.borrow_mut().registry_changed(kind, registry);
+                    }
+                    _ => {}
+                }
+            }
+            Code::None => {}
+        }
+    }
+
+    fn create_registry(&mut self, provider: &str, options: Value) -> Result<Value, String> {
+        let id = lock(&self.services).create_registry(provider, options)?;
+        self.pump();
+        if let Some(result) = self.native_results.remove(&id) {
+            return result;
+        }
+        let error = "registry provider did not settle before the host pump limit".to_owned();
+        lock(&self.services).cancel_request(id);
+        if let Some(request) = self.pending_requests.remove(&id) {
+            self.finish_request(request, Err(error.clone()));
+        }
+        self.native_results.remove(&id).unwrap_or(Err(error))
+    }
+
+    fn settle_unavailable_requests(&mut self) {
+        let services = lock(&self.services);
+        let ids: Vec<u64> = self
+            .pending_requests
+            .iter()
+            .filter(|(_, request)| !services.provider_is_current(&request.provider))
+            .map(|(id, _)| *id)
+            .collect();
+        drop(services);
+        for id in ids {
+            if let Some(request) = self.pending_requests.remove(&id) {
+                let error = format!("provider {} is no longer registered", request.provider.id);
+                self.finish_request(request, Err(error));
+            }
+        }
+    }
+
+    fn cancel_requests(&mut self, matches: impl Fn(&ServiceRequest) -> bool, reason: &str) {
+        let ids: Vec<u64> = self
+            .pending_requests
+            .iter()
+            .filter(|(_, request)| matches(request))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(request) = self.pending_requests.remove(&id) {
+                self.finish_request(request, Err(reason.to_owned()));
+            }
+        }
     }
 
     /// Runs the runtime's queued jobs until the queue is empty or a job throws (the rest then
@@ -903,8 +1285,9 @@ impl HostState {
         }
     }
 
-    fn execute(&self, extension: &str, command: &str, args: &Value) -> Result<(), String> {
+    fn execute(&mut self, extension: &str, command: &str, args: &Value) -> Result<(), String> {
         let ext = self.active(extension)?;
+        let shared = Arc::clone(&ext.shared);
         if !lock(&ext.shared.registered).contains(command) {
             return Err(format!(
                 "command {command} is not registered by {extension}"
@@ -926,15 +1309,16 @@ impl HostState {
             Code::None => unreachable!("checked by active()"),
         };
         self.pump();
-        let failure = lock(&ext.shared.failure).take();
+        let failure = lock(&shared.failure).take();
         if let Some(msg) = failure {
             return Err(msg);
         }
         result
     }
 
-    fn lifecycle(&self, extension: &str, provider: &str, action: &str) -> Result<(), String> {
+    fn lifecycle(&mut self, extension: &str, provider: &str, action: &str) -> Result<(), String> {
         let ext = self.active(extension)?;
+        let shared = Arc::clone(&ext.shared);
         let controllable = lock(&ext.shared.providers)
             .iter()
             .any(|p| p.id == provider && p.can_control);
@@ -959,7 +1343,7 @@ impl HostState {
             Code::None => unreachable!("checked by active()"),
         };
         self.pump();
-        let failure = lock(&ext.shared.failure).take();
+        let failure = lock(&shared.failure).take();
         if let Some(msg) = failure {
             return Err(msg);
         }
@@ -1016,9 +1400,10 @@ impl HostState {
         Ok(())
     }
 
-    fn set_config(&self, key: &str, value: Value) -> Result<(), String> {
+    fn set_config(&mut self, key: &str, value: Value) -> Result<(), String> {
         lock(&self.store).set(key, value)?;
         self.notify_config(key);
+        self.pump();
         Ok(())
     }
 }

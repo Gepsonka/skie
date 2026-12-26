@@ -1,0 +1,42 @@
+/// Opt-in credential services for Skie WASM extensions. The base imports remain at 0.2.0 so a
+/// component that does not use this world keeps loading through the original extension world.
+package skie:extension-services@0.3.0;
+
+/// Low-level asynchronous service bridge. JSON fields use the same shapes as the JS bridge.
+/// A guest requests a session with `request-session`; the host later calls its `complete-request`
+/// export. Provider guests receive `authentication-request` and reply with `complete-request`;
+/// registry providers return their registry JSON directly from `registry-create`.
+interface service-host {
+  request-session: func(provider-id: string, options-json: string) -> result<u64, string>;
+  complete-request: func(id: u64, provider-id: string, result-json: string, error: option<string>) -> result<_, string>;
+  register-authentication-provider: func(id: string, label: string) -> result<_, string>;
+  unregister-authentication-provider: func(id: string) -> result<_, string>;
+  authentication-changed: func(id: string) -> result<_, string>;
+  register-registry-provider: func(name: string) -> result<_, string>;
+  unregister-registry-provider: func(name: string) -> result<_, string>;
+  register-registry: func(registry-json: string) -> result<bool, string>;
+  unregister-registry: func(registry-json: string) -> result<_, string>;
+}
+
+world extension {
+  import skie:extension/host@0.2.0;
+  import skie:extension/engine@0.2.0;
+  import service-host;
+
+  export activate: func() -> result<_, string>;
+  export deactivate: func();
+  export execute-command: func(id: string, args-json: string) -> result<_, string>;
+  export provider-lifecycle: func(provider-id: string, action: string) -> result<_, string>;
+  export configuration-changed: func(key: string);
+
+  export complete-request: func(id: u64, result-json: string, error: option<string>);
+  export authentication-request: func(
+    id: u64,
+    provider-id: string,
+    options-json: string,
+    force-new-session: bool,
+  ) -> result<_, string>;
+  export authentication-changed: func(provider-json: string);
+  export registry-create: func(id: u64, options-json: string) -> result<string, string>;
+  export registry-changed: func(kind: string, registry-json: string);
+}
