@@ -11,12 +11,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use skie_kube::kubeconfig::{Kubeconfig, config_paths};
+use skie_kube::objects::Object;
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
 use skie_kube::{Kubectl, ResourceKind, Runner, Target};
 
 use crate::engine::{Msg, Reporter};
 
-/// Log lines fetched for a pod.
+/// Log lines fetched for a pod or a job.
 const LOG_TAIL: u32 = 500;
 
 /// One list request: which cluster, which namespace (`None` is all of them), which kind.
@@ -111,6 +112,8 @@ pub enum KubeItems {
     Deployments(Vec<Deployment>),
     /// Services.
     Services(Vec<Service>),
+    /// Jobs, config maps, …: the kinds that share one shape.
+    Objects(Vec<Object>),
     /// Nodes.
     Nodes(Vec<Node>),
     /// Namespaces.
@@ -125,6 +128,7 @@ impl KubeItems {
             Self::Pods(items) => items.len(),
             Self::Deployments(items) => items.len(),
             Self::Services(items) => items.len(),
+            Self::Objects(items) => items.len(),
             Self::Nodes(items) => items.len(),
             Self::Namespaces(items) => items.len(),
         }
@@ -278,6 +282,12 @@ fn list<R: Runner>(kubectl: &Kubectl<R>, query: &KubeQuery) -> skie_kube::Result
         ResourceKind::Pod => KubeItems::Pods(kubectl.pods(&target)?),
         ResourceKind::Deployment => KubeItems::Deployments(kubectl.deployments(&target)?),
         ResourceKind::Service => KubeItems::Services(kubectl.services(&target)?),
+        ResourceKind::Job
+        | ResourceKind::CronJob
+        | ResourceKind::Ingress
+        | ResourceKind::ConfigMap
+        | ResourceKind::Secret
+        | ResourceKind::VolumeClaim => KubeItems::Objects(kubectl.objects(&target, query.kind)?),
         ResourceKind::Node => KubeItems::Nodes(kubectl.nodes(&query.context)?),
         ResourceKind::Namespace => KubeItems::Namespaces(kubectl.namespaces(&query.context)?),
     })
@@ -293,7 +303,7 @@ fn text<R: Runner>(
     match view {
         TextView::Yaml => kubectl.yaml(&target, object.kind, &object.name),
         TextView::Describe => kubectl.describe(&target, object.kind, &object.name),
-        TextView::Logs => kubectl.logs(&target, &object.name, LOG_TAIL),
+        TextView::Logs => kubectl.logs(&target, object.kind, &object.name, LOG_TAIL),
     }
 }
 

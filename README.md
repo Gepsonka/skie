@@ -150,8 +150,9 @@ Skie runs its own **local Kubernetes cluster**, like OrbStack: press **Enable Ku
 
 The page also browses and manages **any** cluster in your kubeconfig, but only after you click its context. It drives clusters through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
 
-- **Inspect:** click any name for its YAML, `describe` output (with events) or, for pods, the last 500 log lines of all containers.
-- **Manage:** delete pods, deployments, services and namespaces (a second click confirms), scale a deployment with − / +, rolling-restart it, create namespaces. `default` and `kube-*` namespaces can't be deleted from here, nodes are read-only, and object names are validated so they can never be read as flags.
+- **Browse:** pods, deployments, jobs, cron jobs, services, ingresses, config maps, secrets, volume claims, nodes and namespaces.
+- **Inspect:** click any name for its YAML, `describe` output (with events) or, for pods and jobs, the last 500 log lines of all containers. A secret's values are left out of its YAML until you press **Show values** (they are base64, as Kubernetes keeps them).
+- **Manage:** delete anything listed except nodes (a second click confirms), scale a deployment with − / +, rolling-restart it, create namespaces. `default` and `kube-*` namespaces can't be deleted from here, nodes are read-only, and object names are validated so they can never be read as flags.
 - **Apply YAML:** paste any manifest, pick a namespace, **Dry run** (`--dry-run=server`), then **Apply** with a confirming click.
 - **Deploy a Podman pod:** pick a pod (YAML comes from `/libpod/generate/kube`), pick a namespace, optionally dry run, then deploy with a second click.
 

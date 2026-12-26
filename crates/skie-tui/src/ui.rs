@@ -471,7 +471,7 @@ mod tests {
         });
         let text = screen(&app, 140, 12);
         for expected in [
-            "dev · apps · [Pods] Deployments Services Nodes Namespaces",
+            "dev · apps · [Pods] Deployments Jobs Cron jobs Services",
             "web-1",
             "CrashLoopBackOff",
             "0/1",
@@ -547,6 +547,54 @@ mod tests {
         assert!(text.contains("[YAML]"), "{text}");
         assert!(text.contains("kind: Pod"), "{text}");
         assert!(!text.contains("[Inspect]"), "{text}");
+    }
+
+    #[test]
+    fn small_kinds_are_listed_with_their_facts() {
+        use crate::kube_worker::{KubeItems, KubeQuery};
+        use skie_kube::ResourceKind;
+
+        let mut app = app();
+        app.handle_key(KeyEvent::new(KeyCode::Char('6'), KeyModifiers::NONE));
+        app.handle_msg(Msg::KubeConfig {
+            contexts: vec![kube_context("dev", true).0],
+            current: None,
+            warnings: Vec::new(),
+            kubectl_installed: true,
+        });
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        for _ in 0..2 {
+            app.handle_key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+        }
+        let jobs = r#"{"items":[{"metadata":{"name":"migrate","namespace":"apps"},"spec":{},
+            "status":{"conditions":[{"type":"Failed","status":"True"}]}}]}"#;
+        let namespace = app.kube().session().expect("open").namespace();
+        app.handle_msg(Msg::KubeItems {
+            query: KubeQuery {
+                context: "dev".to_owned(),
+                namespace: namespace.map(str::to_owned),
+                kind: ResourceKind::Job,
+            },
+            result: skie_kube::objects::parse(ResourceKind::Job, jobs)
+                .map(KubeItems::Objects)
+                .map_err(|error| error.to_string()),
+        });
+        let text = screen(&app, 100, 12);
+        for expected in [
+            "‹ Deployments [Jobs] Cron jobs › 3/11",
+            "migrate",
+            "Failed",
+            "DONE",
+            "0/1",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        let wide = screen(&app, 200, 12);
+        assert!(wide.contains("Pods Deployments [Jobs]"), "{wide}");
+        assert!(wide.contains("Volume claims Nodes Namespaces"), "{wide}");
+
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(screen(&app, 100, 12).contains("[Logs]"), "its logs open");
     }
 
     #[test]

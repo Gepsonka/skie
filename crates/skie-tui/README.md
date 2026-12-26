@@ -144,9 +144,10 @@ It reads `$KUBECONFIG` (or `~/.kube/config`) when first shown and lists the cont
 contacts a cluster until you press `Enter` on one**, and every call names its context explicitly
 (kubectl's own "current context" is never used or changed). It works with Podman down.
 
-Inside a context: `[` / `]` cycle pods, deployments, services, nodes and namespaces; `Enter` on a
-namespace selects it, on a pod opens its logs, on anything else its description; `i` describes,
-`y` shows YAML, `a` toggles all namespaces, `d` (then `y`) deletes (never nodes, `default` or
+Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, ingresses, config
+maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
+a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's
+values are left out), `a` toggles all namespaces, `d` (then `y`) deletes (never nodes, `default` or
 `kube-*`), `+` / `-` scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts.
 Needs `kubectl` on `PATH`.
 

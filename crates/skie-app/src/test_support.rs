@@ -642,6 +642,9 @@ pub mod fake_kube {
     const POD: &str = r#"{"items":[{"metadata":{"name":"api-0","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"n1","containers":[{"name":"c"}]},"status":{"phase":"Running","containerStatuses":[{"name":"c","ready":true,"restartCount":0,"state":{"running":{}}}]}}]}"#;
     const DEPLOY: &str = r#"{"items":[{"metadata":{"name":"api","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"replicas":2},"status":{"replicas":2,"readyReplicas":2,"updatedReplicas":2,"availableReplicas":2}}]}"#;
     const SERVICE: &str = r#"{"items":[{"metadata":{"name":"web","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"type":"ClusterIP","clusterIP":"10.43.0.9","ports":[{"port":80,"protocol":"TCP"}]}}]}"#;
+    const JOBS: &str = r#"{"items":[{"metadata":{"name":"migrate","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"completions":1},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}]}"#;
+    const SECRETS: &str = r#"{"items":[{"metadata":{"name":"db","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"type":"Opaque","data":{"password":"aHVudGVyMg=="}}]}"#;
+    const SECRET_YAML: &str = "data:\n  password: aHVudGVyMg==\nkind: Secret\n";
     const NAMESPACES: &str = r#"{"items":[{"metadata":{"name":"default"},"status":{"phase":"Active"}},{"metadata":{"name":"web"},"status":{"phase":"Active"}}]}"#;
 
     impl Runner for FakeKubectl {
@@ -659,7 +662,13 @@ pub mod fake_kube {
                 DEPLOY.into()
             } else if has("get") && has("services") {
                 SERVICE.into()
-            } else if has("get") && has("nodes") {
+            } else if has("yaml") && has("secret") {
+                SECRET_YAML.into()
+            } else if has("get") && has("job.batch") && has("json") {
+                JOBS.into()
+            } else if has("get") && has("secret") {
+                SECRETS.into()
+            } else if has("get") && has("json") {
                 r#"{"items":[]}"#.into()
             } else if has("yaml") {
                 "apiVersion: v1\nkind: Pod\n".into()

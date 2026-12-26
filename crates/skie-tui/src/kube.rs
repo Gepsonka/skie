@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use skie_kube::objects::{Fact, Object};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
 use skie_kube::{KubeContext, ResourceKind};
 
@@ -17,10 +18,16 @@ use crate::list::{ListKey, ListState, Mode, PageKey, Row};
 use crate::local_cluster::LocalCluster;
 
 /// The kinds the page can show, in the order `[` and `]` cycle through them.
-pub const KINDS: [ResourceKind; 5] = [
+pub const KINDS: [ResourceKind; 11] = [
     ResourceKind::Pod,
     ResourceKind::Deployment,
+    ResourceKind::Job,
+    ResourceKind::CronJob,
     ResourceKind::Service,
+    ResourceKind::Ingress,
+    ResourceKind::ConfigMap,
+    ResourceKind::Secret,
+    ResourceKind::VolumeClaim,
     ResourceKind::Node,
     ResourceKind::Namespace,
 ];
@@ -162,6 +169,7 @@ macro_rules! with_rows {
             Loadable::Ready(KubeItems::Pods($rows)) => $body,
             Loadable::Ready(KubeItems::Deployments($rows)) => $body,
             Loadable::Ready(KubeItems::Services($rows)) => $body,
+            Loadable::Ready(KubeItems::Objects($rows)) => $body,
             Loadable::Ready(KubeItems::Nodes($rows)) => $body,
             Loadable::Ready(KubeItems::Namespaces($rows)) => $body,
             Loadable::Loading | Loadable::Failed(_) => $empty,
@@ -292,6 +300,35 @@ impl KubeRow for Service {
     fn object(&self) -> KubeObject {
         KubeObject {
             kind: ResourceKind::Service,
+            namespace: Some(self.namespace.clone()),
+            name: self.name.clone(),
+        }
+    }
+}
+
+impl Row for Object {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Owned(qualified(&self.namespace, &self.name))
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        let status = self.status.as_ref().map_or("", |(label, _)| label);
+        matches_any(&[&self.name, &self.namespace, status], needle)
+            || self.facts.iter().any(|fact| match fact {
+                Fact::Text(text) => matches_any(&[text], needle),
+                Fact::Since(_) => false,
+            })
+    }
+}
+
+impl KubeRow for Object {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: self.kind,
             namespace: Some(self.namespace.clone()),
             name: self.name.clone(),
         }
@@ -568,7 +605,9 @@ impl KubeState {
                         session.show(ResourceKind::Pod, Some(object.name)),
                     ))
                 }
-                Some(Selected { object, .. }) if object.kind == ResourceKind::Pod => {
+                Some(Selected { object, .. })
+                    if matches!(object.kind, ResourceKind::Pod | ResourceKind::Job) =>
+                {
                     text(session, object, TextView::Logs)
                 }
                 Some(Selected { object, .. }) => text(session, object, TextView::Describe),
@@ -610,7 +649,7 @@ fn deletable(object: &KubeObject) -> bool {
     match object.kind {
         ResourceKind::Node => false,
         ResourceKind::Namespace => object.name != "default" && !object.name.starts_with("kube-"),
-        ResourceKind::Pod | ResourceKind::Deployment | ResourceKind::Service => true,
+        _ => true,
     }
 }
 
@@ -766,6 +805,7 @@ mod tests {
             KubeItems::Pods(_) => ResourceKind::Pod,
             KubeItems::Deployments(_) => ResourceKind::Deployment,
             KubeItems::Services(_) => ResourceKind::Service,
+            KubeItems::Objects(objects) => objects[0].kind,
             KubeItems::Nodes(_) => ResourceKind::Node,
             KubeItems::Namespaces(_) => ResourceKind::Namespace,
         };

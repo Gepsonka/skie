@@ -1563,6 +1563,47 @@ async fn kubernetes_deployments_scale_and_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn kubernetes_lists_jobs_and_shows_their_logs(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (_h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
+    wait_for_element(cx, &mut vcx, "kube-ns-web");
+    click(&mut vcx, "kube-ns-web");
+    kube_tab(cx, &mut vcx, "Jobs", "kube-open-job.batch-migrate");
+    assert!(kubectl.saw(&["--namespace=web", "get", "job.batch"]));
+    click(&mut vcx, "kube-logs-migrate");
+    wait_until(cx, "the job's logs", |_| {
+        kubectl.saw(&["--namespace=web", "logs", "job.batch/migrate"])
+    });
+    click(&mut vcx, "kube-inspect-back");
+    wait_for_element(cx, &mut vcx, "kube-delete-job.batch-migrate");
+    click(&mut vcx, "kube-delete-job.batch-migrate");
+    click(&mut vcx, "kube-delete-job.batch-migrate");
+    wait_until(cx, "the job to be deleted", |_| {
+        kubectl.saw(&["--namespace=web", "delete", "job.batch", "migrate"])
+    });
+}
+
+#[gpui::test]
+async fn kubernetes_secret_values_show_only_when_asked(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
+    kube_tab(cx, &mut vcx, "Secrets", "kube-open-secret-db");
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    click(&mut vcx, "kube-open-secret-db");
+    let text = |vcx: &VisualTestContext| view.read_with(vcx, |v, _| v.inspected());
+    wait_until(cx, "the secret", |_| text(&vcx).is_some());
+    let shown = text(&vcx).unwrap();
+    assert!(shown.contains("password: (hidden)"), "{shown}");
+    wait_for_element(cx, &mut vcx, "kube-view-show-values");
+    click(&mut vcx, "kube-view-show-values");
+    wait_until(cx, "the values", |_| {
+        text(&vcx).is_some_and(|t| t.contains("aHVudGVyMg=="))
+    });
+}
+
+#[gpui::test]
 async fn kubernetes_namespaces_can_be_created_and_deleted(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());

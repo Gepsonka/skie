@@ -5,6 +5,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
+use skie_kube::objects::Object;
 use skie_kube::resources::{Deployment, Health, Namespace, Node, Pod, Service, age};
 use skie_kube::{KubeContext, ResourceKind};
 
@@ -184,7 +185,7 @@ fn render_contexts(
 }
 
 fn render_session(session: &Session, frame: &mut Frame<'_>, area: Rect) {
-    let title = title(session);
+    let title = title(session, area.width);
     match session.items() {
         Loadable::Loading => {
             frame.render_widget(
@@ -207,35 +208,42 @@ fn render_session(session: &Session, frame: &mut Frame<'_>, area: Rect) {
     }
 }
 
-/// `dev · apps · [Pods] Deployments Services Nodes Namespaces`
-fn title(session: &Session) -> String {
-    let kinds: Vec<String> = KINDS
-        .iter()
-        .map(|kind| {
-            let label = plural(*kind);
-            if *kind == session.kind() {
-                format!("[{label}]")
-            } else {
-                label.to_owned()
-            }
-        })
+/// `dev · apps · [Pods] Deployments Jobs …`, or only the neighbours of the current kind where that
+/// is too long to fit: `dev · apps · ‹ Pods [Deployments] Jobs › 2/11`.
+fn title(session: &Session, width: u16) -> String {
+    /// Room for the borders, the filter and the count the table adds.
+    const MARGIN: usize = 24;
+
+    let label = |kind: &ResourceKind| {
+        if *kind == session.kind() {
+            format!("[{}]", kind.plural())
+        } else {
+            kind.plural().to_owned()
+        }
+    };
+    let place = format!(
+        "{} · {}",
+        session.context(),
+        session.namespace().unwrap_or("all namespaces")
+    );
+    let all: Vec<String> = KINDS.iter().map(label).collect();
+    let full = format!("{place} · {}", all.join(" "));
+    if full.chars().count().saturating_add(MARGIN) <= usize::from(width) {
+        return full;
+    }
+    let current = KINDS.iter().position(|kind| *kind == session.kind());
+    let current = current.unwrap_or(0);
+    let nearby: Vec<String> = all
+        .into_iter()
+        .skip(current.saturating_sub(1))
+        .take(if current == 0 { 2 } else { 3 })
         .collect();
     format!(
-        "{} · {} · {}",
-        session.context(),
-        session.namespace().unwrap_or("all namespaces"),
-        kinds.join(" ")
+        "{place} · ‹ {} › {}/{}",
+        nearby.join(" "),
+        current.saturating_add(1),
+        KINDS.len()
     )
-}
-
-const fn plural(kind: ResourceKind) -> &'static str {
-    match kind {
-        ResourceKind::Pod => "Pods",
-        ResourceKind::Deployment => "Deployments",
-        ResourceKind::Service => "Services",
-        ResourceKind::Node => "Nodes",
-        ResourceKind::Namespace => "Namespaces",
-    }
 }
 
 const fn health_style(health: Health) -> Style {
@@ -260,6 +268,7 @@ fn render_items(
         KubeItems::Pods(rows) => pods(rows, list, title, now, frame, area),
         KubeItems::Deployments(rows) => deployments(rows, list, title, now, frame, area),
         KubeItems::Services(rows) => services(rows, list, title, now, frame, area),
+        KubeItems::Objects(rows) => objects(rows, session.kind(), list, title, now, frame, area),
         KubeItems::Nodes(rows) => nodes(rows, list, title, now, frame, area),
         KubeItems::Namespaces(rows) => namespaces(rows, list, title, frame, area),
     }
@@ -404,6 +413,65 @@ fn services(
             ]
         },
         confirm: &|name| format!("Delete service {name} from the cluster? (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    table::render_list(frame, area, &spec, list, rows);
+}
+
+/// Any of the kinds that are a name, perhaps a state, and a few facts.
+fn objects(
+    rows: &[Object],
+    kind: ResourceKind,
+    list: &ListState,
+    title: &str,
+    now: i64,
+    frame: &mut Frame<'_>,
+    area: Rect,
+) {
+    let noun = kind.plural().to_lowercase();
+    let facts: Vec<String> = kind.columns().iter().map(|c| c.to_uppercase()).collect();
+    let mut header = vec!["NAMESPACE", "NAME"];
+    let mut widths = vec![Constraint::Length(16), Constraint::Fill(2)];
+    if kind.has_status() {
+        header.push("STATUS");
+        widths.push(Constraint::Length(12));
+    }
+    for fact in &facts {
+        header.push(fact);
+        widths.push(match fact.as_str() {
+            "KEYS" | "HOSTS" => Constraint::Fill(2),
+            "DONE" | "ACCESS" | "CAPACITY" => Constraint::Length(9),
+            _ => Constraint::Fill(1),
+        });
+    }
+    header.push("AGE");
+    widths.push(Constraint::Length(8));
+    let spec = Spec {
+        title,
+        noun: &noun,
+        empty: &format!("No {noun} here."),
+        header: &header,
+        widths: &widths,
+        cells: &|object: &Object| {
+            let mut cells = vec![
+                Cell::from(object.namespace.clone()),
+                Cell::from(object.name.clone()),
+            ];
+            if kind.has_status() {
+                cells.push(match &object.status {
+                    Some((label, health)) => Cell::from(label.clone()).style(health_style(*health)),
+                    None => Cell::from(""),
+                });
+            }
+            cells.extend(object.facts.iter().map(|fact| Cell::from(fact.text(now))));
+            cells.push(Cell::from(age(&object.created, now)));
+            cells
+        },
+        confirm: &|name| {
+            let kind = kind.label().to_lowercase();
+            format!("Delete {kind} {name} from the cluster? (y/N)")
+        },
         prune: "",
         prompt: "",
     };

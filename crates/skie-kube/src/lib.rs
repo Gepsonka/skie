@@ -2,6 +2,7 @@
 //!
 //! * [`kubeconfig`] parses `~/.kube/config` / `$KUBECONFIG` into a list of contexts (pure, tested).
 //! * [`resources`] turns `kubectl get -o json` output into small display-ready summaries.
+//! * [`objects`] does the same for the kinds that need no more than a few columns.
 //! * [`kubectl`] runs `kubectl` for listing and applying manifests. Every call needs an explicit
 //!   [`Target`] (context + optional namespace), so nothing ever acts on a cluster implicitly.
 //!
@@ -14,6 +15,7 @@ pub mod kubeconfig;
 pub mod kubeconfig_edit;
 pub mod kubectl;
 pub mod local;
+pub mod objects;
 pub mod portforward;
 pub mod resources;
 
