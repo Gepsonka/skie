@@ -18,7 +18,7 @@ use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
 use skie_podman::{CancelHandle, LogOptions, Processes};
 use skie_release::{Prefs, UpdateInfo, autoupdate};
-use skie_terminal::{Kind as TermKind, Palette as TermPalette, TerminalView};
+use skie_terminal::{Source, TerminalView};
 
 use crate::{
     background::Core,
@@ -624,8 +624,8 @@ impl Skie {
     pub fn set_tab(&mut self, tab: DetailTab, cx: &mut Context<'_, Self>) {
         self.detail.tab = tab;
         match tab {
-            DetailTab::Terminal => self.open_terminal(TermKind::Shell, cx),
-            DetailTab::Attach => self.open_terminal(TermKind::Main, cx),
+            DetailTab::Terminal => self.open_terminal(false, cx),
+            DetailTab::Attach => self.open_terminal(true, cx),
             _ => {}
         }
         self.detail.processes_task = None;
@@ -639,14 +639,16 @@ impl Skie {
         cx.notify();
     }
 
-    /// Creates the terminal view for the open container if it is running and none exists yet.
-    fn open_terminal(&mut self, kind: TermKind, cx: &mut Context<'_, Self>) {
+    /// Creates the terminal view for the open container if it is running and none exists yet: its
+    /// main process, or a new shell.
+    fn open_terminal(&mut self, attach: bool, cx: &mut Context<'_, Self>) {
         let Route::Container(id) = &self.route else {
             return;
         };
-        let open = match kind {
-            TermKind::Shell => &self.detail.terminal,
-            TermKind::Main => &self.detail.attached,
+        let open = if attach {
+            &self.detail.attached
+        } else {
+            &self.detail.terminal
         };
         if open.is_some() {
             return;
@@ -660,12 +662,16 @@ impl Skie {
         let Some(client) = engine.client().filter(|_| running) else {
             return;
         };
-        let id = id.clone();
-        let palette = TermPalette::themed(0x00e8_e8ec, 0x000e_0e11);
-        let view = Some(cx.new(|cx| TerminalView::new(client, id, kind, palette, cx)));
-        match kind {
-            TermKind::Shell => self.detail.terminal = view,
-            TermKind::Main => self.detail.attached = view,
+        let source = if attach {
+            Source::Main(client, id.clone())
+        } else {
+            Source::Shell(client, id.clone())
+        };
+        let view = Some(cx.new(|cx| TerminalView::new(source, ui::terminal_palette(), cx)));
+        if attach {
+            self.detail.attached = view;
+        } else {
+            self.detail.terminal = view;
         }
     }
 

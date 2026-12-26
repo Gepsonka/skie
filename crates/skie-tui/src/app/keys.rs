@@ -961,6 +961,10 @@ impl App {
                 });
                 return;
             }
+            Local::PodShell { args, name } => {
+                self.pending = Some(Pending::PodShell { args, name });
+                return;
+            }
             Local::Terminal { what, id, name } => {
                 self.pending = Some(Pending::Terminal { what, id, name });
                 return;

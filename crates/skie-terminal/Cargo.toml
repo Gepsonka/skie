@@ -13,4 +13,5 @@ workspace = true
 alacritty_terminal = "0.26"
 futures = "0.3"
 gpui.workspace = true
+portable-pty = "0.9"
 skie-podman.workspace = true

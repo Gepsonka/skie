@@ -22,4 +22,5 @@ pub const MONO_FONT: &str = if cfg!(target_os = "macos") {
 } else {
     "DejaVu Sans Mono"
 };
-pub use view::{Kind, TerminalView};
+pub use session::Program;
+pub use view::{Source, TerminalView};

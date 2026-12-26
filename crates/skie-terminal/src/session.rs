@@ -1,17 +1,20 @@
 //! A live session inside a container: a shell of its own, or the main process.
 //!
-//! It is a hijacked libpod connection plus the threads that pump bytes in and out of it.
+//! It is a hijacked libpod connection plus the threads that pump bytes in and out of it. A program
+//! on this computer, such as `kubectl exec`, gets a pseudo-terminal instead of the connection.
 //! Everything here is blocking-thread based and GPUI-free.
 
 use std::{
-    io::{Read as _, Write as _},
-    sync::mpsc,
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
     time::Duration,
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use skie_podman::{CancelHandle, Client, ExecSpec, LogOptions, TtyConn};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use skie_podman::{CancelHandle, Client, ExecSpec, LogOptions};
 
 /// Starts bash when the image has it, plain `sh` otherwise.
 pub const SHELL_SCRIPT: &str =
@@ -35,48 +38,94 @@ const REPLAY_LINES: u32 = 200;
 const EXIT_CHECKS: usize = 10;
 const EXIT_CHECK_EVERY: Duration = Duration::from_millis(100);
 
+/// A program on this computer that wants a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub path: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// Our end of a program's terminal; `None` once the program has ended.
+type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
 /// What a session talks to.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Target {
     /// A shell of its own, by the id of its exec.
-    Shell(String),
+    Shell(Client, String),
     /// The main process of the container with this id.
-    Main(String),
+    Main(Client, String),
+    /// A program on this computer.
+    Program(Master),
+}
+
+/// What ends the session.
+enum Cancel {
+    Connection(CancelHandle),
+    Program(Box<dyn ChildKiller + Send + Sync>),
+}
+
+impl Cancel {
+    fn cancel(&mut self) {
+        match self {
+            Self::Connection(handle) => handle.cancel(),
+            // An error means that it has ended already.
+            Self::Program(program) => drop(program.kill()),
+        }
+    }
 }
 
 impl Target {
-    fn resize(&self, client: &Client, cols: u16, rows: u16) -> skie_podman::Result<()> {
+    /// A size that cannot be set is not worth more than a wrongly wrapped line.
+    fn resize(&self, cols: u16, rows: u16) {
         match self {
-            Self::Shell(exec) => client.exec_resize(exec, cols, rows),
-            Self::Main(container) => client.container_resize(container, cols, rows),
+            Self::Shell(client, exec) => drop(client.exec_resize(exec, cols, rows)),
+            Self::Main(client, container) => drop(client.container_resize(container, cols, rows)),
+            Self::Program(master) => {
+                let master = master.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(master) = master.as_ref() {
+                    drop(master.resize(pty_size(cols, rows)));
+                }
+            }
         }
     }
 
     /// How the process ended, or `None` if only the connection did.
-    fn exit_code(&self, client: &Client) -> Option<i32> {
+    fn exit_code(&self) -> Option<i32> {
         match self {
-            Self::Shell(exec) => client
+            Self::Shell(client, exec) => client
                 .exec_inspect(exec)
                 .ok()
                 .filter(|state| !state.running)
                 .map(|state| state.exit_code),
-            Self::Main(container) => (0..EXIT_CHECKS).find_map(|check| {
+            Self::Main(client, container) => (0..EXIT_CHECKS).find_map(|check| {
                 if check > 0 {
                     thread::sleep(EXIT_CHECK_EVERY);
                 }
                 client.container_exit_code(container).ok().flatten()
             }),
+            // The thread that waits for the program says it.
+            Self::Program(_) => None,
         }
+    }
+}
+
+const fn pty_size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
     }
 }
 
 /// Handle to a running session. Dropping it closes the connection. That hangs up a shell, and
 /// leaves a container's main process running.
 pub struct Session {
-    client: Client,
     target: Target,
     input: mpsc::Sender<Vec<u8>>,
-    cancel: CancelHandle,
+    /// Taken when the session is closed.
+    cancel: Mutex<Option<Cancel>>,
 }
 
 impl Session {
@@ -101,8 +150,11 @@ impl Session {
         let exec_id = client.exec_create(container, &spec)?;
         let conn = client.exec_start(&exec_id, cols, rows)?;
         let (events, receiver) = unbounded();
+        let target = Target::Shell(client.clone(), exec_id);
+        let exit = target.clone();
+        let input = pump(conn.reader, conn.writer, events, move || exit.exit_code());
         Ok((
-            Self::run(client, Target::Shell(exec_id), conn, events),
+            Self::new(target, input, Cancel::Connection(conn.cancel)),
             receiver,
         ))
     }
@@ -119,7 +171,7 @@ impl Session {
         cols: u16,
         rows: u16,
     ) -> skie_podman::Result<(Self, UnboundedReceiver<SessionEvent>)> {
-        let target = Target::Main(container.to_owned());
+        let target = Target::Main(client.clone(), container.to_owned());
         // Before reading the log, so that nothing written in between is lost.
         let conn = client.attach(container)?;
         let (events, receiver) = unbounded();
@@ -134,64 +186,77 @@ impl Session {
             }
         }
         // Full-screen programs draw themselves again when the size changes.
-        let _ = target.resize(client, cols, rows);
-        Ok((Self::run(client, target, conn, events), receiver))
+        target.resize(cols, rows);
+        let exit = target.clone();
+        let input = pump(conn.reader, conn.writer, events, move || exit.exit_code());
+        Ok((
+            Self::new(target, input, Cancel::Connection(conn.cancel)),
+            receiver,
+        ))
     }
 
-    /// Starts the threads that pump bytes between the connection and the two channels.
-    #[allow(
-        clippy::indexing_slicing,
-        reason = "`n` is the byte count the read just returned, so it is within the buffer"
-    )]
-    fn run(
-        client: &Client,
-        target: Target,
-        conn: TtyConn,
-        events: UnboundedSender<SessionEvent>,
-    ) -> Self {
-        let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
-
-        let mut writer = conn.writer;
+    /// Starts a program on this computer in a terminal of its own.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no terminal to be had, or the program does not start.
+    pub fn program(
+        program: &Program,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(Self, UnboundedReceiver<SessionEvent>), String> {
+        let pty = native_pty_system()
+            .openpty(pty_size(cols, rows))
+            .map_err(|e| e.to_string())?;
+        let mut command = CommandBuilder::new(&program.path);
+        command.args(&program.args);
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        let mut child = pty
+            .slave
+            .spawn_command(command)
+            .map_err(|e| e.to_string())?;
+        // Reading ends once nobody has the other end any more.
+        drop(pty.slave);
+        let killer = child.clone_killer();
+        let ends = pty
+            .master
+            .try_clone_reader()
+            .and_then(|reader| Ok((reader, pty.master.take_writer()?)));
+        let (reader, writer) = match ends {
+            Ok(ends) => ends,
+            Err(e) => {
+                drop(child.kill());
+                drop(child.wait());
+                return Err(e.to_string());
+            }
+        };
+        let master: Master = Arc::new(Mutex::new(Some(pty.master)));
+        let (code, exit) = mpsc::channel();
+        let ended = Arc::clone(&master);
         thread::spawn(move || {
-            for bytes in input_rx {
-                if writer
-                    .write_all(&bytes)
-                    .and_then(|()| writer.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
+            let status = child.wait();
+            // On Windows, this is what ends the output.
+            drop(ended.lock().unwrap_or_else(PoisonError::into_inner).take());
+            let _ = code.send(
+                status
+                    .ok()
+                    .and_then(|status| i32::try_from(status.exit_code()).ok()),
+            );
         });
+        let (events, receiver) = unbounded();
+        let input = pump(reader, writer, events, move || exit.recv().ok().flatten());
+        Ok((
+            Self::new(Target::Program(master), input, Cancel::Program(killer)),
+            receiver,
+        ))
+    }
 
-        let mut reader = conn.reader;
-        let (c, t) = (client.clone(), target.clone());
-        thread::spawn(move || {
-            let mut buf = [0_u8; 16 * 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if events
-                            .unbounded_send(SessionEvent::Output(buf[..n].to_vec()))
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-            if events.is_closed() {
-                return;
-            }
-            let _ = events.unbounded_send(SessionEvent::Closed(t.exit_code(&c)));
-        });
-
+    const fn new(target: Target, input: mpsc::Sender<Vec<u8>>, cancel: Cancel) -> Self {
         Self {
-            client: client.clone(),
             target,
-            input: input_tx,
-            cancel: conn.cancel,
+            input,
+            cancel: Mutex::new(Some(cancel)),
         }
     }
 
@@ -201,10 +266,8 @@ impl Session {
 
     /// Tells the container's TTY about the new window size (asynchronously).
     pub fn resize(&self, cols: u16, rows: u16) {
-        let (client, target) = (self.client.clone(), self.target.clone());
-        thread::spawn(move || {
-            let _ = target.resize(&client, cols, rows);
-        });
+        let target = self.target.clone();
+        thread::spawn(move || target.resize(cols, rows));
     }
 
     /// Hangs up. Podman keeps an exec's shell alive after its connection drops, so first ask
@@ -212,17 +275,71 @@ impl Session {
     /// only then cut the connection, after the bytes had a moment to go out. A container's main
     /// process must go on, so nothing is typed into that one.
     pub fn close(&self) {
-        if matches!(self.target, Target::Main(_)) {
-            self.cancel.cancel();
+        let cancel = self
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(mut cancel) = cancel else {
+            return;
+        };
+        if matches!(self.target, Target::Main(..)) {
+            cancel.cancel();
             return;
         }
         let _ = self.input.send(b"\x03\x04".to_vec());
-        let cancel = self.cancel.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(300));
             cancel.cancel();
         });
     }
+}
+
+/// Starts the threads that pump bytes between a process and the two channels: `events`, and the
+/// one that is returned. `exit_code` is asked once the output has ended.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`n` is the byte count the read just returned, so it is within the buffer"
+)]
+fn pump(
+    mut reader: impl Read + Send + 'static,
+    mut writer: impl Write + Send + 'static,
+    events: UnboundedSender<SessionEvent>,
+    exit_code: impl FnOnce() -> Option<i32> + Send + 'static,
+) -> mpsc::Sender<Vec<u8>> {
+    let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        for bytes in input_rx {
+            if writer
+                .write_all(&bytes)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    thread::spawn(move || {
+        let mut buf = [0_u8; 16 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if events
+                        .unbounded_send(SessionEvent::Output(buf[..n].to_vec()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+        if events.is_closed() {
+            return;
+        }
+        let _ = events.unbounded_send(SessionEvent::Closed(exit_code()));
+    });
+    input_tx
 }
 
 impl Drop for Session {
@@ -400,6 +517,66 @@ mod tests {
         assert!(seen[1].contains("/libpod/containers/web/logs?") && seen[1].contains("tail=200"));
         assert!(seen[2].starts_with("POST /v5.0.0/libpod/containers/web/resize?h=24&w=80"));
         assert!(typed.is_empty(), "{typed:?}");
+    }
+
+    /// Reads until the output contains `text` or the session ends, which is returned too.
+    #[cfg(unix)]
+    fn read_until(
+        events: &mut UnboundedReceiver<SessionEvent>,
+        text: &str,
+    ) -> (String, Option<SessionEvent>) {
+        let mut output = String::new();
+        while !output.contains(text) {
+            match block_on(events.next()) {
+                Some(SessionEvent::Output(b) | SessionEvent::Replay(b)) => {
+                    output += &String::from_utf8_lossy(&b);
+                }
+                end => return (output, end),
+            }
+        }
+        (output, None)
+    }
+
+    #[cfg(unix)]
+    fn script(script: &str) -> Program {
+        Program {
+            path: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_gets_a_terminal_with_a_size() {
+        let program = script("echo $TERM; stty size; read line; stty size; exit 4");
+        let (session, mut events) = Session::program(&program, 91, 33).unwrap();
+        let (output, _) = read_until(&mut events, "33 91");
+        assert!(output.contains("xterm-256color"), "{output}");
+        session.target.resize(70, 20);
+        session.write(b"go\r".to_vec());
+        let (output, closed) = read_until(&mut events, "nothing says this");
+        assert!(output.contains("20 70"), "{output}");
+        assert_eq!(closed, Some(SessionEvent::Closed(Some(4))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_ends_a_program_that_ignores_the_keys() {
+        let program = script("trap '' INT; stty -echo; echo ready; while :; do sleep 0.1; done");
+        let (session, mut events) = Session::program(&program, 80, 24).unwrap();
+        read_until(&mut events, "ready");
+        drop(session);
+        let (_, closed) = read_until(&mut events, "nothing says this");
+        assert!(matches!(closed, Some(SessionEvent::Closed(_))));
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_an_error() {
+        let program = Program {
+            path: "/no/such/program".into(),
+            args: Vec::new(),
+        };
+        assert!(Session::program(&program, 80, 24).is_err());
     }
 
     #[test]

@@ -123,6 +123,8 @@ enum Pending {
         id: String,
         name: String,
     },
+    /// Open a shell in a Kubernetes pod.
+    PodShell { args: Vec<String>, name: String },
 }
 
 /// The settings, and where they are kept. Without a place they cannot be changed.
@@ -578,6 +580,7 @@ impl App {
                 text,
                 purpose,
             } => self.edit(&name, &text, purpose),
+            Pending::PodShell { args, name } => console::pod(&args, &name).err().map(Err),
             Pending::Terminal { what, id, name } => {
                 console::run(self.snapshot.socket.as_deref(), what, &id, &name)
                     .err()

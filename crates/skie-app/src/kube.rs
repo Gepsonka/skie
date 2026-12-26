@@ -28,9 +28,9 @@ mod manage;
 #[cfg(test)]
 pub use local::ClusterOverride;
 use local::Local;
-#[cfg(test)]
-pub use manage::KubectlOverride;
 use manage::{ApplyState, DynRunner, Inspect};
+#[cfg(test)]
+pub use manage::{KubectlBinary, KubectlOverride};
 
 use crate::{
     engine::Engine,

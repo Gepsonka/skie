@@ -5,10 +5,7 @@ use gpui::{
     App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Stateful, Window, div, prelude::*,
     px, rems, uniform_list,
 };
-use gpui_component::{
-    ActiveTheme as _, Icon, IconName,
-    input::{Copy, Input, Paste},
-};
+use gpui_component::{ActiveTheme as _, Icon, IconName, input::Input};
 use skie_podman::{
     Client,
     models::{Container, Image},
@@ -472,19 +469,12 @@ impl Skie {
         )
     }
 
-    /// The Terminal and Attach tabs. Edit > Copy and Paste are handled here: the terminal takes the keys
-    /// itself, but it does not know the menu's actions, which come from gpui-component.
+    /// The Terminal and Attach tabs.
     fn terminal_tab(term: Option<&gpui::Entity<TerminalView>>, stopped: &'static str) -> Div {
         let Some(term) = term else {
             return empty("Terminal unavailable", stopped);
         };
-        let (copy, paste) = (term.clone(), term.clone());
-        div()
-            .flex_1()
-            .min_h_0()
-            .on_action(move |_: &Copy, _, cx| copy.update(cx, |t, cx| t.copy(cx)))
-            .on_action(move |_: &Paste, _, cx| paste.update(cx, TerminalView::paste))
-            .child(term.clone())
+        crate::ui::terminal(term)
     }
 
     /// Start, stop and the like, as far as they apply to the state the container is in.

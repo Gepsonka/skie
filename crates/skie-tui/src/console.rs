@@ -91,6 +91,38 @@ pub fn run(socket: Option<&Path>, what: Console, id: &str, name: &str) -> Result
     }
 }
 
+/// Open a shell in a Kubernetes pod; `args` are for `kubectl`.
+///
+/// # Errors
+///
+/// Returns what to tell the user if kubectl is missing or cannot start, or what it complained
+/// about.
+pub fn pod(args: &[String], name: &str) -> Result<(), String> {
+    let kubectl = skie_kube::kubectl::find_kubectl().ok_or("kubectl was not found")?;
+    let mut command = Command::new(kubectl);
+    command.args(args);
+    let (code, said) =
+        watched(command).map_err(|error| format!("Could not start kubectl for {name}: {error}"))?;
+    if code == Some(0) {
+        return Ok(());
+    }
+    pod_outcome(name, &said)
+}
+
+/// kubectl also passes on how the last command in the shell went, which is not its own failure.
+fn pod_outcome(name: &str, said: &str) -> Result<(), String> {
+    said.lines()
+        .map(str::trim)
+        .rfind(|line| {
+            !line.is_empty()
+                && !line.starts_with("command terminated with exit code")
+                && !line.starts_with("Defaulted container")
+        })
+        .map_or(Ok(()), |why| {
+            Err(format!("Could not open a shell in {name}: {why}"))
+        })
+}
+
 /// What to ask `podman` for.
 fn args(what: Console, id: &str) -> Vec<&str> {
     const SHELL: &str = "command -v bash >/dev/null 2>&1 && exec bash || exec sh";
@@ -187,6 +219,21 @@ mod tests {
             end(Some(125), ""),
             Err("Could not attach to web: podman ended with 125".to_owned()),
             "without any"
+        );
+    }
+
+    #[test]
+    fn a_pods_shell_fails_only_if_kubectl_does() {
+        let left =
+            "Defaulted container \"app\" out of: app, log\ncommand terminated with exit code 130\n";
+        assert_eq!(pod_outcome("api-0", left), Ok(()), "the shell ended");
+        assert_eq!(
+            pod_outcome("api-0", "Error from server (NotFound): pods \"api-0\" not found\n"),
+            Err(
+                "Could not open a shell in api-0: Error from server (NotFound): pods \"api-0\" not found"
+                    .to_owned()
+            ),
+            "kubectl's own words"
         );
     }
 

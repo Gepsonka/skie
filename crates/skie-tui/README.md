@@ -215,7 +215,8 @@ Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, 
 maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
 a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's
 values are left out; `v` shows them), `N` chooses the namespace, `a` toggles all namespaces, `A`
-applies YAML from a file or your editor, `f` forwards a port to this computer (`F` lists the open
+applies YAML from a file or your editor, `t` opens a shell in a pod (in its default container),
+`f` forwards a port to this computer (`F` lists the open
 ones, which end with skie-tui), `d` (then `y`) deletes (never nodes, `default` or `kube-*`), `+` / `-`
 scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts. Needs `kubectl` on
 `PATH`.

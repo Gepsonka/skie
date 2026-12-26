@@ -27,6 +27,13 @@ pub enum Local {
         /// Its name, for messages.
         name: String,
     },
+    /// Hand the terminal to a shell in a Kubernetes pod.
+    PodShell {
+        /// What to ask `kubectl` for.
+        args: Vec<String>,
+        /// The pod's name, for messages.
+        name: String,
+    },
     /// Put text on the clipboard.
     Copy(String),
     /// Read the settings from their file again.

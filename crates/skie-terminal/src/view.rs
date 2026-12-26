@@ -5,7 +5,7 @@
     reason = "paints the terminal grid: every index is a row/column inside the snapshot being drawn"
 )]
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, Edges, Element, ElementId, Entity,
     FocusHandle, Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
@@ -19,7 +19,7 @@ use skie_podman::Client;
 use crate::{
     emulator::{Cell, Cursor, Emulator, Palette, Rgb, Snapshot},
     keys,
-    session::{Session, SessionEvent},
+    session::{Program, Session, SessionEvent},
 };
 
 const FONT_FAMILY: &str = crate::MONO_FONT;
@@ -58,19 +58,44 @@ enum State {
 }
 
 /// What a terminal shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// A new shell in the container.
-    Shell,
-    /// The container's main process, which must have a TTY.
-    Main,
+#[derive(Clone)]
+pub enum Source {
+    /// A new shell in the container with this id.
+    Shell(Client, String),
+    /// The main process of the container with this id, which must have a TTY.
+    Main(Client, String),
+    /// A program on this computer that opens a shell somewhere, like `kubectl exec`.
+    Program(Program),
+}
+
+impl Source {
+    /// Blocks until there is a connection.
+    fn open(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(Session, UnboundedReceiver<SessionEvent>), String> {
+        let (failed, session) = match self {
+            Self::Shell(client, container) => (
+                "could not start a shell",
+                Session::start(client, container, cols, rows).map_err(|e| e.to_string()),
+            ),
+            Self::Main(client, container) => (
+                "could not attach",
+                Session::attach(client, container, cols, rows).map_err(|e| e.to_string()),
+            ),
+            Self::Program(program) => (
+                "could not start a shell",
+                Session::program(program, cols, rows),
+            ),
+        };
+        session.map_err(|e| format!("{failed}: {e}"))
+    }
 }
 
 /// A terminal inside a running container.
 pub struct TerminalView {
-    client: Client,
-    container: String,
-    kind: Kind,
+    source: Source,
     emu: Emulator,
     session: Option<Session>,
     state: State,
@@ -86,17 +111,10 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(
-        client: Client,
-        container: impl Into<String>,
-        kind: Kind,
-        palette: Palette,
-        cx: &Context<'_, Self>,
-    ) -> Self {
+    #[must_use]
+    pub fn new(source: Source, palette: Palette, cx: &Context<'_, Self>) -> Self {
         Self {
-            client,
-            container: container.into(),
-            kind,
+            source,
             emu: Emulator::new(80, 24, palette),
             session: None,
             state: State::Idle,
@@ -147,26 +165,17 @@ impl TerminalView {
     fn connect(&mut self, cx: &Context<'_, Self>) {
         self.state = State::Connecting;
         let (cols, rows) = (grid_u16(self.emu.cols()), grid_u16(self.emu.rows()));
-        let (client, container, kind) = (self.client.clone(), self.container.clone(), self.kind);
+        let source = self.source.clone();
         self.session_task = Some(cx.spawn(async move |this, cx| {
             let started = cx
                 .background_executor()
-                .spawn(async move {
-                    match kind {
-                        Kind::Shell => Session::start(&client, &container, cols, rows),
-                        Kind::Main => Session::attach(&client, &container, cols, rows),
-                    }
-                })
+                .spawn(async move { source.open(cols, rows) })
                 .await;
             let (session, mut events) = match started {
                 Ok(pair) => pair,
                 Err(e) => {
                     this.update(cx, |this, cx| {
-                        let failed = match kind {
-                            Kind::Shell => "could not start a shell",
-                            Kind::Main => "could not attach",
-                        };
-                        this.print_status(&format!("{failed}: {e}"), true);
+                        this.print_status(&e, true);
                         this.state = State::Closed;
                         cx.notify();
                     })
@@ -223,11 +232,13 @@ impl TerminalView {
             SessionEvent::Closed(code) => {
                 self.session = None;
                 self.state = State::Closed;
-                let text = match (self.kind, code) {
-                    (Kind::Shell, Some(0) | None) => "session closed".to_owned(),
-                    (Kind::Shell, Some(c)) => format!("session closed (exit code {c})"),
-                    (Kind::Main, None) => "connection closed".to_owned(),
-                    (Kind::Main, Some(c)) => format!("the main process ended (exit code {c})"),
+                let text = match (&self.source, code) {
+                    (Source::Main(..), None) => "connection closed".to_owned(),
+                    (Source::Main(..), Some(c)) => {
+                        format!("the main process ended (exit code {c})")
+                    }
+                    (_, Some(0) | None) => "session closed".to_owned(),
+                    (_, Some(c)) => format!("session closed (exit code {c})"),
                 };
                 self.print_status(&text, false);
             }

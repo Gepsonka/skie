@@ -92,6 +92,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Container stats (CPU/mem/network charts) and dashboard resource usage (polled)
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
 - [x] Kubernetes jobs, cron jobs, ingresses, config maps, secrets (values hidden until asked) and volume claims (`skie-kube/src/objects.rs`)
+- [x] Shell in a Kubernetes pod (Terminal view of a pod; `t` in the terminal app), through `kubectl exec` in a pseudo-terminal
 - [x] Kubernetes manager: inspect YAML / describe / logs, delete, scale, rolling restart, namespaces, apply YAML with dry run
 - [x] Local Kubernetes cluster (k3s in the Podman machine): enable/start/stop/delete, `skie` kubeconfig context, cgroup delegation fix, load local images, port-forward services to localhost (`skie-kube::cluster`, `portforward`)
 - [x] Quadlet manager (`skie-quadlet`): list, create from templates, edit with lint, start/stop/restart, delete, generated unit, status, logs; Linux locally, macOS/Windows inside the Podman machine

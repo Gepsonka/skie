@@ -293,6 +293,7 @@ const KUBERNETES: &[Entry] = &[
     act('[', "[", "kind", "previous kind"),
     act('N', "N", "namespace", "choose the namespace"),
     act('A', "A", "apply", "apply Kubernetes YAML"),
+    act('t', "t", "shell", "open a shell in a pod"),
     act('f', "f", "forward", "forward a port to this computer"),
     act('F', "F", "", "open or stop a forwarded port"),
     act(

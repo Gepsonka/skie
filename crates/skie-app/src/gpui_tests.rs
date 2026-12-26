@@ -1477,6 +1477,50 @@ fn kube_tab(
     wait_for_element(cx, vcx, wait_for);
 }
 
+// The stand-in kubectl is a shell script.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::test_support::fake_kube::FakeKubectl;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("kubectl");
+    let script = "#!/bin/sh\necho \"$@\" | cut -c1-70\nread line\necho \"got $line\"\nexit 5\n";
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::new(FakeKubectl::default()));
+    vcx.update(|_, cx| cx.set_global(crate::kube::KubectlBinary(bin)));
+    wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
+    click(&mut vcx, "kube-open-pod-api-0");
+    wait_for_element(cx, &mut vcx, "kube-view-terminal");
+    click(&mut vcx, "kube-view-terminal");
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    let term = view
+        .read_with(&vcx, |v, _| v.pod_shell())
+        .expect("a pod gets a terminal");
+    let shows = |cx: &mut TestAppContext, text: &str| {
+        cx.read_entity(&term, |t, _| t.screen_text().contains(text))
+    };
+    wait_until(cx, "kubectl to start", |cx| {
+        shows(
+            cx,
+            "--context=test-ctx --namespace=web exec -i -t api-0 -- sh",
+        )
+    });
+    vcx.simulate_keystrokes("h i enter");
+    wait_until(cx, "the answer", |cx| shows(cx, "got hi"));
+    wait_until(cx, "the end", |cx| shows(cx, "exit code 5"));
+
+    // It is still there after a look at something else, and gone after leaving the pod.
+    click(&mut vcx, "kube-view-logs");
+    click(&mut vcx, "kube-view-terminal");
+    assert_eq!(view.read_with(&vcx, |v, _| v.pod_shell()), Some(term));
+    click(&mut vcx, "kube-inspect-back");
+    assert!(view.read_with(&vcx, |v, _| v.pod_shell()).is_none());
+}
+
 #[gpui::test]
 async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
@@ -1801,11 +1845,10 @@ async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppConte
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: only this test reads the variable, before it starts any forward.
-    unsafe { std::env::set_var("SKIE_TEST_KUBECTL", &bin) };
 
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
     let (h, mut vcx) = kube_app(cx, kubectl);
+    vcx.update(|_, cx| cx.set_global(crate::kube::KubectlBinary(bin)));
     kube_tab(cx, &mut vcx, "Services", "kube-forward-web");
 
     click(&mut vcx, "kube-forward-web");

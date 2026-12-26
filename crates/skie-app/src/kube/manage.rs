@@ -8,16 +8,19 @@
 use crate::ui::Clickable as _;
 use std::sync::Arc;
 
-use gpui::{ClickEvent, Context, Div, FontWeight, Stateful, Window, div, prelude::*};
+use gpui::{ClickEvent, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*};
 use gpui_component::input::Input;
-use skie_kube::{Kubectl, ResourceKind, Runner, Target, portforward, resources};
+use skie_kube::{
+    Kubectl, ResourceKind, Runner, Target, kubectl::shell_args, portforward, resources,
+};
+use skie_terminal::{Program, Source, TerminalView};
 
 use super::{KubeView, health, list_or_state, now_unix};
 use crate::{
     theme,
     ui::{
         Kind, W, badge, button, card, cell, code_block, eid, empty, table, table_header, table_row,
-        text_cell,
+        terminal, terminal_palette, text_cell,
     },
 };
 
@@ -38,12 +41,19 @@ impl Runner for DynRunner {
 pub struct KubectlOverride(pub Arc<dyn Runner>);
 #[cfg(test)]
 impl gpui::Global for KubectlOverride {}
+/// Stands in for the `kubectl` program where that is started directly.
+#[cfg(test)]
+pub struct KubectlBinary(pub std::path::PathBuf);
+#[cfg(test)]
+impl gpui::Global for KubectlBinary {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Yaml,
     Describe,
     Logs,
+    /// A shell in a pod.
+    Terminal,
     /// A secret's YAML with its values.
     Values,
 }
@@ -54,6 +64,7 @@ impl View {
             Self::Yaml => "YAML",
             Self::Describe => "Describe",
             Self::Logs => "Logs",
+            Self::Terminal => "Terminal",
             Self::Values => "Show values",
         }
     }
@@ -67,6 +78,8 @@ pub struct Inspect {
     pub view: View,
     /// `None` while loading.
     pub text: Option<Result<String, String>>,
+    /// Stays open while the other views of the object are shown.
+    pub terminal: Option<Entity<TerminalView>>,
 }
 
 #[derive(Default)]
@@ -117,6 +130,7 @@ impl KubeView {
             namespace,
             view,
             text: None,
+            terminal: None,
         });
         self.armed = None;
         self.fetch_inspect(cx);
@@ -128,8 +142,52 @@ impl KubeView {
             i.view = view;
             i.text = None;
         }
-        self.fetch_inspect(cx);
+        if view == View::Terminal {
+            self.open_pod_shell(cx);
+        } else {
+            self.fetch_inspect(cx);
+        }
         cx.notify();
+    }
+
+    /// Opens a shell in the pod, unless there is one already.
+    fn open_pod_shell(&mut self, cx: &mut Context<'_, Self>) {
+        let (Some(ctx), Some(i)) = (self.context.clone(), &mut self.inspect) else {
+            return;
+        };
+        if i.terminal.is_some() {
+            return;
+        }
+        let program = Target::new(ctx, i.namespace.clone())
+            .and_then(|target| shell_args(&target, &i.name))
+            .and_then(|args| {
+                let path = Self::kubectl_binary(cx).ok_or(skie_kube::Error::KubectlNotFound)?;
+                Ok(Program { path, args })
+            });
+        match program {
+            Ok(program) => {
+                i.terminal =
+                    Some(cx.new(|cx| {
+                        TerminalView::new(Source::Program(program), terminal_palette(), cx)
+                    }));
+            }
+            Err(e) => i.text = Some(Err(e.to_string())),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pod_shell(&self) -> Option<Entity<TerminalView>> {
+        self.inspect.as_ref()?.terminal.clone()
+    }
+
+    /// The program itself, for what a [`Runner`] cannot do.
+    fn kubectl_binary(cx: &gpui::App) -> Option<std::path::PathBuf> {
+        #[cfg(test)]
+        if let Some(binary) = cx.try_global::<KubectlBinary>() {
+            return Some(binary.0.clone());
+        }
+        let _ = cx;
+        skie_kube::kubectl::find_kubectl()
     }
 
     fn close_inspect(&mut self, cx: &mut Context<'_, Self>) {
@@ -152,6 +210,8 @@ impl KubeView {
                     View::Yaml => k.yaml(&target, kind, &name),
                     View::Describe => k.describe(&target, kind, &name),
                     View::Logs => k.logs(&target, kind, &name, LOG_LINES),
+                    // This one has no text.
+                    View::Terminal => Ok(String::new()),
                     View::Values => k.full_yaml(&target, kind, &name),
                 }
             },
@@ -295,13 +355,7 @@ impl KubeView {
             return;
         }
         let id = self.forwards.update(cx, |f, _| f.next_id());
-        #[cfg(test)]
-        let bin = cx
-            .try_global::<KubectlOverride>()
-            .and_then(|_| std::env::var_os("SKIE_TEST_KUBECTL").map(std::path::PathBuf::from));
-        #[cfg(not(test))]
-        let bin: Option<std::path::PathBuf> = None;
-        let bin = bin.or_else(skie_kube::kubectl::find_kubectl);
+        let bin = Self::kubectl_binary(cx);
         self.notice = None;
         let (n2, ns2) = (name.clone(), ns.clone());
         self.spawn_kube(
@@ -587,7 +641,8 @@ impl KubeView {
             |ns| format!("{} {ns}/{}", i.kind.label(), i.name),
         );
         let views: &[View] = match i.kind {
-            ResourceKind::Pod | ResourceKind::Job => &[View::Yaml, View::Describe, View::Logs],
+            ResourceKind::Pod => &[View::Yaml, View::Describe, View::Logs, View::Terminal],
+            ResourceKind::Job => &[View::Yaml, View::Describe, View::Logs],
             ResourceKind::Secret => &[View::Yaml, View::Describe, View::Values],
             _ => &[View::Yaml, View::Describe],
         };
@@ -627,17 +682,19 @@ impl KubeView {
                             move |this, _: &ClickEvent, _, cx| this.set_inspect_view(v, cx),
                         ))
                     }))
-                    .child(
-                        button("kube-inspect-reload", "Reload", Kind::Subtle, false).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(i) = &mut this.inspect {
-                                    i.text = None;
-                                }
-                                this.fetch_inspect(cx);
-                                cx.notify();
-                            }),
-                        ),
-                    )
+                    .when(i.view != View::Terminal, |d| {
+                        d.child(
+                            button("kube-inspect-reload", "Reload", Kind::Subtle, false).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(i) = &mut this.inspect {
+                                        i.text = None;
+                                    }
+                                    this.fetch_inspect(cx);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
                     .when(i.kind != ResourceKind::Node, |d| {
                         d.child(self.delete_button(
                             i.kind,
@@ -647,7 +704,13 @@ impl KubeView {
                         ))
                     }),
             );
+        let shell = i.terminal.as_ref().filter(|_| i.view == View::Terminal);
         let body = match &i.text {
+            _ if shell.is_some() => div()
+                .children(shell.map(terminal))
+                .flex()
+                .flex_1()
+                .min_h_0(),
             None => empty("Loading…", ""),
             Some(Err(e)) => div().text_sm().text_color(theme::red()).child(e.clone()),
             Some(Ok(t)) if t.trim().is_empty() => empty("Nothing to show", "The output is empty."),
