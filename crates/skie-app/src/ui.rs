@@ -547,6 +547,11 @@ impl RenderOnce for CodeBlock {
 }
 
 pub fn kv(k: &str, v: impl Into<String>) -> Div {
+    kv_with(k, div().child(v.into()))
+}
+
+/// [`kv`] with something other than plain text as the value.
+pub fn kv_with(k: &str, value: Div) -> Div {
     div()
         .flex()
         .gap_4()
@@ -557,7 +562,7 @@ pub fn kv(k: &str, v: impl Into<String>) -> Div {
                 .text_color(theme::text_dim())
                 .child(k.to_owned()),
         )
-        .child(div().flex_1().min_w_0().child(v.into()))
+        .child(value.flex_1().min_w_0())
 }
 
 /// Opens `url` in the default browser. Fire and forget.

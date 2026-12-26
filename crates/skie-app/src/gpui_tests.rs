@@ -2724,7 +2724,7 @@ async fn a_containers_networks_can_be_changed_and_its_health_checked(cx: &mut Te
         "GET",
         "/libpod/networks/json",
         200,
-        r#"[{"name":"front","driver":"bridge"},{"name":"back","driver":"bridge"}]"#,
+        r#"[{"name":"front","driver":"bridge"},{"name":"other","driver":"bridge"},{"name":"back","driver":"bridge"}]"#,
     );
     let health = format!("/libpod/containers/{WEB}/healthcheck");
     fake.route("GET", &health, 200, r#"{"Status":"healthy"}"#);
@@ -2734,6 +2734,9 @@ async fn a_containers_networks_can_be_changed_and_its_health_checked(cx: &mut Te
     go(&h, &mut vcx, Route::Container(WEB.into()));
     wait_for_element(cx, &mut vcx, "net-join-back");
     assert!(vcx.debug_bounds("net-join-front").is_none());
+    // Podman's order changes from one answer to the next; the buttons' must not.
+    let left = |vcx: &mut VisualTestContext, id| vcx.debug_bounds(id).unwrap().left();
+    assert!(left(&mut vcx, "net-join-back") < left(&mut vcx, "net-join-other"));
 
     click(&mut vcx, "health-check");
     wait_until(cx, "the health check", |cx| {

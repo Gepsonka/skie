@@ -1,5 +1,7 @@
 //! On a container's page: the networks it is in, its health check, and ports to open in a browser.
 
+use std::time::{Duration, Instant};
+
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*};
 use skie_podman::{
     Connections, HealthCheck,
@@ -12,6 +14,9 @@ use crate::{
     theme,
     ui::{Clickable as _, Kind, badge, button, card, eid, kv},
 };
+
+/// How old the shown result of a health check may get before it is read again.
+const HEALTH_AGE: Duration = Duration::from_secs(5);
 
 /// What a container's inspect output depends on that can change while its page is open.
 pub type Seen = (String, String, i64, Vec<String>);
@@ -91,13 +96,21 @@ impl Skie {
         let Some(now) = engine.snapshot.containers.iter().find(|c| &c.id == id) else {
             return;
         };
+        // A health check that keeps failing changes nothing in the list, but its count and output.
+        let checked = now.is_running() && !now.status.is_empty();
+        let read_at = self.detail.read_at;
+        let outdated = checked && read_at.is_none_or(|at| at.elapsed() >= HEALTH_AGE);
         let before = self.detail.seen.replace(seen(now));
-        if before.is_some() && before != self.detail.seen {
+        if before.is_none() {
+            // The page has just been opened and reads the details itself.
+            self.detail.read_at = Some(Instant::now());
+        } else if outdated || before != self.detail.seen {
             self.reload_inspect(cx);
         }
     }
 
     fn reload_inspect(&mut self, cx: &Context<'_, Self>) {
+        self.detail.read_at = Some(Instant::now());
         let (Route::Container(id), Some(client)) =
             (self.route.clone(), self.engine.read(cx).client())
         else {
@@ -172,12 +185,11 @@ impl Skie {
             )
             .child(kv("Command", health.command.clone()))
             .children((health.failures > 0).then(|| {
-                let times = if health.failures == 1 {
-                    "time"
-                } else {
-                    "times"
+                let times = match health.failures {
+                    1 => "once".to_owned(),
+                    n => format!("{n} times in a row"),
                 };
-                kv("Failed", format!("{} {times} in a row", health.failures))
+                kv("Failed", times)
             }))
             .children((!health.output.is_empty()).then(|| kv("Last output", health.output.clone())))
     }
@@ -235,13 +247,15 @@ impl Skie {
             .networks
             .is_empty()
             .then(|| dim().child("In no network: nothing can reach it, and it can reach nothing."));
-        let others: Vec<&str> = engine
+        let mut others: Vec<&str> = engine
             .snapshot
             .networks
             .iter()
             .map(|n| n.name.as_str())
             .filter(|name| !found.networks.iter().any(|c| c.network == *name))
             .collect();
+        // Podman lists them in a different order each time; buttons must not swap places.
+        others.sort_unstable();
         let join = (!others.is_empty()).then(|| {
             div()
                 .flex()

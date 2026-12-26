@@ -1,9 +1,12 @@
 //! Root view: window chrome, routing, sidebar, toasts, and the state shared by pages.
 
 use crate::ui::Clickable as _;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
@@ -181,6 +184,8 @@ pub struct Detail {
     /// Reading `inspect` again after a change.
     pub inspect_task: Option<Task<()>>,
     pub seen: Option<Seen>,
+    /// When `inspect` was last asked for.
+    pub read_at: Option<Instant>,
     pub inspect_scroll: ScrollHandle,
     /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
     pub terminal: Option<Entity<TerminalView>>,
@@ -360,6 +365,7 @@ impl Skie {
                 inspect: None,
                 inspect_task: None,
                 seen: None,
+                read_at: None,
                 inspect_scroll: ScrollHandle::new(),
                 terminal: None,
                 processes: None,
@@ -555,6 +561,7 @@ impl Skie {
         self.detail.inspect = None;
         self.detail.inspect_task = None;
         self.detail.seen = None;
+        self.detail.read_at = None;
         self.detail.terminal = None;
         self.detail.processes_task = None;
         self.run = None;

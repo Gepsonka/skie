@@ -27,7 +27,7 @@ use crate::{
     sort::{List, SortKey, sort_containers, sort_images},
     theme,
     ui::{
-        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, page, table,
+        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, kv_with, page, table,
         table_row, text_cell,
     },
 };
@@ -630,8 +630,7 @@ impl Skie {
                     .child(if ports.is_empty() {
                         kv("Ports", "—")
                     } else {
-                        kv("Ports", "")
-                            .child(div().flex().flex_1().flex_wrap().gap_x_4().children(ports))
+                        kv_with("Ports", div().flex().flex_wrap().gap_x_4().children(ports))
                     })
                     .child(kv(
                         "Pod",
