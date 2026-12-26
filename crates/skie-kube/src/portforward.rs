@@ -281,6 +281,18 @@ impl Forwards {
         }
     }
 
+    /// Stops every forward that was not started against `context`.
+    pub fn stop_other_contexts(&mut self, context: Option<&str>) {
+        self.items.retain_mut(|(f, child)| {
+            let keep = context == Some(f.context.as_str());
+            if !keep {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            keep
+        });
+    }
+
     pub fn stop_all(&mut self) {
         for (_, mut child) in self.items.drain(..) {
             let _ = child.kill();
@@ -379,6 +391,23 @@ mod tests {
     }
 
     #[test]
+    fn choosing_another_cluster_stops_a_forward() {
+        let bin = script(
+            "other",
+            "echo 'Forwarding from 127.0.0.1:1 -> 80'; exec sleep 30",
+        );
+        for context in [Some("kind-prod"), None] {
+            let mut fw = Forwards::default();
+            let id = fw.next_id();
+            let (forward, child) =
+                spawn(&bin, id, &target(), ResourceKind::Service, "web", 80, 18090).unwrap();
+            fw.add(forward, child);
+            fw.stop_other_contexts(context);
+            assert!(fw.is_empty(), "{context:?}");
+        }
+    }
+
+    #[test]
     fn a_forward_is_ready_once_kubectl_says_so_and_stops_on_demand() {
         let bin = script(
             "ok",
@@ -394,6 +423,8 @@ mod tests {
         fw.add(forward, child);
         assert_eq!(fw.list().len(), 1);
         assert!(fw.reap().is_empty(), "still running");
+        fw.stop_other_contexts(Some("kind-dev"));
+        assert_eq!(fw.list().len(), 1, "its own cluster is still chosen");
         fw.stop(id);
         assert!(fw.is_empty());
     }

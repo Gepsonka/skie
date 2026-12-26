@@ -32,12 +32,22 @@ skie-quadlet.workspace = true
 skie-release = { version = "0.1.0", path = "../skie-release" }
 skie-terminal = { path = "../skie-terminal" }
 
-# System tray / menu bar icon. Linux has no GTK in this stack, so it runs without a tray there.
+# System tray / menu bar icon.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.26", default-features = false }
+
+# The same on Linux, over D-Bus: `tray-icon` would bring GTK along. Not 0.4: it needs zbus 6, and
+# gpui already brings zbus 5.
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+
+# Desktop notifications.
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.7"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 [dev-dependencies]
+tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

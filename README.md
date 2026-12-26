@@ -166,7 +166,16 @@ Quadlets live where systemd runs. On Linux that is your own user session (`~/.co
 The **Docker Compatibility** page probes `$DOCKER_HOST`, `/var/run/docker.sock` and the usual Docker Desktop / Colima / Rancher Desktop / OrbStack sockets with `GET /version` and tells you whether `docker` talks to Podman, a real Docker engine, or nothing, with copy-paste steps (`sudo podman-mac-helper install` on macOS, `podman.socket` + `podman-docker` on Linux). Detection is read-only; real Docker daemons are collected in `docker_compat::Compat::docker_engines()` so the engine abstraction can target them later.
 ## Background mode
 
-Like Podman Desktop, Skie can keep working with its window closed. On macOS and Windows a tray (menu bar) icon shows Podman's status — hollow ring when the engine is down, filled when it is running — with a menu to show the window, start or stop each Podman machine, and quit. Closing the window leaves Skie running (the engine, event stream and running tasks live at app level, so reopening loses nothing); on macOS the dock icon also reopens it. Optional **start at login** installs a launchd agent (macOS), an XDG autostart entry (Linux) or a `Run` registry value (Windows), with **start hidden** to go straight to the tray (`skie --background`). While Skie isn't focused you get a desktop notification when a long task finishes or fails and when Podman stops. All of it is under **Settings → Background**; Linux has no tray, so there Skie quits when its window closes.
+Like Podman Desktop, Skie can keep working with its window closed. A tray (menu bar) icon shows Podman's status — hollow ring when the engine is down, filled when it is running — with a menu to show the window, start or stop each Podman machine, and quit. Closing the window leaves Skie running: the engine, pulls, pushes, builds and Kubernetes port-forwards carry on, and reopening the window shows them again.
+
+To get the window back, use the tray, the dock on macOS, or start Skie again: there is only ever one Skie per user, and starting it a second time brings the first one forward.
+
+Optional **start at login** installs a launchd agent (macOS), an XDG autostart entry (Linux) or a `Run` registry value (Windows), with **start hidden** to open no window (`skie --background`). While Skie isn't focused you get a desktop notification when a long task finishes or fails and when Podman stops. All of it is under **Settings → Background**.
+
+Two things are different on Linux:
+
+- The tray icon is a StatusNotifierItem, which KDE, Xfce, Cinnamon and others show. GNOME needs its AppIndicator extension. Without a tray Skie still runs in the background and says so the first time; start it again to get the window back.
+- The UI library ends its event loop with the last window, so Skie restarts itself without one. A task, transfer or port-forward would not survive that, so while one runs, closing the window minimises it instead.
 
 ## Settings, themes and shortcuts
 

@@ -100,6 +100,23 @@ impl Transfers {
         }
     }
 
+    /// Every kind of transfer with its title and state, always in the same order.
+    pub fn jobs(&self) -> [Option<(&str, &Status)>; 3] {
+        [
+            self.pull.as_ref().map(|t| (t.title.as_str(), &t.status)),
+            self.push.as_ref().map(|t| (t.title.as_str(), &t.status)),
+            self.build.as_ref().map(|b| (b.title.as_str(), &b.status)),
+        ]
+    }
+
+    pub fn running(&self) -> usize {
+        self.jobs()
+            .into_iter()
+            .flatten()
+            .filter(|(_, status)| status.is_running())
+            .count()
+    }
+
     pub fn pulling(&self) -> bool {
         self.pull.as_ref().is_some_and(|t| t.status.is_running())
     }

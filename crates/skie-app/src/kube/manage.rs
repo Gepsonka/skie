@@ -284,13 +284,14 @@ impl KubeView {
         };
         if self
             .forwards
+            .read(cx)
             .list()
             .iter()
             .any(|f| f.kind == kind && f.name == name && f.namespace == ns && f.remote == remote)
         {
             return;
         }
-        let id = self.forwards.next_id();
+        let id = self.forwards.update(cx, |f, _| f.next_id());
         #[cfg(test)]
         let bin = cx
             .try_global::<KubectlOverride>()
@@ -315,14 +316,14 @@ impl KubeView {
                     portforward::suggested_local(remote),
                 )
             },
-            move |this, r, _| match r {
+            move |this, r, cx| match r {
                 Ok((forward, child)) => {
                     this.notice = Some(Ok(format!(
                         "Forwarding {} → {}",
                         forward.label(),
                         forward.url()
                     )));
-                    this.forwards.add(forward, child);
+                    this.forwards.update(cx, |f, _| f.add(forward, child));
                 }
                 Err(e) => {
                     this.notice = Some(Err(format!("Could not forward {kind:?} {ns2}/{n2}: {e}")));
@@ -334,12 +335,12 @@ impl KubeView {
 
     /// How many port-forwards are running.
     #[cfg(all(test, unix))]
-    pub fn forward_count(&self) -> usize {
-        self.forwards.list().len()
+    pub fn forward_count(&self, cx: &gpui::App) -> usize {
+        self.forwards.read(cx).list().len()
     }
 
     pub(super) fn forward_strip(&self, cx: &Context<'_, Self>) -> Option<Div> {
-        let list = self.forwards.list();
+        let list = self.forwards.read(cx).list();
         if list.is_empty() {
             return None;
         }
@@ -394,7 +395,7 @@ impl KubeView {
                                     )
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, _, cx| {
-                                            this.forwards.stop(id);
+                                            this.forwards.update(cx, |f, _| f.stop(id));
                                             cx.notify();
                                         },
                                     )),

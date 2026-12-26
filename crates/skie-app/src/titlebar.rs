@@ -26,7 +26,7 @@ use gpui::{
 };
 use gpui_component::{Icon, IconName, Sizable as _};
 
-use crate::theme;
+use crate::{background, theme};
 
 /// The logo shown at the left of the bar (the same artwork as the application icon).
 static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -43,7 +43,7 @@ const HEIGHT: f32 = 34.;
 const TITLE_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 
 /// Whether the window manager is an X11 or Wayland one, where gpui leaves the caption to the app.
-const FREEDESKTOP: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+pub const FREEDESKTOP: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
 /// The decorations to ask for when the window opens.
 ///
@@ -142,7 +142,7 @@ pub fn title_bar(window: &mut Window, cx: &mut App) -> Div {
         "window-close",
         IconName::WindowClose,
         true,
-        |_, window, _| window.remove_window(),
+        |_, window, cx| background::close_window(window, cx),
     ))
 }
 

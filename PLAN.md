@@ -95,7 +95,8 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Onboarding: detect/install Podman (install guidance), create the first machine
 - [x] Extensions: providers API (Dashboard card), `contributes.configuration` (Settings UI, persisted), `contributes.menus` on container/image rows, clickable status area, enable/disable (persisted), install from folder or OCI image, uninstall
 - [x] WASM extension kind (wasmtime component model + WIT host API, `skie-wasm`), alongside the JS host
-- [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`; macOS + Windows tray, Linux has none)
+- [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`, `tray.rs`; on Linux a StatusNotifierItem)
+- [x] One Skie per user: starting it again brings the running one forward (`instance.rs`)
 - [x] `when` clauses in `contributes.menus` (`skie-extensions/src/when.rs`; documented in docs/extensions.md)
 - [x] Extension tray items: `tray.registerMenuItem` (JS), shown in the tray menu, check items, click runs a command (docs/extensions.md)
 - [x] WASM guests: tray items (`set-tray-item`) and config-change events (`configuration-changed`), WIT 0.2.0

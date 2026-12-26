@@ -100,7 +100,7 @@ Context keys for every menu: `os` (`windows`, `macos`, `linux`), `isWindows`, `i
 
 `window.createStatusBarItem()` items are shown in the sidebar footer. Set `item.command` to make an
 item clickable, and `item.tooltip` for hover text. The footer is always available; for the system
-tray (macOS and Windows; Linux has none), see below.
+tray, see below.
 
 ### Tray menu items
 

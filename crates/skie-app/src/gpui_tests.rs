@@ -1781,12 +1781,18 @@ async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppConte
     );
 
     let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
-    assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 1);
+    assert_eq!(
+        view.read_with(&vcx, crate::kube::KubeView::forward_count),
+        1
+    );
 
     // Stopping removes the forward (and its process).
     click(&mut vcx, "kube-fwd-stop-1");
     vcx.run_until_parked();
-    assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 0);
+    assert_eq!(
+        view.read_with(&vcx, crate::kube::KubeView::forward_count),
+        0
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1952,6 +1958,53 @@ async fn about_shows_the_version(cx: &mut TestAppContext) {
     vcx.simulate_prompt_answer("OK");
 }
 
+/// The same window contents a user gets by reopening Skie from the tray.
+fn shown_skie(cx: &TestAppContext) -> gpui::Entity<crate::app::Skie> {
+    let window = cx
+        .read(crate::background::main_window)
+        .and_then(|w| w.downcast::<gpui_component::Root>())
+        .expect("Skie's window is open");
+    window
+        .read_with(cx, |root, _| root.view().clone().downcast().unwrap())
+        .unwrap()
+}
+
+#[gpui::test]
+async fn work_goes_on_while_the_window_is_closed(cx: &mut TestAppContext) {
+    use crate::transfers::{Status, TransferView};
+
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.update(|_, cx| cx.set_global(h.core.clone()));
+    // Windows keeps this one open so that the app outlives the visible one.
+    cx.update(crate::background::keep_alive);
+    h.core.transfers.update(cx, |t, cx| {
+        t.pull = Some(TransferView {
+            title: "Pulling nginx".into(),
+            progress: skie_podman::TransferProgress::default(),
+            status: Status::Running,
+        });
+        cx.notify();
+    });
+
+    vcx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.read(crate::background::main_window).is_none());
+    assert_eq!(cx.windows().len(), 1, "the invisible window stays");
+
+    cx.update(crate::background::show_window);
+    cx.run_until_parked();
+    let skie = shown_skie(cx);
+    assert!(
+        skie.read_with(cx, |s, cx| s.transfers.read(cx).pulling()),
+        "the new window shows the pull that was running"
+    );
+    // Asking again brings that window forward instead of opening another.
+    cx.update(crate::background::show_window);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppContext) {
@@ -1959,11 +2012,7 @@ async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppCo
     let (h, mut vcx) = open_skie(cx, &fake);
     vcx.update(|_, cx| {
         crate::menu::init(cx);
-        let extensions = h.skie.read(cx).extensions.clone();
-        cx.set_global(crate::background::Core {
-            engine: h.engine.clone(),
-            extensions,
-        });
+        cx.set_global(h.core.clone());
     });
     vcx.simulate_keystrokes("cmd-w");
     cx.run_until_parked();
@@ -1972,18 +2021,7 @@ async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppCo
     // With no window, only the app-wide handler can answer.
     cx.update(|cx| cx.dispatch_action(&crate::palette::OpenSettings));
     cx.run_until_parked();
-    let window = cx
-        .windows()
-        .into_iter()
-        .next()
-        .and_then(|w| w.downcast::<gpui_component::Root>())
-        .expect("Settings opens a window");
-    let shown = window
-        .read_with(cx, |root, cx| {
-            let skie = root.view().clone().downcast::<crate::app::Skie>();
-            skie.expect("the window shows Skie").read(cx).route.clone()
-        })
-        .unwrap();
+    let shown = shown_skie(cx).read_with(cx, |s, _| s.route.clone());
     assert_eq!(shown, Route::Page(Page::Settings));
 }
 

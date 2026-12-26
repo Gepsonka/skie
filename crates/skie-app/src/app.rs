@@ -18,6 +18,7 @@ use skie_release::{Prefs, UpdateInfo, autoupdate};
 use skie_terminal::{Palette as TermPalette, TerminalView};
 
 use crate::{
+    background::Core,
     docker::DockerView,
     engine::{Connection, Engine},
     ext_page::ExtUi,
@@ -246,19 +247,19 @@ pub struct Skie {
 }
 
 impl Skie {
-    pub fn new(
-        engine: Entity<Engine>,
-        extensions: Entity<Extensions>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Self {
+    pub fn new(core: Core, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let Core {
+            engine,
+            extensions,
+            transfers,
+            forwards,
+        } = core;
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let pull = cx
             .new(|cx| InputState::new(window, cx).placeholder("Image to pull, e.g. nginx:alpine"));
         let machines_view = cx.new(|cx| MachinesView::new(engine.clone(), window, cx));
         let settings_view = cx.new(|cx| SettingsView::new(engine.clone(), window, cx));
         let focus = cx.focus_handle();
-        let transfers = cx.new(|_| Transfers::new());
         let registries = cx.new(|cx| Registries::new(window, cx));
         let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
         let search_input = registries.read(cx).search.clone();
@@ -332,7 +333,7 @@ impl Skie {
         let dev_open = std::env::var("SKIE_OPEN").is_ok_and(|v| !v.is_empty());
         let first_run = !settings::get(cx).setup_done && forced.is_none() && !dev_open;
 
-        let kube = cx.new(|cx| KubeView::new(engine.clone(), window, cx));
+        let kube = cx.new(|cx| KubeView::new(engine.clone(), forwards, window, cx));
         let quadlets = cx.new(|cx| QuadletsView::new(engine.clone(), window, cx));
         let docker = cx.new(|cx| DockerView::new(engine.clone(), cx));
         let ext_ui = ExtUi::new(window, cx);

@@ -30,6 +30,7 @@ mod forms;
 mod gpui_tests;
 mod image_detail;
 mod images;
+mod instance;
 mod keychain;
 mod kube;
 mod lists;
@@ -59,9 +60,12 @@ mod test_support;
 mod theme;
 mod titlebar;
 mod transfers;
+mod tray;
 mod trouble;
 mod ui;
 mod volumes;
+
+use std::{cell::Cell, path::Path, rc::Rc};
 
 use gpui::{
     App, Application, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, point,
@@ -69,7 +73,11 @@ use gpui::{
 };
 use gpui_component::Root;
 
-use crate::{app::Skie, background::Core, engine::Engine, extensions::Extensions};
+use crate::{
+    app::Skie,
+    background::{AfterClose, Core},
+    instance::Claim,
+};
 
 actions_eq!(skie, [Quit]);
 
@@ -90,12 +98,16 @@ pub(crate) fn open_main_window(cx: &mut App) {
             }),
             // Linux: no window-manager frame; Skie's title bar is the only one.
             window_decorations: titlebar::window_decorations(),
+            // Linux: how the desktop finds skie.desktop, with the name and icon.
+            app_id: Some("skie".into()),
             ..Default::default()
         },
         move |window, cx| {
             a11y::apply(window, cx);
+            // The window manager's close button; Skie's own calls `close_window`.
+            window.on_window_should_close(cx, |window, cx| !background::stays_open(window, cx));
             settings::apply_appearance(window, cx);
-            let view = cx.new(|cx| Skie::new(core.engine, core.extensions, window, cx));
+            let view = cx.new(|cx| Skie::new(core, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         },
     );
@@ -107,10 +119,30 @@ pub(crate) fn open_main_window(cx: &mut App) {
 fn main() {
     // Panics are always logged locally (~/.skie/crashes); nothing is uploaded.
     skie_release::crash::install(env!("CARGO_PKG_VERSION"));
+    let args: Vec<String> = std::env::args().collect();
+    let instance = settings::config_path()
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|dir| instance::claim(dir, !background::asked_to_hide(&args)));
+    if matches!(instance, Some(Claim::Running)) {
+        return;
+    }
+    let after = Rc::new(Cell::new(AfterClose::Quit));
+    run(args, instance, Rc::clone(&after));
+
+    // gpui's event loop on Linux ends with the last window, whether or not that should be the end.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if let AfterClose::Stay { tell } = after.get() {
+        background::carry_on_hidden(tell);
+    }
+}
+
+/// Runs the app. Afterwards `after` says what the closing of the last window meant.
+fn run(args: Vec<String>, instance: Option<Claim>, after: Rc<Cell<AfterClose>>) {
     let app = Application::new().with_assets(assets::Assets);
     // Clicking the dock icon with no window open brings one back.
     app.on_reopen(background::show_window);
-    app.run(|cx: &mut App| {
+    app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         a11y::init(cx);
         settings::init(cx);
@@ -121,25 +153,27 @@ fn main() {
         selection::bind_keys(cx);
         menu::init(cx);
 
-        let engine = cx.new(Engine::new);
-        let provider = engine.read(cx).client_provider();
-        let extensions = cx.new(|cx| Extensions::new(provider, cx));
-        background::init(cx, Core { engine, extensions });
-
-        let args: Vec<String> = std::env::args().collect();
-        if !background::start_hidden(&args, background::tray_active(cx)) {
-            open_main_window(cx);
+        let core = Core::new(cx);
+        background::init(cx, core);
+        if let Some(Claim::First(instance)) = instance {
+            instance.serve(cx);
+        }
+        if cfg!(windows) {
+            background::keep_alive(cx);
         }
 
-        cx.on_window_closed(|cx| {
-            let run_in_background = settings::get(cx).run_in_background;
-            if cx.windows().is_empty()
-                && background::quit_when_last_window_closes(
-                    run_in_background,
-                    background::tray_active(cx),
-                )
-            {
-                cx.quit();
+        if !background::start_hidden(&args, cx) {
+            open_main_window(cx);
+            // No display, for example. Nobody would notice a Skie that stays anyway.
+            if background::main_window(cx).is_none() {
+                // Once the event loop runs: gpui forgets on Linux what it was asked before.
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+            }
+        }
+
+        cx.on_window_closed(move |cx| {
+            if let Some(what) = background::window_closed(cx) {
+                after.set(what);
             }
         })
         .detach();

@@ -33,6 +33,9 @@ allow = [
     "Zlib",
 ]
 
+# The Linux tray. The Unlicense is a public-domain dedication; it is allowed for this crate only.
+exceptions = [{ allow = ["Unlicense"], crate = "ksni" }]
+
 [licenses.private]
 # Skie's own crates are `publish = false` and declare no licence yet (a project decision).
 ignore = true

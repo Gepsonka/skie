@@ -15,6 +15,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use skie_kube::{
     KubeContext, Kubeconfig, Kubectl, Target,
+    portforward::Forwards,
     resources::{Deployment, Health, Namespace, Node, Pod, Service},
 };
 
@@ -120,12 +121,17 @@ pub struct KubeView {
     pub(crate) manifest: Entity<InputState>,
     apply: ApplyState,
     local: Local,
-    /// Running `kubectl port-forward` processes; stopped when the view is dropped.
-    forwards: skie_kube::portforward::Forwards,
+    /// Running `kubectl port-forward` processes. They outlive the window.
+    forwards: Entity<Forwards>,
 }
 
 impl KubeView {
-    pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub fn new(
+        engine: Entity<Engine>,
+        forwards: Entity<Forwards>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         cx.observe(&engine, |_, _, cx| cx.notify()).detach();
         let new_ns =
             cx.new(|cx| InputState::new(window, cx).placeholder("New namespace, e.g. staging"));
@@ -164,7 +170,7 @@ impl KubeView {
             manifest,
             apply: ApplyState::default(),
             local: Local::default(),
-            forwards: skie_kube::portforward::Forwards::default(),
+            forwards,
         }
     }
 
@@ -184,7 +190,7 @@ impl KubeView {
         cx.notify();
     }
 
-    fn clear_data(&mut self) {
+    fn clear_data(&mut self, cx: &mut Context<'_, Self>) {
         self.epoch += 1;
         self.pending = 0;
         self.namespace = None;
@@ -202,19 +208,21 @@ impl KubeView {
         self.acting = false;
         self.apply = ApplyState::default();
         // Forwards belong to the cluster they were started against.
-        self.forwards.stop_all();
+        let context = self.context.clone();
+        self.forwards
+            .update(cx, |f, _| f.stop_other_contexts(context.as_deref()));
     }
 
     fn deselect(&mut self, cx: &mut Context<'_, Self>) {
         self.context = None;
-        self.clear_data();
+        self.clear_data(cx);
         cx.notify();
     }
 
     fn select_context(&mut self, name: String, cx: &mut Context<'_, Self>) {
         self.context = Some(name);
         self.notice = None;
-        self.clear_data();
+        self.clear_data(cx);
         self.refresh(cx);
     }
 
@@ -909,7 +917,7 @@ fn list_or_state<T>(
 impl Render for KubeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_local_loaded(cx);
-        for gone in self.forwards.reap() {
+        for gone in self.forwards.update(cx, |f, _| f.reap()) {
             self.notice = Some(Err(format!(
                 "Port-forward to {} ended (127.0.0.1:{}).",
                 gone.label(),
@@ -960,10 +968,18 @@ impl Render for KubeView {
         } else {
             let right = self.context.as_ref().map_or_else(
                 || {
-                    empty(
-                        "Choose a context",
-                        "Skie only connects to a cluster after you pick one. Nothing has been contacted yet.",
-                    )
+                    // Forwards started from a window that has since been closed are still running.
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .children(self.forward_strip(cx))
+                        .child(empty(
+                            "Choose a context",
+                            "Skie only connects to a cluster after you pick one.",
+                        ))
                 },
                 |ctx| self.workspace(ctx, cx),
             );

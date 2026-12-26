@@ -20,7 +20,7 @@ use std::{
 use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 
-use crate::{app::Skie, engine::Engine, extensions::Extensions, settings};
+use crate::{app::Skie, engine::Engine, settings};
 
 /// One scripted response. `path` matches as a suffix of the request path with the API version
 /// prefix removed, so `"/libpod/containers/json"` is the container list.
@@ -425,6 +425,7 @@ pub fn connected_engine(cx: &mut TestAppContext, fake: &FakePodman) -> Entity<En
 }
 
 pub struct Harness {
+    pub core: crate::background::Core,
     pub engine: Entity<Engine>,
     pub skie: Entity<Skie>,
 }
@@ -454,12 +455,11 @@ pub fn open_skie_first_run(
 }
 
 fn open_window(cx: &mut TestAppContext, wait_for_engine: bool) -> (Harness, VisualTestContext) {
-    let engine = cx.new(Engine::new);
+    let core = cx.update(crate::background::Core::new);
+    let engine = core.engine.clone();
     let mut skie_slot = None;
     let window = cx.add_window(|window, cx| {
-        let provider = engine.read(cx).client_provider();
-        let extensions = cx.new(|cx| Extensions::new(provider, cx));
-        let skie = cx.new(|cx| Skie::new(engine.clone(), extensions, window, cx));
+        let skie = cx.new(|cx| Skie::new(core.clone(), window, cx));
         skie_slot = Some(skie.clone());
         Root::new(skie, window, cx)
     });
@@ -471,6 +471,7 @@ fn open_window(cx: &mut TestAppContext, wait_for_engine: bool) -> (Harness, Visu
     }
     (
         Harness {
+            core: core.clone(),
             engine,
             skie: skie_slot.unwrap(),
         },
