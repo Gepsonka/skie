@@ -601,11 +601,15 @@ impl KubeState {
             return PageKey::Ignored;
         };
         match self.contexts.handle_key(key, contexts) {
-            ListKey::Handled
-            | ListKey::Submitted(_)
-            | ListKey::Prune
-            | ListKey::Remove { .. }
-            | ListKey::RemoveMarked(_) => PageKey::Handled,
+            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune => PageKey::Handled,
+            ListKey::Remove { id, .. } => {
+                PageKey::Command(Command::Kube(KubeCommand::DeleteContext { context: id }))
+            }
+            ListKey::RemoveMarked(rows) => PageKey::Commands(
+                rows.into_iter()
+                    .map(|(context, _)| Command::Kube(KubeCommand::DeleteContext { context }))
+                    .collect(),
+            ),
             ListKey::Refresh => PageKey::Command(Command::Kube(KubeCommand::LoadConfig)),
             ListKey::Unhandled if key.code == KeyCode::Char('F') => pick_forward(&self.forwards),
             ListKey::Unhandled if key.code == KeyCode::Char('u') => self
@@ -616,6 +620,21 @@ impl KubeState {
                     commands: vec![Command::Kube(KubeCommand::UseContext {
                         context: found.name.clone(),
                     })],
+                }),
+            // Left to the app, such as Ctrl-C to quit.
+            ListKey::Unhandled if key.modifiers.contains(KeyModifiers::CONTROL) => PageKey::Ignored,
+            ListKey::Unhandled if key.code == KeyCode::Char('d') => {
+                self.contexts.ask_remove(contexts);
+                PageKey::Handled
+            }
+            ListKey::Unhandled if matches!(key.code, KeyCode::Char('r' | 'c')) => self
+                .contexts
+                .selected(contexts)
+                .map_or(PageKey::Handled, |found| {
+                    PageKey::Form(FormKind::Context {
+                        context: Box::new(found.clone()),
+                        copy: key.code == KeyCode::Char('c'),
+                    })
                 }),
             ListKey::Unhandled if key.code == KeyCode::Enter => {
                 if !kubectl_installed {
@@ -958,6 +977,7 @@ mod tests {
 
     use super::{Config, KubeState, Loadable};
     use crate::engine::Command;
+    use crate::forms::FormKind;
     use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
     use crate::list::{Mode, PageKey, Row};
     use crate::local::Local;
@@ -1103,6 +1123,32 @@ mod tests {
             Some("prod"),
             "session opened"
         );
+    }
+
+    #[test]
+    fn contexts_can_be_changed_copied_and_deleted() {
+        let mut state = KubeState::default();
+        let dev = context("dev", Some("web"));
+        state.apply_config(vec![dev.clone()], None, Vec::new(), true);
+        for (letter, copy) in [('r', false), ('c', true)] {
+            assert_eq!(
+                state.handle_key(key(KeyCode::Char(letter))),
+                PageKey::Form(FormKind::Context {
+                    context: Box::new(dev.clone()),
+                    copy
+                })
+            );
+        }
+        assert_eq!(state.handle_key(key(KeyCode::Char('d'))), PageKey::Handled);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('y'))),
+            PageKey::Command(Command::Kube(KubeCommand::DeleteContext {
+                context: "dev".to_owned()
+            })),
+            "only after a yes"
+        );
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(state.handle_key(ctrl_c), PageKey::Ignored, "still quits");
     }
 
     #[test]

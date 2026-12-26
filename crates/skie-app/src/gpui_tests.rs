@@ -1539,6 +1539,70 @@ fn kube_tab(
     wait_for_element(cx, vcx, wait_for);
 }
 
+#[gpui::test]
+async fn kubernetes_contexts_can_be_changed_copied_and_deleted(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    let fill = |vcx: &mut VisualTestContext, name: &'static str, namespace: &'static str| {
+        view.update_in(vcx, |v, window, cx| {
+            let form = v.context_form();
+            let (name_input, ns_input) = (form.name.clone(), form.namespace.clone());
+            name_input.update(cx, |s, cx| s.set_value(name, window, cx));
+            ns_input.update(cx, |s, cx| s.set_value(namespace, window, cx));
+        });
+        vcx.run_until_parked();
+    };
+    let saw = |words: &[&str]| kubectl.saw(words);
+
+    click(&mut vcx, "ctx-edit-test-ctx");
+    let name = view.read_with(&vcx, |v, cx| v.context_form().name.read(cx).value());
+    assert_eq!(name.as_ref(), "test-ctx", "starts with what it is");
+
+    // What cannot be saved leaves the form open and the kubeconfig alone.
+    fill(&mut vcx, "work", "Not Valid");
+    click(&mut vcx, "ctx-save");
+    vcx.run_until_parked();
+    assert!(!saw(&["config"]));
+    fill(&mut vcx, "work", "team-a");
+    click(&mut vcx, "ctx-save");
+    wait_until(cx, "the change", |_| {
+        saw(&["config", "set-context", "work", "--namespace=team-a"])
+    });
+    assert!(saw(&["config", "rename-context", "test-ctx", "work"]));
+    let closed = |cx: &mut TestAppContext, vcx: &mut VisualTestContext| {
+        wait_until(cx, "the form to close", |cx| {
+            vcx.run_until_parked();
+            !cx.read_entity(&view, |v, _| v.editing_context())
+        });
+    };
+    closed(cx, &mut vcx);
+
+    click(&mut vcx, "ctx-edit-test-ctx");
+    fill(&mut vcx, "second", "");
+    click(&mut vcx, "ctx-copy");
+    wait_until(cx, "the copy", |_| {
+        saw(&[
+            "config",
+            "set-context",
+            "second",
+            "--cluster=nowhere",
+            "--user=nobody",
+        ])
+    });
+    closed(cx, &mut vcx);
+
+    click(&mut vcx, "ctx-edit-test-ctx");
+    click(&mut vcx, "ctx-delete");
+    vcx.run_until_parked();
+    assert!(!saw(&["config", "delete-context"]), "asks first");
+    click(&mut vcx, "ctx-delete");
+    wait_until(cx, "the deletion", |_| {
+        saw(&["config", "delete-context", "test-ctx"])
+    });
+}
+
 // The stand-in kubectl is a shell script.
 #[cfg(unix)]
 #[gpui::test]

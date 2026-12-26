@@ -213,6 +213,10 @@ It reads `$KUBECONFIG` (or `~/.kube/config`) when first shown and lists the cont
 contacts a cluster until you press `Enter` on one**, and every call names its context explicitly
 (kubectl's own "current context" is never used, and only changed when you press `u` on one). It works with Podman down.
 
+In the list of contexts, `r` changes the name or default namespace of one, `c` copies it, and `d`
+(then `y`) deletes it. This edits the kubeconfig, through kubectl; the cluster and user a deleted
+context named stay in the file.
+
 Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, ingresses, config
 maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
 a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's

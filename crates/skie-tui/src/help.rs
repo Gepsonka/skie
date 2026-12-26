@@ -323,6 +323,9 @@ const KUBERNETES: &[Entry] = &[
 const CONTEXTS: &[Entry] = &[
     enter("connect", "connect to the context"),
     act('u', "u", "current", "make it every tool's current context"),
+    act('r', "r", "change", "change its name or default namespace"),
+    act('c', "c", "", "copy it, with another name or namespace"),
+    act('d', "d", "", "delete it from the kubeconfig"),
     act('F', "F", "", "open or stop a forwarded port"),
     act(
         'e',

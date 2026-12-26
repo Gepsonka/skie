@@ -13,6 +13,7 @@ use std::{
 
 use crate::{
     Error, Result,
+    kubeconfig::KubeContext,
     objects::{self, Object},
     resources::{self, Deployment, Namespace, Node, Pod, ResourceKind, Service},
 };
@@ -59,6 +60,33 @@ fn check_context(name: &str) -> Result<()> {
         return Err(Error::Invalid("choose a Kubernetes context first".into()));
     }
     Ok(())
+}
+
+fn check_not_a_flag(name: &str) -> Result<()> {
+    if name.starts_with('-') {
+        return Err(Error::Invalid(format!(
+            "kubectl does not take “{name}” for a name"
+        )));
+    }
+    Ok(())
+}
+
+/// The trimmed new name and default namespace for the context `old`.
+fn check_context_edit<'a>(
+    old: &str,
+    name: &'a str,
+    namespace: &'a str,
+) -> Result<(&'a str, &'a str)> {
+    let (name, namespace) = (name.trim(), namespace.trim());
+    if name.is_empty() || name.contains(char::is_control) {
+        return Err(Error::Invalid("the context needs a name".into()));
+    }
+    check_not_a_flag(old)?;
+    check_not_a_flag(name)?;
+    if !namespace.is_empty() {
+        check_namespace(namespace)?;
+    }
+    Ok((name, namespace))
 }
 
 /// Namespaces are DNS-1123 labels.
@@ -556,6 +584,77 @@ impl<R: Runner> Kubectl<R> {
         let args = ["config".to_owned(), "use-context".into(), context.into()];
         self.runner.run(&args, None).map(|_| ())
     }
+
+    /// Gives `context` another name and default namespace (none if empty) in the kubeconfig. If it
+    /// is kubectl's default, it stays that.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if a name is invalid, or for a new name of the context that Skie's own
+    /// cluster needs; otherwise fails if kubectl fails, e.g. because the name is taken.
+    pub fn edit_context(&self, context: &KubeContext, name: &str, namespace: &str) -> Result<()> {
+        let old = context.name.as_str();
+        let (name, namespace) = check_context_edit(old, name, namespace)?;
+        if name != old {
+            if old == crate::cluster::CONTEXT {
+                return Err(Error::Invalid(format!(
+                    "Skie's own cluster needs the context “{old}”; duplicate it instead"
+                )));
+            }
+            self.config(&["rename-context", old, name])?;
+        }
+        if namespace != context.namespace.as_deref().unwrap_or_default() {
+            self.config(&["set-context", name, &format!("--namespace={namespace}")])?;
+        }
+        Ok(())
+    }
+
+    /// Adds a context called `name` for the same cluster and user as `context`, with `namespace`
+    /// (none if empty) as its default.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if a name is invalid or taken; otherwise fails if kubectl fails.
+    pub fn copy_context(&self, context: &KubeContext, name: &str, namespace: &str) -> Result<()> {
+        let (name, namespace) = check_context_edit(&context.name, name, namespace)?;
+        // `set-context` would change the one that is there.
+        let taken = self.config(&["get-contexts", "--output=name"])?;
+        if taken.lines().any(|line| line == name) {
+            return Err(Error::Invalid(format!(
+                "there already is a context called “{name}”"
+            )));
+        }
+        let mut args = vec![
+            "set-context".to_owned(),
+            name.to_owned(),
+            format!("--cluster={}", context.cluster),
+            format!("--user={}", context.user),
+        ];
+        if !namespace.is_empty() {
+            args.push(format!("--namespace={namespace}"));
+        }
+        self.config(&args).map(drop)
+    }
+
+    /// Removes `context` from the kubeconfig. The cluster and the user it names stay there, so
+    /// nothing is lost that could not be written again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] if the name is invalid; otherwise fails if kubectl fails.
+    pub fn delete_context(&self, context: &str) -> Result<()> {
+        check_context(context)?;
+        check_not_a_flag(context)?;
+        self.config(&["delete-context", context]).map(drop)
+    }
+
+    fn config<S: AsRef<str>>(&self, args: &[S]) -> Result<String> {
+        let args: Vec<String> = std::iter::once("config")
+            .chain(args.iter().map(AsRef::as_ref))
+            .map(str::to_owned)
+            .collect();
+        self.runner.run(&args, None)
+    }
 }
 
 #[cfg(test)]
@@ -851,6 +950,72 @@ The connection to the server 127.0.0.1:1 was refused\n";
         k.use_context("prod").unwrap();
         assert_eq!(last_args(&fake), ["config", "use-context", "prod"]);
         assert!(k.use_context("").is_err());
+    }
+
+    fn context(name: &str, namespace: Option<&str>) -> KubeContext {
+        KubeContext {
+            name: name.into(),
+            cluster: "c1".into(),
+            user: "u1".into(),
+            namespace: namespace.map(str::to_owned),
+            server: None,
+        }
+    }
+
+    fn all_args(fake: &Fake) -> Vec<String> {
+        let calls = fake.calls.lock().unwrap();
+        calls.iter().map(|(args, _)| args.join(" ")).collect()
+    }
+
+    #[test]
+    fn a_context_is_renamed_and_moved_only_as_far_as_needed() {
+        let dev = context("dev", Some("web"));
+        for (name, namespace, calls) in [
+            ("dev", "web", vec![]),
+            (" test ", "web", vec!["config rename-context dev test"]),
+            ("dev", "", vec!["config set-context dev --namespace="]),
+            (
+                "test",
+                "api",
+                vec![
+                    "config rename-context dev test",
+                    "config set-context test --namespace=api",
+                ],
+            ),
+        ] {
+            let fake = Fake::default();
+            Kubectl::with_runner(&fake)
+                .edit_context(&dev, name, namespace)
+                .unwrap();
+            assert_eq!(all_args(&fake), calls);
+        }
+        let fake = Fake::default();
+        let k = Kubectl::with_runner(&fake);
+        for (name, namespace) in [(" ", ""), ("--help", ""), ("a\nb", ""), ("x", "No Good")] {
+            assert!(k.edit_context(&dev, name, namespace).is_err());
+            assert!(k.copy_context(&dev, name, namespace).is_err());
+        }
+        let own = context(crate::cluster::CONTEXT, None);
+        assert!(k.edit_context(&own, "mine", "").is_err(), "Skie needs it");
+        assert!(all_args(&fake).is_empty(), "nothing was changed");
+        k.edit_context(&own, &own.name, "web").unwrap();
+    }
+
+    #[test]
+    fn a_context_is_copied_under_a_free_name_and_deleted_alone() {
+        let fake = Fake::replying("dev\nprod\n");
+        let k = Kubectl::with_runner(&fake);
+        let dev = context("dev", Some("web"));
+        assert!(k.copy_context(&dev, "prod", "").is_err(), "it is taken");
+        assert_eq!(all_args(&fake), ["config get-contexts --output=name"]);
+        k.copy_context(&dev, "dev-api", "api").unwrap();
+        assert_eq!(
+            all_args(&fake).last().unwrap(),
+            "config set-context dev-api --cluster=c1 --user=u1 --namespace=api"
+        );
+        k.delete_context("dev").unwrap();
+        assert_eq!(all_args(&fake).last().unwrap(), "config delete-context dev");
+        assert!(k.delete_context("--all").is_err());
     }
 
     #[test]

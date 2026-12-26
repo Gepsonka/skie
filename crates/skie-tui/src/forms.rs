@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use skie_extensions::{ConfigKind, parse_setting};
+use skie_kube::KubeContext;
 use skie_podman::machine::{MachineResources, MachineSpec};
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
@@ -143,6 +144,13 @@ pub enum FormKind {
         kind: ConfigKind,
         /// Its value now.
         text: String,
+    },
+    /// Change a Kubernetes context's name and default namespace, or add a changed copy.
+    Context {
+        /// The context.
+        context: Box<KubeContext>,
+        /// Add a copy and leave the context as it is.
+        copy: bool,
     },
     /// Create a namespace in a cluster.
     Namespace {
@@ -334,6 +342,7 @@ pub fn new_form(kind: &FormKind) -> Form {
         ),
         FormKind::Secret { replace } => new_secret_form(replace.as_deref()),
         FormKind::Login { registry, provider } => new_login_form(registry, provider.as_deref()),
+        FormKind::Context { context, copy } => new_context_form(context, *copy),
         FormKind::Namespace { context } => Form::new(
             &format!("Create a namespace in {context}"),
             "Create",
@@ -499,6 +508,24 @@ fn new_file_form(kind: &FormKind) -> Form {
         ),
         _ => Form::new("", "", Vec::new()),
     }
+}
+
+fn new_context_form(context: &KubeContext, copy: bool) -> Form {
+    let old = &context.name;
+    let (title, submit, name) = if copy {
+        (format!("Copy {old}"), "Copy", format!("{old}-copy"))
+    } else {
+        (format!("Change {old}"), "Save", old.clone())
+    };
+    Form::new(
+        &title,
+        submit,
+        vec![
+            Field::text("name", "Name", "").with_text(&name),
+            Field::text("namespace", "Default namespace", "empty for none")
+                .with_text(context.namespace.as_deref().unwrap_or_default()),
+        ],
+    )
 }
 
 fn new_login_form(registry: &str, provider: Option<&str>) -> Form {
@@ -771,6 +798,15 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
                     password,
                 }),
             })
+        }
+        FormKind::Context { context, copy } => {
+            let name = required(form, "name", "A name")?;
+            Ok(Command::Kube(KubeCommand::EditContext {
+                context: context.clone(),
+                name,
+                namespace: form.text("namespace").to_owned(),
+                copy: *copy,
+            }))
         }
         FormKind::Namespace { context } => Ok(Command::Kube(KubeCommand::CreateNamespace {
             context: context.clone(),
