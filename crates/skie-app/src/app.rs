@@ -172,6 +172,7 @@ pub enum DetailTab {
     Summary,
     Logs,
     Processes,
+    Kube,
     Inspect,
     Terminal,
 }
@@ -515,6 +516,7 @@ impl Skie {
                     Some("logs") => DetailTab::Logs,
                     Some("inspect") => DetailTab::Inspect,
                     Some("processes") => DetailTab::Processes,
+                    Some("kube") => DetailTab::Kube,
                     Some("terminal") => DetailTab::Terminal,
                     _ => DetailTab::Summary,
                 };
@@ -604,6 +606,10 @@ impl Skie {
         self.detail.processes_task = None;
         if tab == DetailTab::Processes {
             self.watch_processes(cx);
+        }
+        // The container may have changed since it was last generated.
+        if tab == DetailTab::Kube {
+            self.load_kube(cx);
         }
         cx.notify();
     }

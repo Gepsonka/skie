@@ -2765,6 +2765,26 @@ async fn a_containers_networks_can_be_changed_and_its_health_checked(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_containers_kubernetes_yaml_can_be_copied(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let yaml = "apiVersion: v1\nkind: Pod\n";
+    fake.route("GET", "/libpod/generate/kube", 200, yaml);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "tab-Kube");
+    click(&mut vcx, "tab-Kube");
+    wait_until(cx, "the YAML", |cx| {
+        h.skie.read_with(cx, |s, _| s.res.kube.is_some())
+    });
+    let asked = format!("GET /libpod/generate/kube?names={WEB}&service=false");
+    assert!(fake.saw(&asked));
+    vcx.run_until_parked();
+    click(&mut vcx, "kube-copy");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(yaml));
+}
+
+#[gpui::test]
 async fn an_open_container_page_follows_changes_made_elsewhere(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let inspect = format!("/libpod/containers/{WEB}/json");

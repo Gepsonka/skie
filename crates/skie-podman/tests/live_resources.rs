@@ -150,6 +150,8 @@ fn containers_change_networks_and_run_their_health_check() {
 
     assert_eq!(skie_podman::HealthCheck::from_inspect(&inspect(&id)), None);
     assert!(c.check_health(&id).is_err(), "it has no health check");
+    let yaml = c.generate_kube(&id, false).unwrap();
+    assert!(yaml.contains("alpine:3.20"), "{yaml}");
     clean();
 }
 

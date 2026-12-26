@@ -240,23 +240,7 @@ impl Skie {
         );
         let body = match self.res.tab {
             ResTab::Summary | ResTab::History => Self::pod_summary(pod, engine, cx),
-            ResTab::Kube => {
-                let service = check("kube-service", "Include a Service", self.res.kube_service)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.res.kube_service = !this.res.kube_service;
-                        this.load_kube(cx);
-                        cx.notify();
-                    }));
-                Self::text_panel(
-                    cx,
-                    "kube",
-                    &self.res.kube,
-                    &self.res.kube_scroll,
-                    "Kubernetes YAML",
-                    format!("{}.yaml", pod.name),
-                    Some(service),
-                )
-            }
+            ResTab::Kube => self.kube_panel(&pod.name, cx),
             ResTab::Inspect => Self::text_panel(
                 cx,
                 "pod-inspect",

@@ -79,6 +79,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Multi-platform images: build for several platforms, view, push, delete (`manifests.rs`)
 - [x] Secrets: list, create (typed or from a file), replace, delete, use in the run form (`secrets.rs`)
 - [x] Rename and commit containers, list their processes (`container_tools.rs`); disk usage on the dashboard (`disk.rs`)
+- [x] Kubernetes YAML of a single container (Kube tab)
 - [x] Networks of a container: connect, disconnect, addresses; its health check; published ports open in the browser (`connections.rs`)
 - [x] Volume sizes in the volume list and on the volume page, measured when asked (`disk.rs`)
 - [x] Troubleshooting page: checks each step of the way to the engine, restarts the machine, writes a report (`trouble.rs`, `skie-podman/src/diagnostics.rs`)

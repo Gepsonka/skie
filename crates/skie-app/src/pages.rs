@@ -27,8 +27,8 @@ use crate::{
     sort::{List, SortKey, sort_containers, sort_images},
     theme,
     ui::{
-        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, kv_with, page, table,
-        table_row, text_cell,
+        Kind, MONO, W, badge, button, card, cell, eid, empty, kv, kv_with, page, table, table_row,
+        text_cell,
     },
 };
 
@@ -568,6 +568,7 @@ impl Skie {
                 DetailTab::Summary,
                 DetailTab::Logs,
                 DetailTab::Processes,
+                DetailTab::Kube,
                 DetailTab::Inspect,
                 DetailTab::Terminal,
             ]
@@ -577,6 +578,7 @@ impl Skie {
                     DetailTab::Summary => "Summary",
                     DetailTab::Logs => "Logs",
                     DetailTab::Processes => "Processes",
+                    DetailTab::Kube => "Kube",
                     DetailTab::Inspect => "Inspect",
                     DetailTab::Terminal => "Terminal",
                 };
@@ -600,12 +602,6 @@ impl Skie {
             }),
         );
 
-        // Err carries (title, hint) for an empty-state placeholder.
-        let text_of = |r: &Option<Result<String, String>>, what: &str| match r {
-            None => Err((format!("Loading {what}…"), String::new())),
-            Some(Err(e)) => Err((format!("Couldn't load {what}"), e.clone())),
-            Some(Ok(t)) => Ok(t.clone()),
-        };
         let body = match self.detail.tab {
             DetailTab::Summary => {
                 let ports = port_links(
@@ -659,14 +655,16 @@ impl Skie {
             DetailTab::Logs => self.container_logs(cx),
             DetailTab::Processes => self.processes_tab(c.is_running()),
             DetailTab::Terminal => self.terminal_tab(),
-            DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
-                Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
-                    "inspect",
-                    &t,
-                    &self.detail.inspect_scroll,
-                )),
-                Err((title, hint)) => empty(&title, &hint),
-            },
+            DetailTab::Kube => self.kube_panel(c.name(), cx),
+            DetailTab::Inspect => Self::text_panel(
+                cx,
+                "inspect",
+                &self.detail.inspect,
+                &self.detail.inspect_scroll,
+                "details",
+                format!("{}-inspect.json", c.name()),
+                None,
+            ),
         };
 
         page(
