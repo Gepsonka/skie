@@ -430,13 +430,16 @@ pub fn sections(page: Page) -> Vec<(String, &'static [Entry])> {
     out
 }
 
+/// Between the keys of a hint and what they do: a space that does not also occur in the keys.
+pub const NAMES: char = '\u{a0}';
+
 /// The hint line: as many of the `entries` as fit in `width`, always ending in `tail`.
 #[must_use]
 pub fn hints(entries: &[Entry], tail: &str, width: usize) -> String {
     let mut line = String::from(" ");
     let room = width.saturating_sub(tail.chars().count().saturating_add(1));
     for entry in entries.iter().filter(|entry| !entry.short.is_empty()) {
-        let hint = format!("{} {}  ", entry.keys, entry.short);
+        let hint = format!("{}{NAMES}{}  ", entry.keys, entry.short);
         if line.chars().count().saturating_add(hint.chars().count()) > room {
             break;
         }
@@ -448,7 +451,7 @@ pub fn hints(entries: &[Entry], tail: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONTEXTS, DETAIL, Entry, GLOBAL, hints, page_keys, sections};
+    use super::{CONTEXTS, DETAIL, Entry, GLOBAL, NAMES, hints, page_keys, sections};
     use crate::page::Page;
 
     #[test]
@@ -501,7 +504,7 @@ mod tests {
     #[test]
     fn the_hint_line_fits_the_width_and_keeps_its_end() {
         let tail = "m actions  ? keys ";
-        let wide = hints(page_keys(Page::Containers), tail, 200);
+        let wide = hints(page_keys(Page::Containers), tail, 200).replace(NAMES, " ");
         assert!(wide.contains("Enter logs  v summary  s start"), "{wide}");
         for width in [20, 40, 80] {
             let line = hints(page_keys(Page::Containers), tail, width);

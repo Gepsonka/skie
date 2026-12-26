@@ -14,6 +14,7 @@ use crate::engine::{Connection, Snapshot};
 use crate::extensions::{Extensions, provider_line};
 use crate::fmt::{bar, count, format_size};
 use crate::settings::Settings;
+use crate::theme;
 
 /// How a line looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,6 +515,11 @@ pub fn settings(settings: &Settings, check_updates: bool, path: Option<&Path>) -
     lines.pair("HTTPS", &or(&settings.https_proxy, "none"));
     lines.pair("Without it", &or(&settings.no_proxy, "nothing"));
     lines.heading("This app");
+    let colors = theme::APPEARANCES
+        .iter()
+        .find(|(_, value)| *value == settings.appearance)
+        .map_or("System", |(label, _)| *label);
+    lines.pair("Appearance", colors);
     lines.pair("First page", &or(&settings.startup_page, "containers"));
     lines.pair(
         "New versions",

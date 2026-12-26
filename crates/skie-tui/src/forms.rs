@@ -23,6 +23,7 @@ use crate::local::{EditFor, Local};
 use crate::ops::{ContainerOp, Hidden, Op};
 use crate::quadlet_worker::QuadletCommand;
 use crate::settings::Settings;
+use crate::theme;
 
 /// Which form is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -548,6 +549,12 @@ fn new_settings_form(settings: &Settings, check_updates: bool) -> Form {
                 .with_text(&settings.https_proxy),
             Field::text("no_proxy", "Without the proxy", "localhost,.example.com")
                 .with_text(&settings.no_proxy),
+            Field::choice("appearance", "Appearance", APPEARANCE_LABELS).with_text(
+                theme::APPEARANCES
+                    .iter()
+                    .find(|(_, value)| *value == settings.appearance)
+                    .map_or("System", |(label, _)| *label),
+            ),
             Field::choice("startup", "First page", STARTUP_PAGES).with_text(
                 STARTUP_PAGES
                     .iter()
@@ -564,6 +571,9 @@ fn new_settings_form(settings: &Settings, check_updates: bool) -> Form {
         ],
     )
 }
+
+/// The labels of [`theme::APPEARANCES`].
+const APPEARANCE_LABELS: &[&str] = &["System", "Light", "Dark", "Pastel neon"];
 
 /// The pages to start on; the first stands for no choice.
 const STARTUP_PAGES: &[&str] = &[
@@ -765,7 +775,7 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
                 Some(whole_number(form, "local", "Port on this computer")?)
             },
         })),
-        FormKind::Settings { .. } => {
+        FormKind::Settings { settings, .. } => {
             let page = form.text("startup").to_lowercase();
             Ok(Command::Local(Local::SaveSettings {
                 settings: Settings {
@@ -779,6 +789,13 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
                     } else {
                         page
                     },
+                    appearance: theme::APPEARANCES
+                        .iter()
+                        .find(|(label, _)| *label == form.text("appearance"))
+                        .map(|(_, value)| (*value).to_owned())
+                        // Left as it was: following the system is also what no choice means.
+                        .filter(|value| value != "system" || !settings.appearance.is_empty())
+                        .unwrap_or_default(),
                 },
                 check_updates: form.is_on("updates"),
             }))

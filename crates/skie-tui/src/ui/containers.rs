@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::widgets::Cell;
 use skie_podman::models::{Container, ContainerState};
 
@@ -10,6 +10,7 @@ use super::table::{self, Spec};
 use crate::app::App;
 use crate::containers::format_ports;
 use crate::fmt::format_age;
+use crate::theme;
 use crate::watch::now_unix;
 
 pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
@@ -57,15 +58,15 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
 /// The state in one word, or the health while it runs with a health check.
 fn state(container: &Container) -> Cell<'static> {
     let (word, color) = match (container.container_state(), container.status.as_str()) {
-        (ContainerState::Running, health @ "healthy") => (health, Color::Green),
-        (ContainerState::Running, health @ "unhealthy") => (health, Color::Red),
-        (ContainerState::Running, health @ "starting") => (health, Color::Yellow),
-        (ContainerState::Running, _) => (container.state.as_str(), Color::Green),
-        (ContainerState::Paused, _) => (container.state.as_str(), Color::Yellow),
+        (ContainerState::Running, health @ "healthy") => (health, theme::green()),
+        (ContainerState::Running, health @ "unhealthy") => (health, theme::red()),
+        (ContainerState::Running, health @ "starting") => (health, theme::amber()),
+        (ContainerState::Running, _) => (container.state.as_str(), theme::green()),
+        (ContainerState::Paused, _) => (container.state.as_str(), theme::amber()),
         (ContainerState::Created | ContainerState::Exited, _) => {
-            (container.state.as_str(), Color::DarkGray)
+            (container.state.as_str(), theme::gray())
         }
-        (ContainerState::Other, _) => (container.state.as_str(), Color::Reset),
+        (ContainerState::Other, _) => (container.state.as_str(), theme::text()),
     };
     Cell::from(word.to_owned()).style(Style::new().fg(color))
 }

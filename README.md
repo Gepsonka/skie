@@ -183,7 +183,7 @@ Two things are different on Linux:
 
 ## Settings, themes and shortcuts
 
-Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page, background mode) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light* or *Dark*; every color goes through `theme.rs` tokens, which resolve against the active palette.
+Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page, background mode) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light*, *Dark* or *Pastel neon*, and the terminal UI follows it too; every color goes through `theme.rs` tokens, which resolve against the active palette.
 
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |

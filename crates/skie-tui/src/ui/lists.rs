@@ -3,7 +3,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
+use ratatui::widgets::{Cell, Paragraph, Wrap};
 use skie_extensions::{ExtState, ExtensionInfo};
 use skie_podman::machine::{Machine, machines_supported};
 use skie_podman::models::{Network, Pod, Volume, parse_rfc3339};
@@ -18,6 +18,7 @@ use crate::networks::{format_flags, format_subnets};
 use crate::pods::is_running;
 use crate::quadlet_worker::unit_of;
 use crate::tasks::{Task, TaskState};
+use crate::theme;
 use crate::watch::now_unix;
 use skie_podman::compose::{ComposeProject, ProjectStatus};
 use skie_podman::registry::RegistryEntry;
@@ -45,11 +46,11 @@ pub(super) fn pods(app: &App, frame: &mut Frame<'_>, area: Rect) {
         ],
         cells: &|pod: &Pod| {
             let status = if is_running(pod) {
-                Style::new().fg(Color::Green)
+                Style::new().fg(theme::green())
             } else if pod.status.eq_ignore_ascii_case("degraded") {
-                Style::new().fg(Color::Yellow)
+                Style::new().fg(theme::amber())
             } else {
-                Style::new().fg(Color::DarkGray)
+                Style::new().fg(theme::gray())
             };
             vec![
                 Cell::from(pod.name.clone()),
@@ -150,9 +151,9 @@ pub(super) fn compose(app: &App, frame: &mut Frame<'_>, area: Rect) {
         ],
         cells: &|project: &ComposeProject| {
             let color = match project.status() {
-                ProjectStatus::Running => Color::Green,
-                ProjectStatus::Partial => Color::Yellow,
-                ProjectStatus::Stopped => Color::DarkGray,
+                ProjectStatus::Running => theme::green(),
+                ProjectStatus::Partial => theme::amber(),
+                ProjectStatus::Stopped => theme::gray(),
             };
             vec![
                 Cell::from(project.name.clone()),
@@ -278,15 +279,15 @@ pub(super) fn registries(app: &App, frame: &mut Frame<'_>, area: Rect) {
             table::render_list(frame, area, &spec, state.list(), entries);
             return;
         }
-        Some(Err(error)) => (format!("{error}\n\nR: try again"), Color::Red),
-        None => ("Reading the saved logins…".to_owned(), Color::Reset),
+        Some(Err(error)) => (format!("{error}\n\nR: try again"), theme::red()),
+        None => ("Reading the saved logins…".to_owned(), theme::text()),
     };
     frame.render_widget(
         Paragraph::new(text)
             .style(Style::new().fg(color))
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true })
-            .block(Block::bordered().title(" Registries ")),
+            .block(theme::panel().title(" Registries ")),
         area,
     );
 }
@@ -306,9 +307,9 @@ pub(super) fn tasks(app: &App, frame: &mut Frame<'_>, area: Rect) {
         ],
         cells: &|task: &Task| {
             let (state, text, color) = match &task.state {
-                TaskState::Running(text) => ("running", text, Color::Yellow),
-                TaskState::Done(text) => ("done", text, Color::Green),
-                TaskState::Failed(text) => ("failed", text, Color::Red),
+                TaskState::Running(text) => ("running", text, theme::amber()),
+                TaskState::Done(text) => ("done", text, theme::green()),
+                TaskState::Failed(text) => ("failed", text, theme::red()),
             };
             vec![
                 Cell::from(task.title.clone()),
@@ -344,9 +345,9 @@ pub(super) fn extensions(app: &App, frame: &mut Frame<'_>, area: Rect) {
         ],
         cells: &|extension: &ExtensionInfo| {
             let (color, about) = match &extension.state {
-                ExtState::Active => (Color::Green, &extension.description),
-                ExtState::Disabled => (Color::DarkGray, &extension.description),
-                ExtState::Failed(error) => (Color::Red, error),
+                ExtState::Active => (theme::green(), &extension.description),
+                ExtState::Disabled => (theme::gray(), &extension.description),
+                ExtState::Failed(error) => (theme::red(), error),
             };
             vec![
                 Cell::from(extension.name.clone()),
@@ -371,19 +372,19 @@ pub(super) fn machines(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 .style(Style::new().fg(color))
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true })
-                .block(Block::bordered().title(" Machines ")),
+                .block(theme::panel().title(" Machines ")),
             area,
         );
     };
     match state.machines() {
-        None => message("Listing the Podman machines…".to_owned(), Color::Reset),
+        None => message("Listing the Podman machines…".to_owned(), theme::text()),
         Some(Err(error)) if !machines_supported() => message(
             format!("Podman runs natively on this system, so it has no machines. ({error})"),
-            Color::Reset,
+            theme::text(),
         ),
         Some(Err(error)) => message(
             format!("{error}\n\nn: create a machine   R: try again"),
-            Color::Red,
+            theme::red(),
         ),
         Some(Ok(machines)) => {
             let spec = Spec {
@@ -402,11 +403,11 @@ pub(super) fn machines(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 ],
                 cells: &|machine: &Machine| {
                     let style = if machine.running {
-                        Style::new().fg(Color::Green)
+                        Style::new().fg(theme::green())
                     } else if machine.starting {
-                        Style::new().fg(Color::Yellow)
+                        Style::new().fg(theme::amber())
                     } else {
-                        Style::new().fg(Color::DarkGray)
+                        Style::new().fg(theme::gray())
                     };
                     vec![
                         Cell::from(if machine.default { "*" } else { "" }),
@@ -439,13 +440,13 @@ pub(super) fn quadlets(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 .style(Style::new().fg(color))
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true })
-                .block(Block::bordered().title(" Quadlets ")),
+                .block(theme::panel().title(" Quadlets ")),
             area,
         );
     };
     match state.loaded() {
-        None => message("Listing the quadlets…".to_owned(), Color::Reset),
-        Some(Err(error)) => message(format!("{error}\n\nR: try again"), Color::Red),
+        None => message("Listing the quadlets…".to_owned(), theme::text()),
+        Some(Err(error)) => message(format!("{error}\n\nR: try again"), theme::red()),
         Some(Ok(found)) => {
             let title = format!("Quadlets on {}", found.place);
             let spec = Spec {
@@ -462,11 +463,11 @@ pub(super) fn quadlets(app: &App, frame: &mut Frame<'_>, area: Rect) {
                 ],
                 cells: &|quadlet: &Quadlet| {
                     let style = if quadlet.is_active() {
-                        Style::new().fg(Color::Green)
+                        Style::new().fg(theme::green())
                     } else if quadlet.is_failed() {
-                        Style::new().fg(Color::Red)
+                        Style::new().fg(theme::red())
                     } else {
-                        Style::new().fg(Color::DarkGray)
+                        Style::new().fg(theme::gray())
                     };
                     vec![
                         Cell::from(quadlet.name.clone()),

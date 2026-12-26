@@ -2,11 +2,12 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::picker::{Item, Picker, key_name};
+use crate::theme;
 
 /// The most rows and columns it takes.
 const MAX_ROWS: usize = 24;
@@ -27,9 +28,9 @@ pub(super) fn render(picker: &Picker, frame: &mut Frame<'_>, area: Rect) {
     let [place] = Layout::horizontal([Constraint::Length(MAX_WIDTH.min(area.width))])
         .flex(Flex::Center)
         .areas(row);
-    let block = Block::bordered()
+    let block = theme::panel()
         .title(format!(" {} ", picker.title()))
-        .border_style(Style::new().fg(Color::Cyan));
+        .border_style(Style::new().fg(theme::accent_text()));
     let inner = block.inner(place);
     let room = usize::from(inner.height).saturating_sub(filter_rows);
     // Scroll just far enough that the highlighted item is in view.
@@ -41,7 +42,7 @@ pub(super) fn render(picker: &Picker, frame: &mut Frame<'_>, area: Rect) {
     let mut lines: Vec<Line<'_>> = Vec::new();
     if !picker.is_menu() {
         lines.push(Line::from(vec![
-            Span::styled("› ", Style::new().fg(Color::Cyan)),
+            Span::styled("› ", Style::new().fg(theme::accent_text())),
             Span::raw(format!("{}█", picker.filter())),
         ]));
     }
@@ -55,8 +56,8 @@ pub(super) fn render(picker: &Picker, frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Paragraph::new(lines).block(block), place);
 }
 
-const fn dim() -> Style {
-    Style::new().add_modifier(Modifier::DIM)
+fn dim() -> Style {
+    theme::quiet()
 }
 
 fn line<'a>(item: &'a Item, picker: &Picker, selected: bool, width: u16) -> Line<'a> {
@@ -64,7 +65,7 @@ fn line<'a>(item: &'a Item, picker: &Picker, selected: bool, width: u16) -> Line
     if picker.is_menu() {
         spans.push(Span::styled(
             format!("{:<6}", item.key.map(key_name).unwrap_or_default()),
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            theme::heading(),
         ));
     }
     spans.push(Span::raw(item.label.as_str()));
@@ -74,9 +75,16 @@ fn line<'a>(item: &'a Item, picker: &Picker, selected: bool, width: u16) -> Line
         let note: String = item.note.chars().take(room).collect();
         spans.push(Span::styled(format!("  {note}"), dim()));
     }
+    if selected {
+        // The whole row is marked, not only its text.
+        let used: usize = spans.iter().map(Span::width).sum();
+        spans.push(Span::raw(
+            " ".repeat(usize::from(width).saturating_sub(used)),
+        ));
+    }
     let line = Line::from(spans);
     if selected {
-        line.style(Style::new().add_modifier(Modifier::REVERSED))
+        line.style(theme::selected())
     } else {
         line
     }

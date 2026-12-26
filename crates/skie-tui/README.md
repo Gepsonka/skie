@@ -151,6 +151,16 @@ A test against a real Podman is opt-in: `cargo test -p skie-tui --test live -- -
 Stray prints would corrupt the screen, so `print_stdout` is flagged outside tests, as are
 panicking constructs (`unwrap`, `expect`, `panic!`, indexing).
 
+## Colours
+
+The terminal app wears the desktop app's colours, and follows the same **Appearance** setting
+(Settings page, `e`): System, Light, Dark or Pastel neon. *System* asks the desktop whether it is
+dark when the app starts, and takes the dark colours where nobody can tell, such as on a server.
+
+Terminals that show any colour (they set `COLORTERM=truecolor`, or are known to) get the exact
+ones, others the nearest of 256 or their own 16. With `NO_COLOR` set there are none, and bold and
+reversed text mark what matters.
+
 ## Updates
 
 A release has one archive per platform, `skie-tui-<version>-<target>.tar.gz` (`.zip` on

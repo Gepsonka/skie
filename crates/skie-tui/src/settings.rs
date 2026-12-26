@@ -25,16 +25,19 @@ pub struct Settings {
     pub no_proxy: String,
     /// The page to start on, by its slug; empty for Containers.
     pub startup_page: String,
+    /// The colours: `system`, `light`, `dark` or `pastel-neon`; empty for `system`.
+    pub appearance: String,
 }
 
 /// Where each setting is in the file.
-const KEYS: [&[&str]; 6] = [
+const KEYS: [&[&str]; 7] = [
     &["podman_path"],
     &["socket_path"],
     &["proxy", "http"],
     &["proxy", "https"],
     &["proxy", "no_proxy"],
     &["startup_page"],
+    &["appearance"],
 ];
 
 impl Settings {
@@ -48,7 +51,7 @@ impl Settings {
         Some(folder.join("settings.json"))
     }
 
-    const fn values_mut(&mut self) -> [&mut String; 6] {
+    const fn values_mut(&mut self) -> [&mut String; 7] {
         [
             &mut self.podman_path,
             &mut self.socket_path,
@@ -56,6 +59,7 @@ impl Settings {
             &mut self.https_proxy,
             &mut self.no_proxy,
             &mut self.startup_page,
+            &mut self.appearance,
         ]
     }
 

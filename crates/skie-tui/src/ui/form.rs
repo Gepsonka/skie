@@ -2,17 +2,18 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::form::{Field, FieldKind, Form};
+use crate::theme;
 
 /// Width reserved for the label column.
 const LABEL_WIDTH: usize = 30;
 
 pub(super) fn render(form: &Form, frame: &mut Frame<'_>, area: Rect) {
-    let block = Block::bordered().title(format!(" {} ", form.title()));
+    let block = theme::panel().title(format!(" {} ", form.title()));
     let inner = block.inner(area);
     let rows = usize::from(inner.height);
     let error_rows = usize::from(form.error().is_some());
@@ -35,7 +36,10 @@ pub(super) fn render(form: &Form, frame: &mut Frame<'_>, area: Rect) {
         while lines.len() < field_rows {
             lines.push(Line::raw(""));
         }
-        lines.push(Line::styled(error.to_owned(), Style::new().fg(Color::Red)));
+        lines.push(Line::styled(
+            error.to_owned(),
+            Style::new().fg(theme::red()),
+        ));
     }
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
@@ -43,7 +47,7 @@ pub(super) fn render(form: &Form, frame: &mut Frame<'_>, area: Rect) {
 fn field_line(field: &Field, focused: bool, value_width: usize) -> Line<'static> {
     let marker = if focused { "▶ " } else { "  " };
     let label_style = if focused {
-        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        theme::heading()
     } else {
         Style::new()
     };
@@ -52,15 +56,13 @@ fn field_line(field: &Field, focused: bool, value_width: usize) -> Line<'static>
         label_style,
     );
     let value = match field.kind {
-        FieldKind::Toggle => Span::raw(if field.on { "[x]" } else { "[ ]" }),
+        FieldKind::Toggle if field.on => Span::styled("[x]", Style::new().fg(theme::green())),
+        FieldKind::Toggle => Span::raw("[ ]"),
         FieldKind::Choice(_) => Span::raw(format!("‹ {} ›", field.text)),
         FieldKind::Text | FieldKind::Path | FieldKind::Hidden
             if field.text.is_empty() && !focused =>
         {
-            Span::styled(
-                clip_start(field.hint, value_width),
-                Style::new().add_modifier(Modifier::DIM),
-            )
+            Span::styled(clip_start(field.hint, value_width), theme::quiet())
         }
         FieldKind::Text | FieldKind::Path | FieldKind::Hidden => {
             let shown = if field.kind == FieldKind::Hidden {
@@ -77,7 +79,7 @@ fn field_line(field: &Field, focused: bool, value_width: usize) -> Line<'static>
                     if field.text.is_empty() {
                         Span::styled(
                             format!(" {}", clip_start(field.hint, value_width.saturating_sub(2))),
-                            Style::new().add_modifier(Modifier::DIM),
+                            theme::quiet(),
                         )
                     } else {
                         Span::raw(after)
@@ -90,7 +92,7 @@ fn field_line(field: &Field, focused: bool, value_width: usize) -> Line<'static>
     let hint = if focused && !field.kind.is_typed() && !field.hint.is_empty() {
         Span::styled(
             format!(" {}", clip_start(field.hint, value_width.saturating_sub(1))),
-            Style::new().add_modifier(Modifier::DIM),
+            theme::quiet(),
         )
     } else {
         Span::raw("")
@@ -116,7 +118,7 @@ fn around(text: &str, cursor: usize, width: usize) -> (String, String, String) {
 /// The key hint line for `form`.
 pub(super) fn help(form: &Form) -> String {
     format!(
-        " Enter: {}   Tab/↓ next   Shift-Tab/↑ back   Space: change   → complete   Esc: cancel ",
+        " Enter: {}   Tab/↓: next   Shift-Tab/↑: back   Space: change   →: complete   Esc: cancel ",
         form.submit_label().to_lowercase()
     )
 }

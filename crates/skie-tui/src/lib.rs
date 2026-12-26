@@ -70,6 +70,7 @@ pub mod registries;
 pub mod secrets;
 pub mod settings;
 pub mod tasks;
+pub mod theme;
 pub mod trouble;
 pub mod ui;
 pub mod update;

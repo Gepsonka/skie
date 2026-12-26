@@ -7,6 +7,7 @@ use skie_podman::Prune;
 use super::{ActiveForm, App, Pending, Question, Then};
 use crate::cluster_worker::ClusterCommand;
 use crate::detail::{Detail, DetailKey, Tab};
+use crate::theme;
 use skie_podman::SshConnection;
 
 use crate::engine::{Command, Connection, MachineCommand, Resource};
@@ -1009,6 +1010,9 @@ impl App {
             return;
         }
         new.apply();
+        if old.appearance != new.appearance {
+            theme::set_palette(theme::for_appearance(&new.appearance));
+        }
         let reconnect = old.socket_path != new.socket_path || old.podman_path != new.podman_path;
         let socket = new.socket();
         if reconnect {
