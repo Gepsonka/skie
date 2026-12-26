@@ -1,6 +1,6 @@
 //! What images, containers and volumes take up on disk (`podman system df`).
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use serde::Deserialize;
 
@@ -14,7 +14,7 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Sizes in bytes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiskUsage {
     pub images: u64,
     /// What removing the images no container uses would free. Parts they share with other images
@@ -24,6 +24,8 @@ pub struct DiskUsage {
     pub containers: u64,
     pub volumes: u64,
     pub unused_volumes: u64,
+    /// Each volume by name. One whose size Podman does not know is missing.
+    pub volume_sizes: BTreeMap<String, u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -56,6 +58,7 @@ struct RawContainer {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawVolume {
+    volume_name: String,
     size: i64,
     reclaimable_size: i64,
 }
@@ -83,6 +86,11 @@ impl From<RawUsage> for DiskUsage {
             containers: sum(raw.containers.iter().map(|c| c.written)),
             volumes: sum(raw.volumes.iter().map(|v| v.size)),
             unused_volumes: sum(raw.volumes.iter().map(|v| v.reclaimable_size)),
+            volume_sizes: raw
+                .volumes
+                .into_iter()
+                .filter_map(|v| Some((v.volume_name, u64::try_from(v.size).ok()?)))
+                .collect(),
         }
     }
 }
@@ -132,7 +140,7 @@ mod tests {
             r#"{"ImagesSize":100,
                 "Images":[{"Size":70,"UniqueSize":60,"Containers":1},{"Size":40,"UniqueSize":30,"Containers":0}],
                 "Containers":[{"RWSize":5,"Size":75},{"RWSize":-1}],
-                "Volumes":[{"Size":8,"ReclaimableSize":0},{"Size":2,"ReclaimableSize":2}]}"#,
+                "Volumes":[{"VolumeName":"db","Size":8,"ReclaimableSize":0},{"VolumeName":"old","Size":2,"ReclaimableSize":2},{"VolumeName":"nfs","Size":-1}]}"#,
         );
         let expected = DiskUsage {
             images: 100,
@@ -140,6 +148,7 @@ mod tests {
             containers: 5,
             volumes: 10,
             unused_volumes: 2,
+            volume_sizes: [("db".to_owned(), 8), ("old".to_owned(), 2)].into(),
         };
         assert_eq!(used, expected);
         // With no image in use, shared parts would go too.

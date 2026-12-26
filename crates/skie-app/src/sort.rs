@@ -3,7 +3,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
 };
 
 use skie_podman::models::{Container, ContainerState, Image, Network, Pod, Volume, parse_rfc3339};
@@ -189,7 +189,9 @@ pub fn sort_pods(items: &mut [&Pod], sort: Sort) {
     );
 }
 
-pub fn sort_volumes(items: &mut [&Volume], sort: Sort) {
+/// `sizes` by volume name; volumes without one count as smaller than any other.
+pub fn sort_volumes(items: &mut [&Volume], sizes: Option<&BTreeMap<String, u64>>, sort: Sort) {
+    let size = |v: &Volume| sizes.and_then(|s| s.get(&v.name));
     apply(
         items,
         sort,
@@ -199,6 +201,7 @@ pub fn sort_volumes(items: &mut [&Volume], sort: Sort) {
                 parse_rfc3339(&a.created_at).unwrap_or(0),
                 parse_rfc3339(&b.created_at).unwrap_or(0),
             ),
+            SortKey::Size => size(a).cmp(&size(b)),
             _ => lower(&a.name).cmp(&lower(&b.name)),
         },
     );
@@ -458,14 +461,17 @@ mod tests {
             vol("new", "2026-01-01T00:00:00Z"),
         ];
         let mut v: Vec<&Volume> = vols.iter().collect();
-        sort_volumes(&mut v, Sort::new(SortKey::Age));
+        sort_volumes(&mut v, None, Sort::new(SortKey::Age));
         assert_eq!(v[0].name, "new");
-        sort_volumes(&mut v, Sort::new(SortKey::Name));
+        sort_volumes(&mut v, None, Sort::new(SortKey::Name));
         assert_eq!(v[0].name, "new");
-        // Unsupported keys (size) fall back to name order (size starts descending) rather than
-        // panicking.
-        sort_volumes(&mut v, Sort::new(SortKey::Size));
+        // Largest first, and one that could not be measured last.
+        let sizes = BTreeMap::from([("old".to_owned(), 0)]);
+        sort_volumes(&mut v, Some(&sizes), Sort::new(SortKey::Size));
         assert_eq!(v[0].name, "old");
+        // Not measured yet: by name.
+        sort_volumes(&mut v, None, Sort::new(SortKey::Size));
+        assert_eq!(v[0].name, "new");
 
         let net = |n: &str, at: &str| Network {
             name: n.into(),

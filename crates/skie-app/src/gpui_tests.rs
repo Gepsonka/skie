@@ -2751,6 +2751,40 @@ async fn disk_usage_is_measured_when_asked(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn volume_sizes_are_measured_when_asked(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/volumes/json",
+        200,
+        r#"[{"Name":"db","Driver":"local"},{"Name":"new","Driver":"local"}]"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Volumes));
+    wait_for_element(cx, &mut vcx, "measure-volumes");
+    let text = |vcx: &VisualTestContext, name: &str| {
+        h.skie.read_with(vcx, |s, _| s.volume_size_text(name))
+    };
+    assert_eq!(text(&vcx, "db"), "—");
+
+    // Podman can fail at this, which must not look like "nothing measured yet".
+    fake.route("GET", "/libpod/system/df", 500, r#"{"message":"no"}"#);
+    click(&mut vcx, "measure-volumes");
+    wait_for_element(cx, &mut vcx, "measure-error");
+
+    fake.route(
+        "GET",
+        "/libpod/system/df",
+        200,
+        r#"{"Volumes":[{"VolumeName":"db","Size":2048,"ReclaimableSize":0}]}"#,
+    );
+    click(&mut vcx, "measure-volumes");
+    wait_until(cx, "the size", |_| text(&vcx, "db") != "—");
+    assert_eq!(text(&vcx, "db"), crate::fmt::bytes(2048));
+    assert_eq!(text(&vcx, "new"), "—", "created after measuring");
+}
+
 // ---- Pause and kill --------------------------------------------------------------------------
 
 #[gpui::test]

@@ -621,6 +621,10 @@ fn containers_are_renamed_listed_measured_and_committed() {
             assert!(usage.containers >= 3 << 20, "{usage:?}");
             assert!(usage.images > 0 && usage.unused_images <= usage.images);
             assert!(usage.unused_volumes <= usage.volumes);
+            assert_eq!(usage.volume_sizes.values().sum::<u64>(), usage.volumes);
+            for volume in c.volumes().unwrap() {
+                assert!(usage.volume_sizes.contains_key(&volume.name), "{usage:?}");
+            }
         }
         // This machine may have a pod from before its last boot.
         Err(e) => assert!(e.to_string().contains("Creating any pod"), "{e}"),

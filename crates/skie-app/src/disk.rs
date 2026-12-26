@@ -1,5 +1,7 @@
 //! The dashboard's Disk card.
 
+use std::collections::BTreeMap;
+
 use gpui::{ClickEvent, Context, Div, FontWeight, div, prelude::*};
 use skie_podman::DiskUsage;
 
@@ -28,14 +30,54 @@ fn row(name: &str, value: String) -> Div {
 }
 
 impl Skie {
-    pub fn disk_card(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
-        let store = &engine.snapshot.info.store;
+    /// Measures what everything takes up. Podman reads every file for it, so only when asked.
+    /// `labels` are for the first time and for later ones.
+    pub fn measure_button(
+        &self,
+        id: &'static str,
+        labels: [&'static str; 2],
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement + use<> {
         let loading = self.res.disk_loading;
+        let [first, again] = labels;
         let label = match (loading, &self.res.disk) {
             (true, _) => "Measuring…",
-            (false, None) => "Measure",
-            (false, Some(_)) => "Measure again",
+            (false, None) => first,
+            (false, Some(_)) => again,
         };
+        button(id, label, Kind::Subtle, loading).on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.res.disk_loading = true;
+                this.load(
+                    cx,
+                    |c| c.disk_usage(),
+                    |r, v| {
+                        r.disk = Some(v);
+                        r.disk_loading = false;
+                    },
+                );
+                cx.notify();
+            },
+        ))
+    }
+
+    /// The size of each volume, as far as it has been measured.
+    pub fn volume_sizes(&self) -> Option<&BTreeMap<String, u64>> {
+        self.disk_usage().map(|usage| &usage.volume_sizes)
+    }
+
+    fn disk_usage(&self) -> Option<&DiskUsage> {
+        self.res.disk.as_ref()?.as_ref().ok()
+    }
+
+    pub fn volume_size_text(&self, name: &str) -> String {
+        self.volume_sizes()
+            .and_then(|sizes| sizes.get(name))
+            .map_or_else(|| "—".to_owned(), |size| fmt::bytes(*size))
+    }
+
+    pub fn disk_card(&self, engine: &Engine, cx: &Context<'_, Self>) -> Div {
+        let store = &engine.snapshot.info.store;
         card()
             .child(
                 div()
@@ -44,20 +86,7 @@ impl Skie {
                     .justify_between()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Disk"))
                     .child(
-                        button("disk-measure", label, Kind::Subtle, loading).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.res.disk_loading = true;
-                                this.load(
-                                    cx,
-                                    |c| c.disk_usage(),
-                                    |r, v| {
-                                        r.disk = Some(v);
-                                        r.disk_loading = false;
-                                    },
-                                );
-                                cx.notify();
-                            },
-                        )),
+                        self.measure_button("disk-measure", ["Measure", "Measure again"], cx),
                     ),
             )
             // Missing from old versions of Podman.
@@ -71,27 +100,37 @@ impl Skie {
                     ),
                 ))
             })
-            .children(self.res.disk.as_ref().map(measured))
+            .children(measure_error(self.res.disk.as_ref()))
+            .children(self.disk_usage().map(measured))
     }
 }
 
-fn measured(result: &Result<DiskUsage, String>) -> Div {
-    match result {
-        Err(e) => div().text_sm().text_color(theme::red()).child(format!(
-            "Couldn't measure images, containers and volumes: {e}"
-        )),
-        Ok(usage) => div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(row(
-                "Images",
-                with_unused(usage.images, usage.unused_images),
-            ))
-            .child(row("Written by containers", fmt::bytes(usage.containers)))
-            .child(row(
-                "Volumes",
-                with_unused(usage.volumes, usage.unused_volumes),
+/// Why there are no sizes, if measuring failed.
+pub fn measure_error(result: Option<&Result<DiskUsage, String>>) -> Option<Div> {
+    let error = result?.as_ref().err()?;
+    Some(
+        div()
+            .debug_selector(|| "measure-error".into())
+            .text_sm()
+            .text_color(theme::red())
+            .child(format!(
+                "Couldn't measure images, containers and volumes: {error}"
             )),
-    }
+    )
+}
+
+fn measured(usage: &DiskUsage) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(row(
+            "Images",
+            with_unused(usage.images, usage.unused_images),
+        ))
+        .child(row("Written by containers", fmt::bytes(usage.containers)))
+        .child(row(
+            "Volumes",
+            with_unused(usage.volumes, usage.unused_volumes),
+        ))
 }
