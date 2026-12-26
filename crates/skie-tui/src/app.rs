@@ -1784,7 +1784,7 @@ mod tests {
     fn an_extension_s_words_are_not_lost_when_its_command_ends() {
         let (mut app, _inbox) = app();
         app.handle_msg(Msg::Extensions(vec![crate::extensions::sample()]));
-        type_in(&mut app, ":extens");
+        type_in(&mut app, ":extension");
         app.handle_key(press(KeyCode::Enter));
         assert_eq!(app.page(), Page::Extensions);
         app.handle_key(press(KeyCode::Enter));
