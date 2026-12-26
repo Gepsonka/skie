@@ -409,6 +409,8 @@ fn containers_can_read_secrets() {
             &RunSpec {
                 image: "alpine:3.20".into(),
                 name: "skie-test-solo".into(),
+                // Not root, which could read the file whatever its permissions.
+                user: "1000".into(),
                 command: vec![
                     "sh".into(),
                     "-c".into(),
@@ -536,6 +538,27 @@ fn multi_platform_images_are_built_rebuilt_and_removed() {
     assert_ne!(lists[0], lists[1]);
     c.remove_image(&lists[1], false).unwrap();
     assert!(!c.is_multi_platform(name));
+
+    // Deleting a list leaves the images in it alone, also one that has a name of its own.
+    let part = "localhost/skie-test-part:1";
+    let spec = BuildSpec {
+        context: dir.clone(),
+        tags: vec![part.into()],
+        ..Default::default()
+    };
+    c.build_image(&spec, |_| {}).unwrap();
+    let status = std::process::Command::new("podman")
+        .args(["manifest", "create", name])
+        .arg(format!("containers-storage:{part}"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let images = c.images().unwrap();
+    let list = images.iter().find(|i| i.repo_tags == [name]).unwrap();
+    c.remove_image(&list.id, false).unwrap();
+    assert!(!c.is_multi_platform(name));
+    assert!(c.images().unwrap().iter().any(|i| i.repo_tags == [part]));
+    c.remove_image(part, true).unwrap();
 
     // What is left is what this test made: the images in the lists, and the first list.
     for id in untagged().difference(&before) {

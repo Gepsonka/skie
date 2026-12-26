@@ -210,17 +210,17 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
     /// status.
     pub fn remove_image(&self, id: &str, force: bool) -> Result<()> {
-        let removed = self
-            .send(
-                "DELETE",
-                &format!("/libpod/images/{id}?force={force}"),
-                None,
-            )
-            .map(|_| ());
-        if removed.is_err() && self.is_multi_platform(id) {
+        // Asked to delete a list, the image endpoint deletes the image in it for this machine's
+        // platform, even one with a name of its own.
+        if self.check_multi_platform(id)? {
             return self.remove_list(id);
         }
-        removed
+        self.send(
+            "DELETE",
+            &format!("/libpod/images/{id}?force={force}"),
+            None,
+        )
+        .map(|_| ())
     }
 
     /// Removes a volume (`force` as in `podman volume rm --force`).

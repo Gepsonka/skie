@@ -264,7 +264,8 @@ impl RunSpec {
             .secrets
             .iter()
             .filter(|s| s.env.is_none())
-            .map(|s| json!({"source": s.name}))
+            // Without a mode the file has no permissions at all; this is what the CLI sets.
+            .map(|s| json!({"source": s.name, "mode": 0o444}))
             .collect();
         if !files.is_empty() {
             m.insert("secrets".into(), Value::Array(files));
@@ -441,7 +442,7 @@ mod tests {
                 "hostname": "box",
                 "dns_server": ["1.1.1.1"],
                 "hostadd": ["db:10.0.0.5"],
-                "secrets": [{"source": "cert"}],
+                "secrets": [{"source": "cert", "mode": 292}],
                 "secret_env": {"TOKEN": "api-token"},
                 "privileged": true,
                 "read_only_filesystem": true,

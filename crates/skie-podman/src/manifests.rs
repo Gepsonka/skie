@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::{
     Client,
     client::{API_PREFIX, url_encode},
-    error::Result,
+    error::{Error, Result},
     transfer::{PushOptions, split_image_name},
 };
 
@@ -42,13 +42,28 @@ struct RawPlatform {
     variant: String,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRemoval {
+    #[serde(rename = "Errors")]
+    errors: Option<Vec<String>>,
+}
+
 impl Client {
     /// Whether this local image (by name or id) is a multi-platform one.
     #[must_use]
     pub fn is_multi_platform(&self, image: &str) -> bool {
+        self.check_multi_platform(image).unwrap_or(false)
+    }
+
+    /// Like `is_multi_platform`, but an error if Podman did not answer.
+    pub(crate) fn check_multi_platform(&self, image: &str) -> Result<bool> {
         // 204 for a list, 404 for nothing, and 500 for an ordinary image.
-        self.send("GET", &format!("{}/exists", list_path(image)), None)
-            .is_ok()
+        match self.send("GET", &format!("{}/exists", list_path(image)), None) {
+            Ok(_) => Ok(true),
+            Err(Error::Api { .. }) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// The list itself, as indented JSON. (Inspecting it as an image describes the image for this
@@ -89,14 +104,24 @@ impl Client {
 
     /// Removes a list, or only this name of it when it has others. The images in it stay.
     pub(crate) fn remove_list(&self, image: &str) -> Result<()> {
-        self.send("DELETE", &list_path(image), None).map(|_| ())
+        let answer = self.send("DELETE", &list_path(image), None)?;
+        // Some versions of Podman answer 200 and put the failure in the body.
+        let report: RawRemoval = serde_json::from_slice(&answer.body).unwrap_or_default();
+        let errors = report.errors.unwrap_or_default();
+        if errors.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Api {
+            status: answer.status,
+            message: errors.join("; "),
+        })
     }
 
     /// Gives the list built as `temporary` its real names, which move there from whatever had
     /// them, and drops the temporary one.
     pub(crate) fn name_list(&self, temporary: &str, names: &[String]) -> Result<()> {
         for name in names {
-            let (repo, tag) = split_image_name(name).map_err(crate::Error::Invalid)?;
+            let (repo, tag) = split_image_name(name).map_err(Error::Invalid)?;
             self.tag_image(temporary, &repo, &tag)?;
         }
         self.remove_list(temporary)
@@ -154,6 +179,22 @@ mod tests {
         assert!(client.platforms("x").unwrap().is_empty());
         let requests = server.join().unwrap();
         assert!(requests[0].starts_with("GET /v5.0.0/libpod/manifests/localhost/app:1/json "));
+    }
+
+    #[test]
+    fn deleting_a_list_never_asks_for_the_image_in_it() {
+        let failed = r#"{"Errors":["more than one tag"],"ExitCode":125}"#;
+        let (client, server) = serve(
+            "delete-list",
+            vec![ok(""), ok(r#"{"Errors":[]}"#), ok(""), ok(failed)],
+        );
+        client.remove_image("abc", false).unwrap();
+        let error = client.remove_image("abc", false).unwrap_err();
+        assert!(error.to_string().contains("more than one tag"), "{error}");
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /v5.0.0/libpod/manifests/abc/exists "));
+        assert!(requests[1].starts_with("DELETE /v5.0.0/libpod/manifests/abc "));
+        assert!(!requests.iter().any(|r| r.contains("/libpod/images/")));
     }
 
     #[test]

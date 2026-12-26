@@ -159,6 +159,11 @@ impl Skie {
             };
             this.update(cx, |this, cx| {
                 let title = format!("{title} to {}", file_name(&path));
+                // Something else may have started while the dialog was open.
+                if keys.iter().any(|k| this.engine.read(cx).is_busy(k)) {
+                    let error = "Nothing was saved: something else is still being done with it. Try again in a moment.";
+                    return this.toast_error(error, cx);
+                }
                 this.engine.update(cx, |e, cx| {
                     e.run_task(title, keys, cx, move |c| write(&c, &path).map(|_| ()));
                 });

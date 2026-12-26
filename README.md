@@ -79,7 +79,7 @@ Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|t
 
 A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too.
 
-**Secrets** keeps passwords, tokens and keys out of images and container settings. Create one from a typed value or a file, then name it in the run form under More options: `NAME` gives the container the file `/run/secrets/NAME`, `VARIABLE=NAME` an environment variable. Values cannot be shown again, only replaced, and containers that already exist keep the old one.
+**Secrets** keeps passwords, tokens and keys out of images and container settings. Create one from a typed value or a file, then name it in the run form under More options: `NAME` gives the container the file `/run/secrets/NAME`, `VARIABLE=NAME` an environment variable. Values cannot be shown again, only replaced. Existing containers keep the old value in files and get the new one in variables when they next start; after a secret is deleted, containers with it in a variable cannot start.
 
 ## Image workflows
 
