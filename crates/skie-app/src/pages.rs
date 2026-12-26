@@ -11,12 +11,13 @@ use gpui_component::{
 };
 use skie_podman::{
     Client,
-    models::{Container, ContainerState, Image},
+    models::{Container, Image},
 };
 use skie_terminal::TerminalView;
 
 use crate::{
     app::{DetailTab, Page, Route, Skie},
+    connections::{container_badge, port_links},
     engine::{Connection, Engine},
     fmt,
     image_detail::image_size,
@@ -53,16 +54,6 @@ fn troubleshoot_button(kind: Kind, cx: &Context<'_, Skie>) -> Div {
             |this, _: &ClickEvent, window, cx| this.go(Route::Troubleshooting, window, cx),
         )),
     )
-}
-
-fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
-    match state {
-        ContainerState::Running => (theme::green(), "Running"),
-        ContainerState::Paused => (theme::amber(), "Paused"),
-        ContainerState::Created => (theme::amber(), "Created"),
-        ContainerState::Exited => (theme::gray(), "Exited"),
-        ContainerState::Other => (theme::gray(), "Unknown"),
-    }
 }
 
 /// What the button that gets a container going is called.
@@ -334,14 +325,9 @@ impl Skie {
                     .map(|c| {
                         let key = format!("container:{}", c.id);
                         let busy = engine.is_busy(&key);
-                        let (color, label) = container_badge(c.container_state());
-                        let ports = c
-                            .ports
-                            .iter()
-                            .filter(|p| p.host_port > 0)
-                            .map(|p| format!("{}→{}", p.host_port, p.container_port))
-                            .collect::<Vec<_>>()
-                            .join(", ");
+                        let (color, label) = container_badge(c);
+                        let ports =
+                            port_links(c, |p| format!("{}→{}", p.host_port, p.container_port), cx);
                         let id = c.id.clone();
                         let name = c.name().to_owned();
                         let toggle = {
@@ -414,7 +400,10 @@ impl Skie {
                                     ),
                             ))
                             .child(text_cell(cols[2].1, fmt::short_image(&c.image).to_owned()))
-                            .child(text_cell(cols[3].1, ports))
+                            .child(cell(
+                                cols[3].1,
+                                div().flex().flex_wrap().gap_x_2().children(ports),
+                            ))
                             .child(text_cell(
                                 cols[4].1,
                                 fmt::ago(c.created_unix().unwrap_or(0)),
@@ -554,7 +543,7 @@ impl Skie {
         };
         let key = format!("container:{}", c.id);
         let busy = engine.is_busy(&key);
-        let (_, label) = container_badge(c.container_state());
+        let (_, label) = container_badge(c);
 
         let name = c.name().to_owned();
         let state_buttons = Self::state_buttons(c, &key, busy, cx);
@@ -619,10 +608,9 @@ impl Skie {
         };
         let body = match self.detail.tab {
             DetailTab::Summary => {
-                let ports = c
-                    .ports
-                    .iter()
-                    .map(|p| {
+                let ports = port_links(
+                    c,
+                    |p| {
                         format!(
                             "{}:{} → {}/{}",
                             p.host_ip_or_any(),
@@ -630,23 +618,21 @@ impl Skie {
                             p.container_port,
                             p.protocol
                         )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                    },
+                    cx,
+                );
                 let details = card()
                     .child(kv("State", label))
                     .child(kv("Name", c.name()))
                     .child(kv("ID", c.id.clone()))
                     .child(kv("Image", c.image.clone()))
                     .child(kv("Command", fmt::command_line(&c.command)))
-                    .child(kv(
-                        "Ports",
-                        if ports.is_empty() {
-                            "—".into()
-                        } else {
-                            ports
-                        },
-                    ))
+                    .child(if ports.is_empty() {
+                        kv("Ports", "—")
+                    } else {
+                        kv("Ports", "")
+                            .child(div().flex().flex_1().flex_wrap().gap_x_4().children(ports))
+                    })
                     .child(kv(
                         "Pod",
                         if c.pod_name.is_empty() {
@@ -667,7 +653,8 @@ impl Skie {
                         .overflow_y_scroll()
                         .gap_3()
                         .child(self.container_stats_panel(&c.id, c.is_running(), cx))
-                        .child(details),
+                        .child(details)
+                        .children(self.connection_cards(c, engine, cx)),
                 )
             }
             DetailTab::Logs => self.container_logs(cx),

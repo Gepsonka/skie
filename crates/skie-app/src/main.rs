@@ -18,6 +18,7 @@ mod archives;
 mod assets;
 mod background;
 mod compose;
+mod connections;
 mod container_tools;
 mod disk;
 mod docker;

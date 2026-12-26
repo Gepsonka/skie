@@ -110,6 +110,51 @@ fn network_lifecycle() {
 
 #[test]
 #[ignore = "needs a running Podman"]
+fn containers_change_networks_and_run_their_health_check() {
+    let c = client();
+    let inspect = |id: &str| -> serde_json::Value {
+        serde_json::from_str(&c.inspect_container(id).unwrap()).unwrap()
+    };
+    let networks = |id: &str| -> Vec<String> {
+        let found = skie_podman::Connections::from_inspect(&inspect(id));
+        assert!(found.can_change(), "{}", found.mode);
+        found.networks.into_iter().map(|n| n.network).collect()
+    };
+    let clean = || {
+        let _ = c.remove_container("skie-test-joiner", true);
+        let _ = c.remove_network("skie-test-join", true);
+    };
+    clean();
+    let network = NetworkSpec {
+        name: "skie-test-join".into(),
+        dns_enabled: true,
+        ..Default::default()
+    };
+    c.create_network(&network).unwrap();
+    let spec = RunSpec {
+        image: "alpine:3.20".into(),
+        name: "skie-test-joiner".into(),
+        command: vec!["sleep".into(), "600".into()],
+        ..Default::default()
+    };
+    let id = c.run_container(&spec, true).unwrap();
+    let before = networks(&id);
+    c.connect_network("skie-test-join", &id).unwrap();
+    assert!(networks(&id).contains(&"skie-test-join".to_owned()));
+    let listed = c.containers().unwrap();
+    let listed = listed.iter().find(|c| c.id == id).unwrap();
+    assert!(listed.networks.contains(&"skie-test-join".to_owned()));
+    assert!(c.connect_network("skie-test-join", &id).is_err(), "twice");
+    c.disconnect_network("skie-test-join", &id).unwrap();
+    assert_eq!(networks(&id), before);
+
+    assert_eq!(skie_podman::HealthCheck::from_inspect(&inspect(&id)), None);
+    assert!(c.check_health(&id).is_err(), "it has no health check");
+    clean();
+}
+
+#[test]
+#[ignore = "needs a running Podman"]
 fn volume_lifecycle() {
     let c = client();
     let _cleanup = Cleanup(c.clone());

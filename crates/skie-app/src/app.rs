@@ -19,6 +19,7 @@ use skie_terminal::{Palette as TermPalette, TerminalView};
 
 use crate::{
     background::Core,
+    connections::Seen,
     docker::DockerView,
     engine::{Connection, Engine},
     ext_page::ExtUi,
@@ -177,6 +178,9 @@ pub struct Detail {
     pub logs: LogView,
     pub logs_focus: FocusHandle,
     pub inspect: Option<Result<String, String>>,
+    /// Reading `inspect` again after a change.
+    pub inspect_task: Option<Task<()>>,
+    pub seen: Option<Seen>,
     pub inspect_scroll: ScrollHandle,
     /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
     pub terminal: Option<Entity<TerminalView>>,
@@ -290,6 +294,7 @@ impl Skie {
             cx.observe(&engine, |this, _, cx| {
                 this.setup_engine_changed(cx);
                 this.trouble_engine_changed(cx);
+                this.container_engine_changed(cx);
                 cx.notify();
             }),
             cx.subscribe_in(
@@ -353,6 +358,8 @@ impl Skie {
                 logs: LogView::new(),
                 logs_focus: cx.focus_handle(),
                 inspect: None,
+                inspect_task: None,
+                seen: None,
                 inspect_scroll: ScrollHandle::new(),
                 terminal: None,
                 processes: None,
@@ -546,6 +553,8 @@ impl Skie {
         self.detail.tab = DetailTab::Summary;
         self.detail.logs = LogView::new();
         self.detail.inspect = None;
+        self.detail.inspect_task = None;
+        self.detail.seen = None;
         self.detail.terminal = None;
         self.detail.processes_task = None;
         self.run = None;
@@ -567,6 +576,7 @@ impl Skie {
         self.sync_stats(cx);
         if let Some(id) = container {
             self.watch_container(id, cx);
+            self.container_engine_changed(cx);
         }
         self.enter_resource_route(window, cx);
         if self.route == Route::Setup {

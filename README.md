@@ -83,6 +83,8 @@ When Podman cannot be reached, **Troubleshoot** (also in Settings, the Help menu
 
 A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too. **Rename** changes its name, **Save as image** keeps its files and settings (not its volumes) as a new image, and the **Processes** tab lists what runs in it.
 
+A published port is a link that opens it in the browser, in the list and on the container's page. The page also lists the **networks** the container is in, with its address in each; it can be connected to others and disconnected while it runs, unless it uses the engine's own network or shares its pod's. A container with a **health check** shows Healthy, Unhealthy or Starting instead of Running, and its page says what the check runs, what it last printed and how often it failed; **Check now** runs it.
+
 The dashboard's **Disk** card shows how full the engine's disk is. **Measure** adds what images, containers and volumes take up, and how much of that nothing uses.
 
 **Secrets** keeps passwords, tokens and keys out of images and container settings. Create one from a typed value or a file, then name it in the run form under More options: `NAME` gives the container the file `/run/secrets/NAME`, `VARIABLE=NAME` an environment variable. Values cannot be shown again, only replaced. Existing containers keep the old value in files and get the new one in variables when they next start; after a secret is deleted, containers with it in a variable cannot start.

@@ -2696,6 +2696,92 @@ fn type_name(h: &Harness, vcx: &mut VisualTestContext, name: &str) {
     });
 }
 
+const WEB_IN_BRIDGE: &str = r#"{"HostConfig":{"NetworkMode":"bridge"},
+    "Config":{"Healthcheck":{"Test":["CMD-SHELL","curl -f localhost"]}},
+    "State":{"Health":{"Status":"unhealthy","FailingStreak":2,"Log":[{"Output":"refused"}]}},
+    "NetworkSettings":{"Networks":{"front":{"IPAddress":"10.89.0.2"}}}}"#;
+
+/// The web container, publishing port 8080, with this health and in these networks.
+fn web_with(status: &str, networks: &str) -> String {
+    format!(
+        r#"[{{"Id":"{WEB}","Names":["web"],"Image":"nginx","State":"running","Status":"{status}","Networks":[{networks}],
+            "Ports":[{{"host_ip":"","container_port":80,"host_port":8080,"range":1,"protocol":"tcp"}}]}}]"#
+    )
+}
+
+#[gpui::test]
+async fn a_containers_networks_can_be_changed_and_its_health_checked(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let inspect = format!("/libpod/containers/{WEB}/json");
+    fake.route("GET", &inspect, 200, WEB_IN_BRIDGE);
+    fake.route(
+        "GET",
+        "/libpod/containers/json",
+        200,
+        &web_with("unhealthy", r#""front""#),
+    );
+    fake.route(
+        "GET",
+        "/libpod/networks/json",
+        200,
+        r#"[{"name":"front","driver":"bridge"},{"name":"back","driver":"bridge"}]"#,
+    );
+    let health = format!("/libpod/containers/{WEB}/healthcheck");
+    fake.route("GET", &health, 200, r#"{"Status":"healthy"}"#);
+    fake.route("POST", "/libpod/networks/back/connect", 200, "OK");
+    fake.route("POST", "/libpod/networks/front/disconnect", 200, "OK");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "net-join-back");
+    assert!(vcx.debug_bounds("net-join-front").is_none());
+
+    click(&mut vcx, "health-check");
+    wait_until(cx, "the health check", |cx| {
+        let notice = h.skie.read_with(cx, |s, _| s.res.notice.clone());
+        notice.is_some_and(|n| n.contains("healthy"))
+    });
+
+    // Podman's own list says what changed, and the details are read again.
+    fake.route(
+        "GET",
+        &inspect,
+        200,
+        &WEB_IN_BRIDGE.replace("\"front\"", "\"back\""),
+    );
+    vcx.run_until_parked();
+    click(&mut vcx, "net-join-back");
+    wait_until(cx, "the network to be joined", |_| {
+        fake.saw("POST /libpod/networks/back/connect")
+    });
+    let body = fake.body_of("POST /libpod/networks/back/connect");
+    assert_eq!(body, Some(format!(r#"{{"container":"{WEB}"}}"#)));
+    wait_for_element(cx, &mut vcx, "net-leave-back");
+
+    click(&mut vcx, "port-8080");
+    assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:8080"));
+}
+
+#[gpui::test]
+async fn an_open_container_page_follows_changes_made_elsewhere(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let inspect = format!("/libpod/containers/{WEB}/json");
+    fake.route("GET", &inspect, 200, WEB_IN_BRIDGE);
+    let list = "/libpod/containers/json";
+    fake.route("GET", list, 200, &web_with("healthy", r#""front""#));
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "net-leave-front");
+
+    fake.route("GET", list, 200, &web_with("healthy", ""));
+    let host = WEB_IN_BRIDGE.replace("\"bridge\"", "\"host\"");
+    fake.route("GET", &inspect, 200, &host);
+    h.engine.update(&mut vcx, crate::engine::Engine::refresh);
+    wait_until(cx, "the details to be read again", |cx| {
+        let shown = h.skie.read_with(cx, |s, _| s.detail.inspect.clone());
+        shown.is_some_and(|r| r.is_ok_and(|text| text.contains("\"host\"")))
+    });
+}
+
 #[gpui::test]
 async fn a_container_can_be_renamed_and_saved_as_an_image(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();

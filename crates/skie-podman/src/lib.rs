@@ -5,6 +5,7 @@ mod body_stream;
 mod build;
 mod client;
 pub mod compose;
+mod connections;
 mod container_tools;
 pub mod diagnostics;
 mod disk;
@@ -44,6 +45,7 @@ pub fn home_dir() -> Option<std::path::PathBuf> {
 
 pub use build::{BuildLine, BuildOutcome, BuildSpec, IgnoreRules, parse_build_line};
 pub use client::{Client, qualify_image_ref};
+pub use connections::{Connection, Connections, HealthCheck};
 pub use container_tools::Processes;
 pub use disk::DiskUsage;
 pub use error::{Error, Result};

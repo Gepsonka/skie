@@ -46,6 +46,7 @@ pub struct Container {
     #[serde(deserialize_with = "nullable")]
     pub command: Vec<String>,
     pub state: String,
+    /// What its health check says; empty without one. Outdated once it has stopped.
     pub status: String,
     /// RFC 3339 timestamp; see [`Container::created_unix`].
     pub created: String,
@@ -53,6 +54,9 @@ pub struct Container {
     pub started_at: i64,
     #[serde(deserialize_with = "nullable")]
     pub ports: Vec<PortMapping>,
+    /// The networks it is in, by name.
+    #[serde(deserialize_with = "nullable")]
+    pub networks: Vec<String>,
     pub pod: String,
     pub pod_name: String,
     #[serde(deserialize_with = "nullable")]
