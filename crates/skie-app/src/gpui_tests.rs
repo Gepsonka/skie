@@ -1486,7 +1486,7 @@ async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("kubectl");
-    let script = "#!/bin/sh\necho \"$@\" | cut -c1-70\nread line\necho \"got $line\"\nexit 5\n";
+    let script = "#!/bin/sh\necho \"$@\" | cut -c1-85\nread line\necho \"got $line\"\nexit 5\n";
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1506,7 +1506,7 @@ async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
     wait_until(cx, "kubectl to start", |cx| {
         shows(
             cx,
-            "--context=test-ctx --namespace=web exec -i -t api-0 -- sh",
+            "--context=test-ctx --namespace=web exec -i -t api-0 --container=c -- sh",
         )
     });
     vcx.simulate_keystrokes("h i enter");
@@ -1516,6 +1516,20 @@ async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
     // It is still there after a look at something else, and gone after leaving the pod.
     click(&mut vcx, "kube-view-logs");
     click(&mut vcx, "kube-view-terminal");
+    assert_eq!(
+        view.read_with(&vcx, |v, _| v.pod_shell()),
+        Some(term.clone())
+    );
+
+    // Another container has a shell of its own, and the first one is kept.
+    click(&mut vcx, "kube-container-log");
+    let other = view
+        .read_with(&vcx, |v, _| v.pod_shell())
+        .expect("a terminal for the other container");
+    wait_until(cx, "the other container", |cx| {
+        cx.read_entity(&other, |t, _| t.screen_text().contains("--container=log"))
+    });
+    click(&mut vcx, "kube-container-c");
     assert_eq!(view.read_with(&vcx, |v, _| v.pod_shell()), Some(term));
     click(&mut vcx, "kube-inspect-back");
     assert!(view.read_with(&vcx, |v, _| v.pod_shell()).is_none());

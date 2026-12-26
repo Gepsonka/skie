@@ -162,6 +162,8 @@ struct Selected {
     replicas: Option<u32>,
     /// The TCP ports it says it has.
     ports: Vec<u16>,
+    /// A pod's containers, the default one first.
+    containers: Vec<String>,
 }
 
 /// What the Kubernetes page needs from a row.
@@ -174,6 +176,10 @@ trait KubeRow: Row {
 
     fn ports(&self) -> Vec<u16> {
         Vec::new()
+    }
+
+    fn containers(&self) -> &[String] {
+        &[]
     }
 }
 
@@ -197,6 +203,7 @@ fn selected<T: KubeRow>(list: &ListState, all: &[T]) -> Option<Selected> {
         object: row.object(),
         replicas: row.replicas(),
         ports: row.ports(),
+        containers: row.containers().to_vec(),
     })
 }
 
@@ -258,6 +265,10 @@ impl KubeRow for Pod {
             namespace: Some(self.namespace.clone()),
             name: self.name.clone(),
         }
+    }
+
+    fn containers(&self) -> &[String] {
+        &self.containers
     }
 }
 
@@ -733,9 +744,9 @@ impl KubeState {
             KeyCode::Char('A') => PageKey::Form(FormKind::Apply {
                 target: session.query(),
             }),
-            KeyCode::Char('t') => picked.map_or(PageKey::Handled, |found| {
-                shell(session.context.clone(), found.object)
-            }),
+            KeyCode::Char('t') => {
+                picked.map_or(PageKey::Handled, |found| shell(&session.context, &found))
+            }
             KeyCode::Char('F') => pick_forward(&self.forwards),
             KeyCode::Char('f') => picked.map_or(PageKey::Handled, |found| {
                 if matches!(
@@ -774,18 +785,40 @@ impl KubeState {
     }
 }
 
-/// Open a shell in a pod.
-fn shell(context: String, object: KubeObject) -> PageKey {
+/// Open a shell in a pod, after asking in which container if it has several.
+fn shell(context: &str, pod: &Selected) -> PageKey {
+    let object = &pod.object;
     if object.kind != ResourceKind::Pod {
         return PageKey::Refused("Only pods have a shell".to_owned());
     }
-    match Target::new(context, object.namespace).and_then(|at| shell_args(&at, &object.name)) {
-        Ok(args) => PageKey::Command(Command::Local(Local::PodShell {
-            args,
-            name: object.name,
-        })),
-        Err(error) => PageKey::Refused(error.to_string()),
-    }
+    let open = |container: Option<&str>| {
+        Target::new(context, object.namespace.clone())
+            .and_then(|at| shell_args(&at, &object.name, container))
+            .map(|args| {
+                Command::Local(Local::PodShell {
+                    args,
+                    name: container.map_or_else(
+                        || object.name.clone(),
+                        |container| format!("{} ({container})", object.name),
+                    ),
+                })
+            })
+    };
+    let answer = if pod.containers.len() > 1 {
+        pod.containers
+            .iter()
+            .map(|name| Ok(Item::new(name.clone(), "", Choice::Run(open(Some(name))?))))
+            .collect::<skie_kube::Result<_>>()
+            .map(|items| {
+                PageKey::Pick(Picker::new(
+                    format!("Open a shell in {}", object.name),
+                    items,
+                ))
+            })
+    } else {
+        open(None).map(PageKey::Command)
+    };
+    answer.unwrap_or_else(|error| PageKey::Refused(error.to_string()))
 }
 
 /// Offer the namespaces, and all of them at once.
@@ -928,6 +961,7 @@ mod tests {
     use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
     use crate::list::{Mode, PageKey, Row};
     use crate::local::Local;
+    use crate::picker::Choice;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -953,6 +987,7 @@ mod tests {
             restarts: 0,
             node: "n1".to_owned(),
             created: String::new(),
+            containers: vec!["app".to_owned()],
         }
     }
 
@@ -1286,6 +1321,32 @@ mod tests {
             ),
             "in its own place"
         );
+        // With several containers it asks which; the default one is on top.
+        let mut two = pod("apps", "web-1");
+        two.containers = vec!["app".to_owned(), "log".to_owned()];
+        let mut state = connected(KubeItems::Pods(vec![two]));
+        let PageKey::Pick(picker) = state.handle_key(key(KeyCode::Char('t'))) else {
+            panic!("expected a question");
+        };
+        let shells: Vec<_> = picker
+            .visible()
+            .iter()
+            .filter_map(|item| match &item.choice {
+                Choice::Run(Command::Local(Local::PodShell { args, name })) => {
+                    Some((item.label.clone(), args.get(6).cloned(), name.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let shell = |name: &str| {
+            (
+                name.to_owned(),
+                Some(format!("--container={name}")),
+                format!("web-1 ({name})"),
+            )
+        };
+        assert_eq!(shells, [shell("app"), shell("log")], "one for each");
+
         let mut state = connected(KubeItems::Namespaces(namespaces(&["apps"])));
         assert!(
             matches!(

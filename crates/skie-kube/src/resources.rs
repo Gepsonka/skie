@@ -134,6 +134,8 @@ pub struct Pod {
     pub restarts: u32,
     pub node: String,
     pub created: String,
+    /// The names of its containers; the one kubectl picks by default comes first.
+    pub containers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +265,17 @@ fn pod(i: &Value) -> Pod {
         "" => Health::Unknown,
         _ => Health::Bad,
     };
+    let default = s(
+        i,
+        "/metadata/annotations/kubectl.kubernetes.io~1default-container",
+    );
+    let mut containers: Vec<String> = arr(i, "/spec/containers")
+        .iter()
+        .map(|c| s(c, "/name"))
+        .filter(|name| !name.is_empty())
+        .collect();
+    // A stable sort: the others keep their order.
+    containers.sort_by_key(|name| *name != default);
     Pod {
         name: s(i, "/metadata/name"),
         namespace: s(i, "/metadata/namespace"),
@@ -272,6 +285,7 @@ fn pod(i: &Value) -> Pod {
         restarts,
         node: s(i, "/spec/nodeName"),
         created: s(i, "/metadata/creationTimestamp"),
+        containers,
     }
 }
 
@@ -454,7 +468,8 @@ mod tests {
     use super::*;
 
     const PODS: &str = r#"{"apiVersion":"v1","kind":"List","items":[
-      {"metadata":{"name":"web-1","namespace":"default","creationTimestamp":"2026-11-27T10:00:00Z"},
+      {"metadata":{"name":"web-1","namespace":"default","creationTimestamp":"2026-11-27T10:00:00Z",
+        "annotations":{"kubectl.kubernetes.io/default-container":"b"}},
        "spec":{"nodeName":"kind-control-plane","containers":[{"name":"a"},{"name":"b"}]},
        "status":{"phase":"Running","containerStatuses":[
          {"name":"a","ready":true,"restartCount":1,"state":{"running":{}}},
@@ -491,6 +506,8 @@ mod tests {
         assert_eq!(web.restarts, 3);
         assert_eq!(web.node, "kind-control-plane");
         assert_eq!(web.health, Health::Ok);
+        assert_eq!(web.containers, ["b", "a"], "the default one first");
+        assert_eq!(pods[3].containers, ["a", "b"], "else as they are listed");
 
         assert_eq!(pods[1].status, "CrashLoopBackOff");
         assert_eq!(pods[1].health, Health::Bad);

@@ -6,7 +6,7 @@
 //! namespace chosen in the UI.
 
 use crate::ui::Clickable as _;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use gpui::{ClickEvent, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*};
 use gpui_component::input::Input;
@@ -78,8 +78,12 @@ pub struct Inspect {
     pub view: View,
     /// `None` while loading.
     pub text: Option<Result<String, String>>,
-    /// Stays open while the other views of the object are shown.
-    pub terminal: Option<Entity<TerminalView>>,
+    /// The containers of a pod with several, which its terminal lets the user choose from.
+    pub containers: Vec<String>,
+    /// The one the terminal is in. Empty leaves it to kubectl.
+    pub container: String,
+    /// By container. They stay open while the other views of the object are shown.
+    pub terminals: BTreeMap<String, Entity<TerminalView>>,
 }
 
 #[derive(Default)]
@@ -130,7 +134,9 @@ impl KubeView {
             namespace,
             view,
             text: None,
-            terminal: None,
+            containers: Vec::new(),
+            container: String::new(),
+            terminals: BTreeMap::new(),
         });
         self.armed = None;
         self.fetch_inspect(cx);
@@ -150,26 +156,46 @@ impl KubeView {
         cx.notify();
     }
 
-    /// Opens a shell in the pod, unless there is one already.
+    /// Shows a shell in another container of the pod.
+    fn choose_container(&mut self, container: String, cx: &mut Context<'_, Self>) {
+        if let Some(i) = &mut self.inspect {
+            i.container = container;
+            i.text = None;
+        }
+        self.open_pod_shell(cx);
+        cx.notify();
+    }
+
+    /// Opens a shell in the pod's chosen container, unless there is one already.
     fn open_pod_shell(&mut self, cx: &mut Context<'_, Self>) {
         let (Some(ctx), Some(i)) = (self.context.clone(), &mut self.inspect) else {
             return;
         };
-        if i.terminal.is_some() {
+        if i.containers.is_empty()
+            && let Some(Ok(pods)) = &self.pods
+            && let Some(pod) = pods
+                .iter()
+                .find(|p| p.name == i.name && Some(&p.namespace) == i.namespace.as_ref())
+            && let [first, _, ..] = pod.containers.as_slice()
+        {
+            i.container.clone_from(first);
+            i.containers.clone_from(&pod.containers);
+        }
+        if i.terminals.contains_key(&i.container) {
             return;
         }
+        let container = Some(i.container.as_str()).filter(|name| !name.is_empty());
         let program = Target::new(ctx, i.namespace.clone())
-            .and_then(|target| shell_args(&target, &i.name))
+            .and_then(|target| shell_args(&target, &i.name, container))
             .and_then(|args| {
                 let path = Self::kubectl_binary(cx).ok_or(skie_kube::Error::KubectlNotFound)?;
                 Ok(Program { path, args })
             });
         match program {
             Ok(program) => {
-                i.terminal =
-                    Some(cx.new(|cx| {
-                        TerminalView::new(Source::Program(program), terminal_palette(), cx)
-                    }));
+                let terminal = cx
+                    .new(|cx| TerminalView::new(Source::Program(program), terminal_palette(), cx));
+                i.terminals.insert(i.container.clone(), terminal);
             }
             Err(e) => i.text = Some(Err(e.to_string())),
         }
@@ -177,7 +203,8 @@ impl KubeView {
 
     #[cfg(test)]
     pub fn pod_shell(&self) -> Option<Entity<TerminalView>> {
-        self.inspect.as_ref()?.terminal.clone()
+        let i = self.inspect.as_ref()?;
+        i.terminals.get(&i.container).cloned()
     }
 
     /// The program itself, for what a [`Runner`] cannot do.
@@ -704,7 +731,36 @@ impl KubeView {
                         ))
                     }),
             );
-        let shell = i.terminal.as_ref().filter(|_| i.view == View::Terminal);
+        let shell = i
+            .terminals
+            .get(&i.container)
+            .filter(|_| i.view == View::Terminal);
+        let containers = (i.view == View::Terminal && !i.containers.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1p5()
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_faint())
+                        .child("CONTAINER"),
+                )
+                .children(i.containers.iter().map(|name| {
+                    let chosen = name.clone();
+                    let kind = if *name == i.container {
+                        Kind::Primary
+                    } else {
+                        Kind::Subtle
+                    };
+                    button(format!("kube-container-{name}"), name, kind, false).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.choose_container(chosen.clone(), cx);
+                        }),
+                    )
+                }))
+        });
         let body = match &i.text {
             _ if shell.is_some() => div()
                 .children(shell.map(terminal))
@@ -727,6 +783,7 @@ impl KubeView {
             .min_h_0()
             .gap_3()
             .child(header)
+            .children(containers)
             .child(body)
     }
 
