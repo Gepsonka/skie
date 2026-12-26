@@ -19,6 +19,7 @@ use crate::{
     body_stream::{LineSplitter, Payload, StreamRequest, stream},
     client::{API_PREFIX, Client, url_encode},
     error::{Error, Result},
+    manifests::temporary_name,
 };
 
 /// A quiet `RUN` step can take a long time, so the idle limit is generous.
@@ -35,7 +36,7 @@ pub struct BuildSpec {
     pub build_args: Vec<(String, String)>,
     /// Stop at this stage of a multi-stage build.
     pub target: Option<String>,
-    /// e.g. `linux/arm64`.
+    /// e.g. `linux/arm64`. Several, separated by commas, make a multi-platform image.
     pub platform: Option<String>,
     pub no_cache: bool,
 }
@@ -97,16 +98,30 @@ impl BuildSpec {
         Ok(rel_to_slash(&rel))
     }
 
-    /// The query string for `/libpod/build`, given the resolved Containerfile path.
+    /// The platforms to build for; empty for the engine's own.
     #[must_use]
-    pub fn query(&self, containerfile: &str) -> String {
+    pub fn platforms(&self) -> Vec<&str> {
+        let platforms = self.platform.as_deref().unwrap_or_default();
+        platforms
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+
+    /// The query string for `/libpod/build`, given the resolved Containerfile path. With `list`,
+    /// the images are added to the multi-platform image of that name instead of being named.
+    #[must_use]
+    pub fn query(&self, containerfile: &str, list: Option<&str>) -> String {
         let mut q = vec![format!("dockerfile={}", url_encode(containerfile))];
-        q.extend(
-            self.tags
-                .iter()
-                .filter(|t| !t.trim().is_empty())
-                .map(|t| format!("t={}", url_encode(t.trim()))),
-        );
+        if let Some(list) = list {
+            q.push(format!("manifest={}", url_encode(list)));
+        } else {
+            q.extend(
+                self.names()
+                    .iter()
+                    .map(|name| format!("t={}", url_encode(name))),
+            );
+        }
         if !self.build_args.is_empty() {
             let args: serde_json::Map<String, Value> = self
                 .build_args
@@ -121,14 +136,21 @@ impl BuildSpec {
         if let Some(t) = self.target.as_deref().filter(|t| !t.is_empty()) {
             q.push(format!("target={}", url_encode(t)));
         }
-        if let Some(p) = self.platform.as_deref().filter(|p| !p.is_empty()) {
-            q.push(format!("platform={}", url_encode(p)));
-        }
+        q.extend(
+            self.platforms()
+                .iter()
+                .map(|p| format!("platform={}", url_encode(p))),
+        );
         if self.no_cache {
             q.push("nocache=true".into());
         }
         q.push("rm=true".into());
         q.join("&")
+    }
+
+    fn names(&self) -> Vec<String> {
+        let names = self.tags.iter().map(|t| t.trim().to_owned());
+        names.filter(|t| !t.is_empty()).collect()
     }
 }
 
@@ -146,9 +168,19 @@ impl Client {
         spec: &BuildSpec,
         mut on_output: impl FnMut(&str),
     ) -> Result<BuildOutcome> {
+        let list = (spec.platforms().len() > 1).then(temporary_name);
+        let names = spec.names();
+        if list.is_some() && names.is_empty() {
+            return Err(Error::Invalid(
+                "An image for several platforms needs a name".into(),
+            ));
+        }
         let containerfile = spec.resolve_containerfile()?;
         let (file, len) = build_context_file(&spec.context, &containerfile)?;
-        let target = format!("{API_PREFIX}/libpod/build?{}", spec.query(&containerfile));
+        let target = format!(
+            "{API_PREFIX}/libpod/build?{}",
+            spec.query(&containerfile, list.as_deref())
+        );
 
         let mut lines = LineSplitter::default();
         let mut error: Option<String> = None;
@@ -178,13 +210,24 @@ impl Client {
             &mut |chunk| lines.push(chunk, &mut handle),
         );
         lines.finish(&mut handle);
-        result?;
-        error.map_or(Ok(BuildOutcome { image_id }), |message| {
-            Err(Error::Api {
-                status: 500,
-                message,
+        let result = result.and_then(|()| {
+            error.map_or(Ok(()), |message| {
+                Err(Error::Api {
+                    status: 500,
+                    message,
+                })
             })
-        })
+        });
+        let Some(list) = list else {
+            return result.map(|()| BuildOutcome { image_id });
+        };
+        let outcome = result.and_then(|()| self.name_list(&list, &names));
+        if outcome.is_err() {
+            // It may hold the platforms that did build. The names still have what they had.
+            let _ = self.remove_list(&list);
+        }
+        // The last id in the log is only that of the last platform.
+        outcome.map(|()| BuildOutcome { image_id: None })
     }
 }
 
@@ -417,6 +460,7 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{ok, serve};
     use std::{collections::BTreeMap, io::Read as _};
 
     fn temp_context() -> tempfile::TempDir {
@@ -626,15 +670,54 @@ mod tests {
             no_cache: true,
             ..Default::default()
         };
-        let q = spec.query("sub/Containerfile");
+        let q = spec.query("sub/Containerfile", None);
         assert!(q.starts_with("dockerfile=sub/Containerfile&"));
         assert!(q.contains("&t=localhost/app:1&t=app:latest&"));
         assert!(q.contains("buildargs=%7B%22GREETING%22:%22hello%20world%22%7D"));
         assert!(q.contains("&target=final&platform=linux/arm64&nocache=true&rm=true"));
         assert_eq!(
-            BuildSpec::default().query("Containerfile"),
+            BuildSpec::default().query("Containerfile", None),
             "dockerfile=Containerfile&rm=true"
         );
+    }
+
+    #[test]
+    fn several_platforms_are_built_into_a_list_that_gets_the_names() {
+        let dir = temp_context();
+        write(dir.path(), "Containerfile", "FROM scratch\n");
+        let mut spec = BuildSpec {
+            context: dir.path().to_path_buf(),
+            tags: vec!["app:1".into()],
+            platform: Some("linux/amd64, linux/arm64".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            spec.query("Containerfile", Some("l")),
+            "dockerfile=Containerfile&manifest=l&platform=linux/amd64&platform=linux/arm64&rm=true"
+        );
+
+        let built = || ok("{\"stream\":\"done\\n\"}");
+        let (client, server) = serve("build-list", vec![built(), ok(""), ok("{}")]);
+        client.build_image(&spec, |_| {}).unwrap();
+        let requests = server.join().unwrap();
+        assert!(requests[0].contains("&manifest=localhost/skie-build-"));
+        assert!(!requests[0].contains("&t="));
+        assert!(
+            requests[1].contains("/tag?repo=app&tag=1 HTTP"),
+            "{}",
+            requests[1]
+        );
+        assert!(requests[2].starts_with("DELETE /v5.0.0/libpod/manifests/localhost/skie-build-"));
+
+        // A failed build leaves the names alone.
+        let failed = ok(r#"{"error":"no such file"}"#);
+        let (client, server) = serve("build-list-fails", vec![failed, ok("{}")]);
+        assert!(client.build_image(&spec, |_| {}).is_err());
+        assert!(server.join().unwrap()[1].starts_with("DELETE /v5.0.0/libpod/manifests/"));
+
+        spec.tags.clear();
+        let error = client.build_image(&spec, |_| {}).unwrap_err();
+        assert!(error.to_string().contains("needs a name"), "{error}");
     }
 
     #[test]

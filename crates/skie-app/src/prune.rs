@@ -74,6 +74,13 @@ fn summary(what: Prune, pruned: &[Pruned]) -> String {
     text
 }
 
+/// Before 5.5, Podman counts the images inside a multi-platform one as untagged leftovers.
+fn prunes_listed_images(podman: &str) -> bool {
+    let mut parts = podman.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    let version = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    version < (5, 5)
+}
+
 fn busy_key(list: List) -> String {
     format!("prune:{list:?}")
 }
@@ -99,6 +106,10 @@ impl Skie {
     pub fn prune_bar(&self, cx: &Context<'_, Self>) -> Option<Div> {
         let list = self.res.prune?;
         let (question, answers) = choices(list);
+        let engine = self.engine.read(cx);
+        let breaks_lists = list == List::Images
+            && engine.snapshot.images.iter().any(|i| i.is_manifest_list)
+            && prunes_listed_images(&engine.snapshot.info.version.version);
         Some(
             div()
                 .flex()
@@ -112,7 +123,15 @@ impl Skie {
                 .border_2()
                 .border_color(theme::red())
                 .text_sm()
-                .child(div().flex_1().min_w_0().child(question))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(question)
+                        .children(breaks_lists.then_some(
+                            "With this version of Podman, that includes the images inside your multi-platform images, which stop working.",
+                        )),
+                )
                 .children(answers.iter().map(|&(id, label, what)| {
                     button(id, label, Kind::Danger, false).on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| this.prune(list, what, window, cx),
@@ -158,6 +177,19 @@ mod tests {
             name: "x".into(),
             size,
             error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn older_versions_prune_the_images_in_lists() {
+        for (version, expected) in [
+            ("4.9.3", true),
+            ("5.4.2", true),
+            ("5.5.0", false),
+            ("5.10.0-dev", false),
+            ("6.0.0", false),
+        ] {
+            assert_eq!(prunes_listed_images(version), expected, "{version}");
         }
     }
 

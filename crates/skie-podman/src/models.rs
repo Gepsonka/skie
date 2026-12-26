@@ -146,6 +146,9 @@ pub struct Image {
     pub containers: i64,
     pub dangling: bool,
     pub read_only: bool,
+    /// A multi-platform image: only a list of others, so its size says nothing.
+    #[serde(deserialize_with = "nullable")]
+    pub is_manifest_list: bool,
 }
 
 impl Image {

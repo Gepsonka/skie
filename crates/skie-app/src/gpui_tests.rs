@@ -2175,16 +2175,12 @@ async fn the_terminal_tab_opens_a_shell_and_forwards_keystrokes(cx: &mut TestApp
     // Keystrokes go to the shell (the fake echoes them back, like a tty would).
     vcx.simulate_keystrokes("l s enter");
     wait_until(cx, "the shell to receive the keystrokes", |_| {
-        fake.typed().contains("ls")
+        // Enter is a carriage return. It may arrive after the letters, in a packet of its own.
+        fake.typed().ends_with("ls\r")
     });
     wait_until(cx, "the echo on screen", |cx| {
         cx.read_entity(&term, |t, _| t.screen_text().contains("ls"))
     });
-    assert!(
-        fake.typed().ends_with('\r'),
-        "enter is a carriage return: {:?}",
-        fake.typed()
-    );
 
     // Edit > Paste reaches the shell too, not just ⌘V.
     vcx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted-text".into()));
@@ -2425,6 +2421,51 @@ async fn archives_are_loaded_and_filesystems_imported(cx: &mut TestAppContext) {
     );
     assert!(fake.saw("POST /libpod/images/import?reference=localhost/my-app:latest"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- Multi-platform images --------------------------------------------------------------------
+
+#[gpui::test]
+async fn a_multi_platform_image_shows_its_platforms(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/images/json",
+        200,
+        r#"[{"Id":"list1","RepoTags":["localhost/app:1"],"Size":604,"IsManifestList":true}]"#,
+    );
+    fake.route("GET", "/libpod/manifests/list1/exists", 204, "");
+    fake.route(
+        "GET",
+        "/libpod/manifests/list1/json",
+        200,
+        r#"{"manifests":[
+            {"digest":"sha256:a","platform":{"os":"linux","architecture":"arm64"}},
+            {"digest":"sha256:b","platform":{"os":"linux","architecture":"amd64"}}
+        ]}"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::ImageDetail("list1".into()));
+    wait_until(cx, "the platforms", |cx| {
+        h.skie.read_with(cx, |s, _| {
+            s.res.platforms.is_some() && s.res.inspect.is_some()
+        })
+    });
+    h.skie.read_with(&vcx, |s, _| {
+        let platforms = s.res.platforms.as_ref().unwrap().as_ref().unwrap();
+        let names: Vec<_> = platforms.iter().map(|p| p.platform.as_str()).collect();
+        assert_eq!(names, ["linux/arm64", "linux/amd64"]);
+        let inspect = s.res.inspect.as_ref().unwrap().as_ref().unwrap();
+        assert!(inspect.contains("sha256:b"), "the list, not one image");
+    });
+
+    // Saving would quietly drop all platforms but one.
+    wait_for_element(cx, &mut vcx, "img-save");
+    click(&mut vcx, "img-save");
+    h.engine.read_with(&vcx, |e, _| {
+        let error = e.last_error.as_deref().unwrap_or_default();
+        assert!(error.contains("several platforms"), "{error}");
+    });
 }
 
 // ---- Secrets ---------------------------------------------------------------------------------

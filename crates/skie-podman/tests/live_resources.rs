@@ -15,8 +15,11 @@
     reason = "integration tests: a failed assertion or unwrap is the failure report"
 )]
 
+use std::io::{Read as _, Write as _};
+
 use skie_podman::{
-    Client, NetworkSpec, PodSpec, RunSpec, SecretUse, Security, VolumeSpec,
+    BuildSpec, Client, Mount, NetworkSpec, PodSpec, PushOptions, RunSpec, SecretUse, Security,
+    VolumeSpec,
     machine::{list_machines, socket_candidates},
     models::ContainerState,
 };
@@ -406,6 +409,8 @@ fn containers_can_read_secrets() {
             &RunSpec {
                 image: "alpine:3.20".into(),
                 name: "skie-test-solo".into(),
+                // Not root, which could read the file whatever its permissions.
+                user: "1000".into(),
                 command: vec![
                     "sh".into(),
                     "-c".into(),
@@ -428,4 +433,137 @@ fn containers_can_read_secrets() {
 
     c.remove_secret(name).unwrap();
     assert!(!c.secrets().unwrap().iter().any(|s| s.name == name));
+}
+
+/// Pushes the list to a registry of its own and asks that registry for each platform's image.
+fn push_reaches_every_platform(c: &Client, name: &str) {
+    let _cleanup = Cleanup(c.clone());
+    let _ = c.remove_container("skie-test-solo", true);
+    c.run_container(
+        &RunSpec {
+            image: "registry:2".into(),
+            name: "skie-test-solo".into(),
+            ports: vec![(15999, 5000)],
+            // Named, so that no anonymous volume stays behind.
+            mounts: vec![Mount::Volume {
+                name: "skie-test-vol".into(),
+                container: "/var/lib/registry".into(),
+                read_only: false,
+            }],
+            ..Default::default()
+        },
+        true,
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let options = PushOptions {
+        destination: "localhost:15999/team/multi:1".into(),
+        skip_tls_verify: true,
+        credentials: None,
+    };
+    c.push_image(name, &options, |_| {}).unwrap();
+    let status = |reference: &str| {
+        let mut conn = std::net::TcpStream::connect("127.0.0.1:15999").unwrap();
+        let accept =
+            "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json";
+        write!(
+            conn,
+            "GET /v2/team/multi/manifests/{reference} HTTP/1.1\r\nHost: localhost\r\nAccept: {accept}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let list = status("1");
+    assert!(list.starts_with("HTTP/1.1 200"), "{list}");
+    let digests: Vec<&str> = list
+        .split("\"digest\":\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(digests.len(), 2, "{list}");
+    for digest in digests {
+        assert!(status(digest).starts_with("HTTP/1.1 200"), "{digest}");
+    }
+}
+
+/// Builds for two platforms, twice, without emulation, and pushes the result.
+#[test]
+#[ignore = "needs a running Podman (and a registry:2 image or network access)"]
+fn multi_platform_images_are_built_rebuilt_and_removed() {
+    let c = client();
+    let name = "localhost/skie-test-multi:1";
+    let _ = c.remove_image(name, true);
+    let untagged = || -> std::collections::HashSet<String> {
+        let images = c.images().unwrap().into_iter();
+        images
+            .filter(|i| i.repo_tags.is_empty())
+            .map(|i| i.id)
+            .collect()
+    };
+    let before = untagged();
+    let dir = std::env::temp_dir().join(format!("skie-test-multi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Containerfile"), "FROM scratch\nCOPY file /\n").unwrap();
+    let spec = BuildSpec {
+        context: dir.clone(),
+        tags: vec![name.into()],
+        platform: Some("linux/amd64,linux/arm64".into()),
+        ..Default::default()
+    };
+    let mut lists = Vec::new();
+    for content in ["one", "two"] {
+        std::fs::write(dir.join("file"), content).unwrap();
+        c.build_image(&spec, |_| {}).unwrap();
+        assert!(c.is_multi_platform(name));
+        let mut platforms: Vec<_> = c
+            .platforms(name)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.platform)
+            .collect();
+        platforms.sort();
+        assert_eq!(platforms, ["linux/amd64", "linux/arm64"]);
+        let images = c.images().unwrap();
+        let list = images
+            .iter()
+            .find(|i| i.repo_tags.iter().any(|t| t == name))
+            .unwrap();
+        assert!(list.is_manifest_list);
+        assert_eq!(list.repo_tags, [name], "the temporary name is gone");
+        lists.push(list.id.clone());
+    }
+    push_reaches_every_platform(&c, name);
+    assert_ne!(lists[0], lists[1]);
+    c.remove_image(&lists[1], false).unwrap();
+    assert!(!c.is_multi_platform(name));
+
+    // Deleting a list leaves the images in it alone, also one that has a name of its own.
+    let part = "localhost/skie-test-part:1";
+    let spec = BuildSpec {
+        context: dir.clone(),
+        tags: vec![part.into()],
+        ..Default::default()
+    };
+    c.build_image(&spec, |_| {}).unwrap();
+    let status = std::process::Command::new("podman")
+        .args(["manifest", "create", name])
+        .arg(format!("containers-storage:{part}"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let images = c.images().unwrap();
+    let list = images.iter().find(|i| i.repo_tags == [name]).unwrap();
+    c.remove_image(&list.id, false).unwrap();
+    assert!(!c.is_multi_platform(name));
+    assert!(c.images().unwrap().iter().any(|i| i.repo_tags == [part]));
+    c.remove_image(part, true).unwrap();
+
+    // What is left is what this test made: the images in the lists, and the first list.
+    for id in untagged().difference(&before) {
+        c.remove_image(id, true).unwrap();
+    }
+    assert_eq!(untagged(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

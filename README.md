@@ -79,7 +79,7 @@ Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|inspect|t
 
 A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too.
 
-**Secrets** keeps passwords, tokens and keys out of images and container settings. Create one from a typed value or a file, then name it in the run form under More options: `NAME` gives the container the file `/run/secrets/NAME`, `VARIABLE=NAME` an environment variable. Values cannot be shown again, only replaced, and containers that already exist keep the old one.
+**Secrets** keeps passwords, tokens and keys out of images and container settings. Create one from a typed value or a file, then name it in the run form under More options: `NAME` gives the container the file `/run/secrets/NAME`, `VARIABLE=NAME` an environment variable. Values cannot be shown again, only replaced. Existing containers keep the old value in files and get the new one in variables when they next start; after a secret is deleted, containers with it in a variable cannot start.
 
 ## Image workflows
 
@@ -90,6 +90,7 @@ A container's page can **Pause** it (its processes freeze but keep their memory)
 - **Load / Import** (Images): load such archives, or turn a tar of files into a one-layer image. **Export** on a container's page writes that tar (without its volumes).
 - Archives are streamed, so size does not matter, and written to a temporary file first: a failed save never leaves half a file or replaces a good one.
 - **Build** (Images → Build image): choose a context folder (native picker or a typed path), optional Containerfile path, tags, build args, target stage, platform and `--no-cache`. The context is tarred to a temp file (honouring `.containerignore`/`.dockerignore`) and POSTed to `/libpod/build`; the log streams into the page.
+- **Multi-platform images**: give Build several platforms (`linux/arm64, linux/amd64`) to get one image for all of them. Its page lists the platforms, and pushing it sends every one. Building steps that run programs of another architecture needs emulation in the engine; a Podman machine on Apple silicon has it for amd64. Such an image cannot be saved to a file.
 - **Run** form: ports, env, command, volumes (`/host/path:/ctr[:ro]` bind or `name:/ctr` named), network (default/host/none/any user network), restart policy, memory and CPU limits, interactive terminal, remove-on-exit. **More options** adds entrypoint, working directory, user, hostname, DNS servers, extra hosts, secrets, capabilities, read-only filesystem, no-new-privileges and privileged.
 
 All of these stream through `skie-podman`'s own incremental reader (`stream.rs`), separate from the buffered request client in `http.rs`.

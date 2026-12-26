@@ -70,8 +70,9 @@ impl Client {
         Ok(secrets)
     }
 
-    /// Stores `value` under `name`. With `replace`, an existing secret gets the new value;
-    /// containers that were created before keep the old one.
+    /// Stores `value` under `name`. With `replace`, an existing secret gets the new value.
+    /// Containers that exist keep the old one in files, and get the new one in environment
+    /// variables when they next start.
     ///
     /// # Errors
     ///
@@ -89,7 +90,8 @@ impl Client {
         .map(|_| ())
     }
 
-    /// Removes a secret, by name or id. Containers that use it keep their copy.
+    /// Removes a secret, by name or id. Containers keep their copy in a file, but those with it in
+    /// an environment variable can no longer start.
     ///
     /// # Errors
     ///

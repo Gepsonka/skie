@@ -87,10 +87,19 @@ fn explain_load_error(path: &Path, error: &str) -> String {
 
 impl Skie {
     /// Asks where to save these images (by id), then writes them to one archive.
-    pub fn save_images(&self, ids: &[String], cx: &Context<'_, Self>) {
+    pub fn save_images(&self, ids: &[String], cx: &mut Context<'_, Self>) {
         let engine = self.engine.read(cx);
         let images = engine.snapshot.images.iter();
         let images: Vec<&Image> = images.filter(|i| ids.contains(&i.id)).collect();
+        if let Some(list) = images.iter().find(|i| i.is_manifest_list) {
+            // Podman would write the image for this machine's platform and say nothing.
+            let name = image_references(list).into_iter().next();
+            let name = name.unwrap_or_else(|| list.short_id().to_owned());
+            return self.toast_error(
+                format!("{name} is for several platforms, which an archive cannot hold. Push it to a registry instead."),
+                cx,
+            );
+        }
         // All names go in, so that loading the archive brings all of them back.
         let references: Vec<String> = images
             .iter()
@@ -150,6 +159,11 @@ impl Skie {
             };
             this.update(cx, |this, cx| {
                 let title = format!("{title} to {}", file_name(&path));
+                // Something else may have started while the dialog was open.
+                if keys.iter().any(|k| this.engine.read(cx).is_busy(k)) {
+                    let error = "Nothing was saved: something else is still being done with it. Try again in a moment.";
+                    return this.toast_error(error, cx);
+                }
                 this.engine.update(cx, |e, cx| {
                     e.run_task(title, keys, cx, move |c| write(&c, &path).map(|_| ()));
                 });

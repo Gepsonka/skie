@@ -24,6 +24,15 @@ fn reference(image: &Image) -> String {
         .unwrap_or_else(|| image.id.clone())
 }
 
+/// The size to show. Of a multi-platform image Podman reports the size of the list, some 100 bytes.
+pub fn image_size(image: &Image) -> String {
+    if image.is_manifest_list {
+        "multi-arch".into()
+    } else {
+        fmt::bytes(u64::try_from(image.size).unwrap_or(0))
+    }
+}
+
 impl Skie {
     /// The repository cell of the image list, which opens the image's page.
     pub fn image_link(image: &Image, width: W, cx: &Context<'_, Self>) -> Div {
@@ -85,11 +94,7 @@ impl Skie {
         };
         page(
             fmt::short_image(&name),
-            Some(format!(
-                "{} · {}",
-                fmt::bytes(u64::try_from(image.size).unwrap_or(0)),
-                image.short_id()
-            )),
+            Some(format!("{} · {}", image_size(image), image.short_id())),
             div()
                 .flex()
                 .gap_2()
@@ -103,11 +108,16 @@ impl Skie {
                 .gap_3()
                 .child(self.res_tabs(
                     cx,
-                    &[
-                        (ResTab::Summary, "Summary"),
-                        (ResTab::History, "History"),
-                        (ResTab::Inspect, "Inspect"),
-                    ],
+                    if image.is_manifest_list {
+                        // Each platform's image has a history of its own.
+                        &[(ResTab::Summary, "Summary"), (ResTab::Inspect, "Inspect")]
+                    } else {
+                        &[
+                            (ResTab::Summary, "Summary"),
+                            (ResTab::History, "History"),
+                            (ResTab::Inspect, "Inspect"),
+                        ]
+                    },
                 ))
                 .child(body),
         )
@@ -173,13 +183,28 @@ impl Skie {
                         },
                     ))
                     .child(kv("ID", image.id.clone()))
-                    .child(kv(
-                        "Size",
-                        fmt::bytes(u64::try_from(image.size).unwrap_or(0)),
-                    ))
+                    .child(kv("Size", image_size(image)))
                     .child(kv("Created", fmt::ago(image.created))),
             )
+            .children(image.is_manifest_list.then(|| self.platform_card()))
             .child(self.used_by(cx, engine, "image"))
+    }
+
+    fn platform_card(&self) -> Div {
+        let title = div().text_sm().child("Platforms");
+        let card = card().flex_none().child(title);
+        match &self.res.platforms {
+            None => card.child(kv("", "Loading…")),
+            Some(Err(e)) => card.child(kv("", e.clone())),
+            Some(Ok(platforms)) => card.children(platforms.iter().map(|p| {
+                let name = if p.platform.is_empty() {
+                    "unknown"
+                } else {
+                    &p.platform
+                };
+                kv(name, p.digest.clone())
+            })),
+        }
     }
 
     fn history_table(&self, cx: &Context<'_, Self>) -> Div {

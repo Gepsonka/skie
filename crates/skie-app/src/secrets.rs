@@ -87,7 +87,14 @@ impl Skie {
             engine,
             cx,
             "Secrets",
-            fmt::count(secrets.len(), "secret"),
+            if secrets.is_empty() {
+                fmt::count(0, "secret")
+            } else {
+                format!(
+                    "{}. Containers with a secret in a variable cannot start once it is deleted.",
+                    fmt::count(secrets.len(), "secret")
+                )
+            },
             actions,
             || {
                 if secrets.is_empty() {
@@ -219,7 +226,7 @@ impl Skie {
             Some(replacing.map_or_else(
                 || "A value containers can read, kept out of images and settings".into(),
                 |name| {
-                    format!("New value for {name}. Containers that already exist keep the old one.")
+                    format!("New value for {name}. Existing containers keep the old one in files, and get the new one in variables when they next start.")
                 },
             )),
             actions,
