@@ -138,6 +138,15 @@ pub trait Runner: Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub struct SystemRunner;
 
+/// Which of a pod's logs to read. By default those of all its containers since they started.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogSource {
+    /// Only this container.
+    pub container: Option<String>,
+    /// What was logged before the last restart, i.e. why a crashing container crashed.
+    pub previous: bool,
+}
+
 /// The arguments that open a shell in a pod: in `container`, or in the one that kubectl picks by
 /// default. They need a terminal, so this is not for a [`Runner`].
 ///
@@ -445,12 +454,12 @@ impl<R: Runner> Kubectl<R> {
         self.runner.run(&args, None)
     }
 
-    /// The last `tail` log lines of a pod, or of one of a job's pods (all of its containers, with
-    /// prefixes when several).
+    /// The last `tail` log lines of a pod, or of one of a job's pods, from the containers in
+    /// `source` (with prefixes when it is all of them).
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] if `kind` has no logs, `name` is not valid or `target` has no namespace;
+    /// [`Error::Invalid`] if `kind` has no logs, `name` or the container is not valid or `target` has no namespace;
     /// otherwise fails if kubectl fails (not found, cannot start, non-zero exit).
     pub fn logs(
         &self,
@@ -458,8 +467,9 @@ impl<R: Runner> Kubectl<R> {
         kind: ResourceKind,
         name: &str,
         tail: u32,
+        source: &LogSource,
     ) -> Result<String> {
-        let source = match kind {
+        let object = match kind {
             ResourceKind::Pod => name.to_owned(),
             ResourceKind::Job => format!("{}/{name}", kind.kubectl()),
             _ => return Err(Error::Invalid(format!("a {} has no logs", kind.label()))),
@@ -467,14 +477,44 @@ impl<R: Runner> Kubectl<R> {
         let mut args = Self::scoped(target, kind, name)?;
         args.extend([
             "logs".into(),
-            source,
+            object,
             format!("--tail={}", tail.clamp(1, 10_000)),
-            "--all-containers=true".into(),
-            "--prefix=true".into(),
             "--timestamps=true".into(),
         ]);
+        if let Some(container) = &source.container {
+            check_name(container)?;
+            args.push(format!("--container={container}"));
+        } else {
+            args.extend(["--all-containers=true".into(), "--prefix=true".into()]);
+        }
+        if source.previous {
+            args.push("--previous=true".into());
+            if source.container.is_none() {
+                // The others may never have restarted, which is no reason to show nothing.
+                args.push("--ignore-errors=true".into());
+            }
+        }
         args.push(REQUEST_TIMEOUT.into());
-        self.runner.run(&args, None)
+        if !source.previous {
+            return self.runner.run(&args, None);
+        }
+        // kubectl calls it an error if a container has not restarted yet.
+        let never = |text: &str| text.contains("previous terminated container");
+        let found = match self.runner.run(&args, None) {
+            Err(error) if never(&error.to_string()) => format!("error: {error}"),
+            other => other?,
+        };
+        let older: Vec<_> = found
+            .lines()
+            .filter(|line| !(line.starts_with("error: ") && never(line)))
+            .collect();
+        if older.is_empty() && never(&found) {
+            let who = source.container.as_deref().unwrap_or(name);
+            return Err(Error::Invalid(format!(
+                "{who} has not restarted, so there are no older logs"
+            )));
+        }
+        Ok(older.join("\n"))
     }
 
     /// Deletes one object. Cluster-scoped kinds need no namespace; everything else does.
@@ -824,31 +864,131 @@ The connection to the server 127.0.0.1:1 was refused\n";
     }
 
     #[test]
+    fn logs_can_be_of_one_container_and_from_before_a_restart() {
+        let fake = Fake::replying("line\n");
+        let k = Kubectl::with_runner(&fake);
+        let web = t(Some("web"));
+        let read = |container: Option<&str>, previous| {
+            let source = LogSource {
+                container: container.map(str::to_owned),
+                previous,
+            };
+            k.logs(&web, ResourceKind::Pod, "api-0", 10, &source)
+                .map(|_| last_args(&fake)[5..].join(" "))
+        };
+        assert!(
+            read(Some("app"), false)
+                .unwrap()
+                .contains("--container=app --request")
+        );
+        assert!(
+            read(Some("app"), true)
+                .unwrap()
+                .contains("--container=app --previous=true --request")
+        );
+        assert!(
+            read(None, true)
+                .unwrap()
+                .contains("--previous=true --ignore-errors=true"),
+            "one that never restarted does not hide the others"
+        );
+        assert!(read(Some("a b"), false).is_err());
+    }
+
+    #[test]
+    fn no_logs_from_before_a_restart_is_said_in_plain_words() {
+        const NEVER: &str = "previous terminated container \"side\" in pod \"web\" not found";
+        let older = |reply: Result<String>| {
+            struct Answer(Mutex<Option<Result<String>>>);
+            impl Runner for Answer {
+                fn run(&self, _: &[String], _: Option<&str>) -> Result<String> {
+                    self.0.lock().unwrap().take().unwrap()
+                }
+            }
+            let source = LogSource {
+                container: None,
+                previous: true,
+            };
+            Kubectl::with_runner(Answer(Mutex::new(Some(reply))))
+                .logs(&t(Some("web")), ResourceKind::Pod, "web", 10, &source)
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(
+            older(Ok(format!("[app] it broke\nerror: {NEVER}\n"))).unwrap(),
+            "[app] it broke"
+        );
+        assert_eq!(older(Ok(String::new())).unwrap(), "", "it logged nothing");
+        let nothing = [
+            Ok(format!("error: {NEVER}\n")),
+            Err(Error::Invalid(NEVER.into())),
+        ];
+        for reply in nothing {
+            let said = older(reply).unwrap_err();
+            assert!(said.contains("web has not restarted"), "{said}");
+        }
+        let said = older(Err(Error::Invalid("refused".into()))).unwrap_err();
+        assert!(said.contains("refused"), "{said}");
+    }
+
+    #[test]
     fn logs_are_bounded_and_cover_all_containers() {
         let fake = Fake::replying("line\n");
         let k = Kubectl::with_runner(&fake);
-        k.logs(&t(Some("web")), ResourceKind::Pod, "api-0", 500)
-            .unwrap();
+        k.logs(
+            &t(Some("web")),
+            ResourceKind::Pod,
+            "api-0",
+            500,
+            &LogSource::default(),
+        )
+        .unwrap();
         let args = last_args(&fake);
         assert!(args.contains(&"--tail=500".to_owned()));
         assert!(args.contains(&"--all-containers=true".to_owned()));
-        k.logs(&t(Some("web")), ResourceKind::Pod, "api-0", 10_000_000)
-            .unwrap();
+        k.logs(
+            &t(Some("web")),
+            ResourceKind::Pod,
+            "api-0",
+            10_000_000,
+            &LogSource::default(),
+        )
+        .unwrap();
         assert!(last_args(&fake).contains(&"--tail=10000".to_owned()));
-        assert!(k.logs(&t(None), ResourceKind::Pod, "api-0", 10).is_err());
+        assert!(
+            k.logs(
+                &t(None),
+                ResourceKind::Pod,
+                "api-0",
+                10,
+                &LogSource::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn a_jobs_logs_come_from_its_pods_and_a_secret_has_none() {
         let fake = Fake::replying("line\n");
         let k = Kubectl::with_runner(&fake);
-        k.logs(&t(Some("web")), ResourceKind::Job, "migrate", 10)
-            .unwrap();
+        k.logs(
+            &t(Some("web")),
+            ResourceKind::Job,
+            "migrate",
+            10,
+            &LogSource::default(),
+        )
+        .unwrap();
         assert!(last_args(&fake).contains(&"job.batch/migrate".to_owned()));
         let calls = fake.calls.lock().unwrap().len();
         assert!(
-            k.logs(&t(Some("web")), ResourceKind::Secret, "db", 10)
-                .is_err()
+            k.logs(
+                &t(Some("web")),
+                ResourceKind::Secret,
+                "db",
+                10,
+                &LogSource::default()
+            )
+            .is_err()
         );
         assert_eq!(fake.calls.lock().unwrap().len(), calls, "kubectl was asked");
     }

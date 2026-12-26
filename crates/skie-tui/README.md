@@ -219,7 +219,8 @@ context named stay in the file.
 
 Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, ingresses, config
 maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
-a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's
+a job opens its logs, on anything else its description; `o` offers the logs of one container of a
+pod, or from before its last restart (why it crashed); `i` describes, `y` shows YAML (a secret's
 values are left out; `v` shows them), `N` chooses the namespace, `a` toggles all namespaces, `A`
 applies YAML from a file or your editor, `t` opens a shell in a pod (it asks for the container if
 there are several), `f` forwards a port to this computer (`F` lists the open ones, which end with

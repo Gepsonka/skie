@@ -305,6 +305,15 @@ impl App {
             Choice::Form(kind) => self.open_form(kind),
             Choice::Nothing => {}
             Choice::More(picker) => self.picker = Some(*picker),
+            Choice::Text {
+                id,
+                name,
+                label,
+                command,
+            } => {
+                self.close_detail();
+                self.open_text(id, name, label, *command);
+            }
             Choice::Open {
                 resource,
                 id,

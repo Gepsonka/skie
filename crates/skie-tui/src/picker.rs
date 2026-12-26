@@ -34,6 +34,17 @@ pub enum Choice {
     Nothing,
     /// Ask further.
     More(Box<Picker>),
+    /// Show some text fetched by a command in a viewer, as `PageKey::Text` does.
+    Text {
+        /// Identifies the answer; the viewer and the reply share it.
+        id: String,
+        /// What the viewer is titled.
+        name: String,
+        /// The viewer's tab label.
+        label: &'static str,
+        /// The request that fetches the text.
+        command: Box<Command>,
+    },
     /// Show a resource's detail view.
     Open {
         /// What kind of resource it is.

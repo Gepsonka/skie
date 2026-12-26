@@ -1690,7 +1690,25 @@ async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppConte
     click(&mut vcx, "kube-view-logs");
     wait_until(cx, "logs", |_| {
         vcx.run_until_parked();
-        kubectl.saw(&["--namespace=web", "logs", "api-0", "--tail=500"])
+        kubectl.saw(&[
+            "--namespace=web",
+            "logs",
+            "api-0",
+            "--tail=500",
+            "--all-containers",
+        ])
+    });
+    // One container's, and what it logged before it was restarted.
+    click(&mut vcx, "kube-logs-of-log");
+    wait_until(cx, "one container's logs", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["logs", "api-0", "--container=log"])
+    });
+    assert!(!kubectl.saw(&["logs", "--previous"]));
+    click(&mut vcx, "kube-logs-previous");
+    wait_until(cx, "the older logs", |_| {
+        vcx.run_until_parked();
+        kubectl.saw(&["logs", "--container=log", "--previous=true"])
     });
     // Back returns to the list.
     click(&mut vcx, "kube-inspect-back");

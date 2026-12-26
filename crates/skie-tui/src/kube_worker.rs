@@ -16,7 +16,7 @@ use skie_kube::kubectl::find_kubectl;
 use skie_kube::objects::Object;
 use skie_kube::portforward::{Forward, Forwards};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
-use skie_kube::{KubeContext, Kubectl, ResourceKind, Runner, Target, portforward};
+use skie_kube::{KubeContext, Kubectl, LogSource, ResourceKind, Runner, Target, portforward};
 
 use crate::engine::{Msg, Reporter};
 
@@ -50,14 +50,14 @@ pub struct KubeObject {
 }
 
 /// Which text to fetch for an object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextView {
     /// `kubectl get -o yaml`.
     Yaml,
     /// `kubectl describe`, with events.
     Describe,
-    /// A pod's recent logs.
-    Logs,
+    /// A pod's or job's recent logs.
+    Logs(LogSource),
     /// A secret's YAML with its values.
     Values,
 }
@@ -400,7 +400,7 @@ fn handle<R: Runner>(
             view,
             key,
         } => {
-            let result = text(kubectl, &context, &object, view).map_err(|error| error.to_string());
+            let result = text(kubectl, &context, &object, &view).map_err(|error| error.to_string());
             send(Msg::Inspect {
                 resource: crate::engine::Resource::Kube,
                 id: key,
@@ -509,14 +509,16 @@ fn text<R: Runner>(
     kubectl: &Kubectl<R>,
     context: &str,
     object: &KubeObject,
-    view: TextView,
+    view: &TextView,
 ) -> skie_kube::Result<String> {
     let target = target(context, object)?;
     match view {
         TextView::Yaml => kubectl.yaml(&target, object.kind, &object.name),
         TextView::Values => kubectl.full_yaml(&target, object.kind, &object.name),
         TextView::Describe => kubectl.describe(&target, object.kind, &object.name),
-        TextView::Logs => kubectl.logs(&target, object.kind, &object.name, LOG_TAIL),
+        TextView::Logs(source) => {
+            kubectl.logs(&target, object.kind, &object.name, LOG_TAIL, source)
+        }
     }
 }
 
