@@ -307,7 +307,7 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 }
 
 impl Client {
-    /// Starts every container of the project that is not running.
+    /// Starts every container of the project that is not running, and resumes paused ones.
     ///
     /// # Errors
     ///
@@ -320,14 +320,15 @@ impl Client {
         Ok(())
     }
 
-    /// Stops every running container of the project.
+    /// Stops every running or paused container of the project.
     ///
     /// # Errors
     ///
     /// Returns the first error from stopping a running container; containers before it stay
     /// stopped.
     pub fn stop_project(&self, project: &ComposeProject) -> Result<()> {
-        for c in project.containers.iter().filter(|c| c.is_running()) {
+        let up = |c: &&Container| c.is_running() || c.is_paused();
+        for c in project.containers.iter().filter(up) {
             self.stop_container(&c.id)?;
         }
         Ok(())

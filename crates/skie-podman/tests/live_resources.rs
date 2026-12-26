@@ -18,6 +18,7 @@
 use skie_podman::{
     Client, NetworkSpec, PodSpec, RunSpec, Security, VolumeSpec,
     machine::{list_machines, socket_candidates},
+    models::ContainerState,
 };
 
 fn client() -> Client {
@@ -337,4 +338,47 @@ fn image_archive_round_trip() {
             .unwrap_err()
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs a running Podman (and an alpine:3.20 image or network access)"]
+fn paused_containers_can_be_started_stopped_and_killed() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    let _ = c.remove_container("skie-test-solo", true);
+    let id = c
+        .run_container(
+            &RunSpec {
+                image: "alpine:3.20".into(),
+                name: "skie-test-solo".into(),
+                // Ends as soon as it is asked to, so that stopping takes no time.
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "trap 'exit 0' TERM; while :; do sleep 0.1; done".into(),
+                ],
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let state = || {
+        let all = c.containers().unwrap();
+        let found = all.iter().find(|x| x.id == id).unwrap();
+        found.container_state()
+    };
+    c.pause_container(&id).unwrap();
+    assert_eq!(state(), ContainerState::Paused);
+    c.start_container(&id).unwrap();
+    assert_eq!(state(), ContainerState::Running);
+    c.pause_container(&id).unwrap();
+    c.restart_container(&id).unwrap();
+    assert_eq!(state(), ContainerState::Running);
+    c.pause_container(&id).unwrap();
+    c.stop_container(&id).unwrap();
+    assert_eq!(state(), ContainerState::Exited);
+    c.start_container(&id).unwrap();
+    c.pause_container(&id).unwrap();
+    c.kill_container(&id).unwrap();
+    assert_eq!(state(), ContainerState::Exited);
 }

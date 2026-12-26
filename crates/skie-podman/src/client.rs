@@ -103,37 +103,88 @@ impl Client {
         self.get_json("/libpod/networks/json")
     }
 
-    /// Starts a container.
+    /// Starts a container. One that is paused goes on where it was.
     ///
     /// # Errors
     ///
     /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
     /// status.
     pub fn start_container(&self, id: &str) -> Result<()> {
-        self.send("POST", &format!("/libpod/containers/{id}/start"), None)
-            .map(|_| ())
+        let started = self.container_action(id, "start");
+        if started.is_err() && self.is_paused(id) {
+            return self.unpause_container(id);
+        }
+        started
     }
 
-    /// Stops a container.
+    /// Stops a container, also when it is paused.
     ///
     /// # Errors
     ///
     /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
     /// status.
     pub fn stop_container(&self, id: &str) -> Result<()> {
-        self.send("POST", &format!("/libpod/containers/{id}/stop"), None)
-            .map(|_| ())
+        self.awake(id, "stop")
     }
 
-    /// Restarts a container.
+    /// Restarts a container, also when it is paused.
     ///
     /// # Errors
     ///
     /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
     /// status.
     pub fn restart_container(&self, id: &str) -> Result<()> {
-        self.send("POST", &format!("/libpod/containers/{id}/restart"), None)
+        self.awake(id, "restart")
+    }
+
+    /// Freezes all processes of a running container; they keep their memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status, e.g. because the container is not running.
+    pub fn pause_container(&self, id: &str) -> Result<()> {
+        self.container_action(id, "pause")
+    }
+
+    /// Lets a paused container go on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status, e.g. because the container is not paused.
+    pub fn unpause_container(&self, id: &str) -> Result<()> {
+        self.container_action(id, "unpause")
+    }
+
+    /// Ends a running or paused container at once, without letting it clean up.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
+    pub fn kill_container(&self, id: &str) -> Result<()> {
+        self.container_action(id, "kill")
+    }
+
+    fn container_action(&self, id: &str, action: &str) -> Result<()> {
+        self.send("POST", &format!("/libpod/containers/{id}/{action}"), None)
             .map(|_| ())
+    }
+
+    /// Podman refuses to stop or restart a paused container, so wake it if that is the reason.
+    fn awake(&self, id: &str, action: &str) -> Result<()> {
+        let done = self.container_action(id, action);
+        if done.is_err() && self.is_paused(id) {
+            self.unpause_container(id)?;
+            return self.container_action(id, action);
+        }
+        done
+    }
+
+    fn is_paused(&self, id: &str) -> bool {
+        self.get_json::<serde_json::Value>(&format!("/libpod/containers/{id}/json"))
+            .is_ok_and(|c| c.pointer("/State/Status").is_some_and(|s| s == "paused"))
     }
 
     /// Removes a container; `force` removes it even while running.
@@ -431,6 +482,7 @@ pub fn api_message(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{ok, serve};
     use std::{
         io::{Read as _, Write as _},
         thread,
@@ -496,6 +548,55 @@ mod tests {
                 .join()
                 .unwrap()
                 .starts_with("POST /v5.0.0/libpod/containers/x/start")
+        );
+    }
+
+    const REFUSED: &str = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 23\r\n\r\n{\"message\":\"improper\"}\n";
+    const DONE: &str = "HTTP/1.1 204 No Content\r\n\r\n";
+
+    /// The method and path of each request, without the API prefix.
+    fn paths(requests: &[String]) -> Vec<String> {
+        requests
+            .iter()
+            .filter_map(|r| r.lines().next())
+            .map(|l| {
+                l.replace("/v5.0.0/libpod/containers/", "")
+                    .replace(" HTTP/1.1", "")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paused_containers_are_woken_when_podman_refuses() {
+        let paused = || ok(r#"{"State":{"Status":"paused"}}"#);
+        let (client, server) = serve("wake-start", vec![REFUSED.into(), paused(), DONE.into()]);
+        client.start_container("x").unwrap();
+        assert_eq!(
+            paths(&server.join().unwrap()),
+            ["POST x/start", "GET x/json", "POST x/unpause"]
+        );
+        let (client, server) = serve(
+            "wake-stop",
+            vec![REFUSED.into(), paused(), DONE.into(), DONE.into()],
+        );
+        client.stop_container("x").unwrap();
+        assert_eq!(
+            paths(&server.join().unwrap()),
+            ["POST x/stop", "GET x/json", "POST x/unpause", "POST x/stop"]
+        );
+    }
+
+    #[test]
+    fn other_refusals_are_reported_as_they_are() {
+        let (client, server) = serve(
+            "wake-not",
+            vec![REFUSED.into(), ok(r#"{"State":{"Status":"exited"}}"#)],
+        );
+        let error = client.restart_container("x").unwrap_err();
+        assert!(matches!(error, Error::Api { status: 500, .. }), "{error}");
+        assert_eq!(
+            paths(&server.join().unwrap()),
+            ["POST x/restart", "GET x/json"]
         );
     }
 

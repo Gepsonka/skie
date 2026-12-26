@@ -87,6 +87,11 @@ impl Container {
     }
 
     #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.container_state() == ContainerState::Paused
+    }
+
+    #[must_use]
     pub fn created_unix(&self) -> Option<i64> {
         parse_rfc3339(&self.created)
     }
