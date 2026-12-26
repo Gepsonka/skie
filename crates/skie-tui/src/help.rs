@@ -96,6 +96,7 @@ const CONTAINERS: &[Entry] = &[
     act('x', "x", "stop", "stop"),
     act('r', "r", "restart", "restart"),
     act('t', "t", "shell", "open a shell in it"),
+    act('T', "T", "", "attach to its main process"),
     act('b', "b", "browser", "open a published port in the browser"),
     act('n', "n", "new", "run a new container"),
     act('d', "d", "remove", "remove, running or not"),

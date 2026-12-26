@@ -70,7 +70,7 @@ pub use container_tools::Processes;
 pub use disk::DiskUsage;
 pub use error::{Error, Result};
 pub use image_info::HistoryEntry;
-pub use live::{ExecConn, ExecSpec, ExecState, LogOptions};
+pub use live::{ExecSpec, ExecState, LogOptions, TtyConn};
 pub use manifests::PlatformImage;
 pub use networks::{NetworkSpec, PrunedNetwork, is_cidr};
 pub use pods::{KubePlayReport, PodSpec};

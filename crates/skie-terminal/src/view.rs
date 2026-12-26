@@ -57,10 +57,20 @@ enum State {
     Closed,
 }
 
-/// An interactive shell inside a running container.
+/// What a terminal shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A new shell in the container.
+    Shell,
+    /// The container's main process, which must have a TTY.
+    Main,
+}
+
+/// A terminal inside a running container.
 pub struct TerminalView {
     client: Client,
     container: String,
+    kind: Kind,
     emu: Emulator,
     session: Option<Session>,
     state: State,
@@ -79,12 +89,14 @@ impl TerminalView {
     pub fn new(
         client: Client,
         container: impl Into<String>,
+        kind: Kind,
         palette: Palette,
         cx: &Context<'_, Self>,
     ) -> Self {
         Self {
             client,
             container: container.into(),
+            kind,
             emu: Emulator::new(80, 24, palette),
             session: None,
             state: State::Idle,
@@ -135,17 +147,26 @@ impl TerminalView {
     fn connect(&mut self, cx: &Context<'_, Self>) {
         self.state = State::Connecting;
         let (cols, rows) = (grid_u16(self.emu.cols()), grid_u16(self.emu.rows()));
-        let (client, container) = (self.client.clone(), self.container.clone());
+        let (client, container, kind) = (self.client.clone(), self.container.clone(), self.kind);
         self.session_task = Some(cx.spawn(async move |this, cx| {
             let started = cx
                 .background_executor()
-                .spawn(async move { Session::start(&client, &container, cols, rows) })
+                .spawn(async move {
+                    match kind {
+                        Kind::Shell => Session::start(&client, &container, cols, rows),
+                        Kind::Main => Session::attach(&client, &container, cols, rows),
+                    }
+                })
                 .await;
             let (session, mut events) = match started {
                 Ok(pair) => pair,
                 Err(e) => {
                     this.update(cx, |this, cx| {
-                        this.print_status(&format!("could not start a shell: {e}"), true);
+                        let failed = match kind {
+                            Kind::Shell => "could not start a shell",
+                            Kind::Main => "could not attach",
+                        };
+                        this.print_status(&format!("{failed}: {e}"), true);
                         this.state = State::Closed;
                         cx.notify();
                     })
@@ -196,12 +217,17 @@ impl TerminalView {
                     s.write(reply);
                 }
             }
+            SessionEvent::Replay(bytes) => {
+                self.emu.feed(&bytes);
+            }
             SessionEvent::Closed(code) => {
                 self.session = None;
                 self.state = State::Closed;
-                let text = match code {
-                    Some(0) | None => "session closed".to_owned(),
-                    Some(c) => format!("session closed (exit code {c})"),
+                let text = match (self.kind, code) {
+                    (Kind::Shell, Some(0) | None) => "session closed".to_owned(),
+                    (Kind::Shell, Some(c)) => format!("session closed (exit code {c})"),
+                    (Kind::Main, None) => "connection closed".to_owned(),
+                    (Kind::Main, Some(c)) => format!("the main process ended (exit code {c})"),
                 };
                 self.print_status(&text, false);
             }
@@ -234,7 +260,7 @@ impl TerminalView {
         }
     }
 
-    /// Sends the clipboard's text to the shell.
+    /// Sends the clipboard's text to the process.
     pub fn paste(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             let bytes = keys::paste_bytes(&text, self.emu.modes());

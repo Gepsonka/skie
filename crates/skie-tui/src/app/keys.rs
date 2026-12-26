@@ -961,8 +961,8 @@ impl App {
                 });
                 return;
             }
-            Local::Terminal { id, name } => {
-                self.pending = Some(Pending::Terminal { id, name });
+            Local::Terminal { what, id, name } => {
+                self.pending = Some(Pending::Terminal { what, id, name });
                 return;
             }
             Local::SaveText { path, text } => std::fs::write(&path, text)

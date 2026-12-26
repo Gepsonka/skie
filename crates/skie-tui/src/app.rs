@@ -18,6 +18,7 @@ use skie_podman::docker_compat::Compat;
 use skie_podman::stats::Totals;
 
 use crate::connections::RemoteConnections;
+use crate::console;
 use crate::containers::ContainersView;
 use crate::detail::Detail;
 use crate::editor;
@@ -31,7 +32,7 @@ use crate::info::{self, Lines, Overview, Scroll};
 use crate::kube::KubeState;
 use crate::kube_worker::KubeCommand;
 use crate::list::{ListState, Mode};
-use crate::local::EditFor;
+use crate::local::{Console, EditFor};
 use crate::machines::MachinesState;
 use crate::ops::Op;
 use crate::page::Page;
@@ -116,8 +117,12 @@ enum Pending {
         text: String,
         purpose: EditFor,
     },
-    /// Run a shell in a container.
-    Terminal { id: String, name: String },
+    /// Talk to something in a container.
+    Terminal {
+        what: Console,
+        id: String,
+        name: String,
+    },
 }
 
 /// The settings, and where they are kept. Without a place they cannot be changed.
@@ -566,16 +571,20 @@ impl App {
         }
         paste_as_one(false);
         ratatui::restore();
+        let lent = console::lend();
         let notice = match pending {
             Pending::Edit {
                 name,
                 text,
                 purpose,
             } => self.edit(&name, &text, purpose),
-            Pending::Terminal { id, name } => shell(self.snapshot.socket.as_deref(), &id, &name)
-                .err()
-                .map(Err),
+            Pending::Terminal { what, id, name } => {
+                console::run(self.snapshot.socket.as_deref(), what, &id, &name)
+                    .err()
+                    .map(Err)
+            }
         };
+        drop(lent);
         *terminal = ratatui::init();
         paste_as_one(true);
         if let Some(reader) = &self.reader {
@@ -631,34 +640,6 @@ fn paste_as_one(on: bool) {
         drop(execute!(out, EnableBracketedPaste));
     } else {
         drop(execute!(out, DisableBracketedPaste));
-    }
-}
-
-/// Run a shell in the container `id` on this terminal until it ends.
-fn shell(socket: Option<&Path>, id: &str, name: &str) -> Result<(), String> {
-    const SHELL: &str = "command -v bash >/dev/null 2>&1 && exec bash || exec sh";
-    let podman = skie_podman::machine::find_podman()
-        .ok_or("The podman program was not found; it is needed for a shell")?;
-    let mut command = std::process::Command::new(podman);
-    // The engine in use is not always the one `podman` would pick by itself.
-    #[cfg(unix)]
-    if let Some(socket) = socket {
-        command
-            .arg("--url")
-            .arg(format!("unix://{}", socket.display()));
-    }
-    #[cfg(not(unix))]
-    let _ = socket;
-    let status = command
-        .args(["exec", "-it", id, "sh", "-c", SHELL])
-        .status()
-        .map_err(|error| format!("Could not open a shell in {name}: {error}"))?;
-    match status.code() {
-        // Podman's own failures; anything else is how the last command in the shell went.
-        Some(code @ 125..=127) => Err(format!(
-            "Could not open a shell in {name}: podman exec ended with {code}"
-        )),
-        _ => Ok(()),
     }
 }
 

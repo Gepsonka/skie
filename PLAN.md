@@ -66,6 +66,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Extension host (QuickJS, Podman Desktop-style API subset) + Extensions page — see docs/extensions.md
 - [x] Podman machine create/remove, resources (CPU/RAM/disk), set default
 - [x] Container terminal (exec) and streaming logs (follow) — `skie-terminal`; logs follow with auto-scroll, copy and reattach on restart; terminal has colors, scrollback, selection, paste, resize
+- [x] Attach to the main process of a container that has a terminal (Attach tab; `T` in the terminal app); leaving it never stops it
 - [x] Pull with per-layer progress, tag, push (with progress, optional credentials), build from Containerfile (context tar, build args, streamed log)
 - [x] Run form: volumes (bind/named), network, restart policy, memory/CPU limits
 - [x] Run form, more options: interactive terminal, entrypoint, working directory, user, hostname, DNS, extra hosts, capabilities, read-only, privileged (`run_options.rs`)

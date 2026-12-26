@@ -2336,6 +2336,48 @@ async fn the_terminal_tab_opens_a_shell_and_forwards_keystrokes(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn attaching_talks_to_the_main_process_if_it_has_a_terminal(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (inspect, attach) = (
+        format!("/libpod/containers/{WEB}/json"),
+        format!("/libpod/containers/{WEB}/attach"),
+    );
+    fake.route("GET", &inspect, 200, r#"{"Config":{"Tty":false}}"#);
+    fake.hijack("POST", &attach, "main> ");
+    fake.route("POST", &format!("/libpod/containers/{WEB}/resize"), 200, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let inspected = |h: &Harness, cx: &mut VisualTestContext| {
+        h.skie.read_with(cx, |s, _| s.detail.inspect.is_some())
+    };
+
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_until(cx, "the details", |_| inspected(&h, &mut vcx));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-Attach").is_none());
+
+    fake.route("GET", &inspect, 200, r#"{"Config":{"Tty":true}}"#);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_until(cx, "the details", |_| inspected(&h, &mut vcx));
+    vcx.run_until_parked();
+    click(&mut vcx, "tab-Attach");
+    let term = h
+        .skie
+        .read_with(&vcx, |s, _| s.detail.attached.clone())
+        .expect("a running container can be attached to");
+    wait_until(cx, "what the main process shows", |cx| {
+        cx.read_entity(&term, |t, _| t.screen_text().contains("main>"))
+    });
+    vcx.simulate_keystrokes("h i enter");
+    wait_until(cx, "the keys to arrive", |_| fake.typed().ends_with("hi\r"));
+
+    // Leaving the page must not type anything into the process, as it does into a shell.
+    drop(term);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(fake.typed(), "hi\r");
+}
+
+#[gpui::test]
 async fn a_stopped_container_has_no_terminal(cx: &mut TestAppContext) {
     use crate::app::DetailTab;
     let fake = FakePodman::healthy();

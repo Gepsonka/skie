@@ -13,7 +13,7 @@ use crate::detail::Tab;
 use crate::engine::{Command, ContainerAction, Resource};
 use crate::forms::FormKind;
 use crate::list::{ListState, Mode, PageKey as KeyResult, Row, SortKey, dispatch, each};
-use crate::local::Local;
+use crate::local::{Console, Local};
 use crate::ops::{ContainerOp, Op};
 use crate::picker::{Choice, Item, Picker};
 
@@ -180,13 +180,20 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult 
         KeyCode::Char('u') if container.is_running() => open(container, Tab::Processes),
         KeyCode::Char('y') => open(container, Tab::Kube),
         KeyCode::Char('i') => open(container, Tab::Inspect),
-        KeyCode::Char('t') if container.is_running() => {
-            KeyResult::Command(Command::Local(Local::Terminal { id, name }))
+        KeyCode::Char('t' | 'T') if container.is_running() => {
+            let what = if key.code == KeyCode::Char('t') {
+                Console::Shell
+            } else {
+                Console::Main
+            };
+            KeyResult::Command(Command::Local(Local::Terminal { what, id, name }))
         }
         KeyCode::Char('H') if container.is_running() => {
             KeyResult::Command(op(container, ContainerOp::CheckHealth))
         }
-        KeyCode::Char('t' | 'u' | 'H') => KeyResult::Refused(format!("{name} is not running")),
+        KeyCode::Char('t' | 'T' | 'u' | 'H') => {
+            KeyResult::Refused(format!("{name} is not running"))
+        }
         KeyCode::Char('e') => KeyResult::Form(FormKind::Rename { id, name }),
         KeyCode::Char('c') => KeyResult::Form(FormKind::Commit { id, name }),
         KeyCode::Char('E') => KeyResult::Form(FormKind::Export { id, name }),
@@ -196,7 +203,7 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult 
 }
 
 /// The keys above that need a container under the cursor.
-const ACTIONS: [KeyCode; 14] = [
+const ACTIONS: [KeyCode; 15] = [
     KeyCode::Enter,
     KeyCode::Char('o'),
     KeyCode::Char('v'),
@@ -204,6 +211,7 @@ const ACTIONS: [KeyCode; 14] = [
     KeyCode::Char('y'),
     KeyCode::Char('i'),
     KeyCode::Char('t'),
+    KeyCode::Char('T'),
     KeyCode::Char('b'),
     KeyCode::Char('H'),
     KeyCode::Char('e'),
@@ -407,7 +415,7 @@ mod tests {
     use crate::engine::{Command, ContainerAction, Resource};
     use crate::forms::FormKind;
     use crate::list::Mode;
-    use crate::local::Local;
+    use crate::local::{Console, Local};
 
     fn container(id: &str, name: &str, state: &str) -> Container {
         Container {
@@ -436,6 +444,29 @@ mod tests {
             .iter()
             .map(|row| row.name().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn t_opens_a_shell_and_shift_t_attaches_to_the_main_process() {
+        let all = sample();
+        let mut view = ContainersView::default();
+        for (pressed, what) in [('t', Console::Shell), ('T', Console::Main)] {
+            assert_eq!(
+                view.handle_key(key(KeyCode::Char(pressed)), &all, &[]),
+                KeyResult::Command(Command::Local(Local::Terminal {
+                    what,
+                    id: "c1".to_owned(),
+                    name: "alpha".to_owned(),
+                })),
+                "{pressed}"
+            );
+        }
+        view.handle_key(key(KeyCode::Char('j')), &all, &[]);
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('T')), &all, &[]),
+            KeyResult::Refused("Mid is not running".to_owned()),
+            "nothing to attach to"
+        );
     }
 
     #[test]

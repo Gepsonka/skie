@@ -18,8 +18,10 @@ pub enum Local {
         /// What.
         text: String,
     },
-    /// Hand the terminal to a shell in a container.
+    /// Hand the terminal to something in a container.
     Terminal {
+        /// What to talk to.
+        what: Console,
         /// The container's id.
         id: String,
         /// Its name, for messages.
@@ -38,6 +40,15 @@ pub enum Local {
         /// Whether to look for a newer release at every start.
         check_updates: bool,
     },
+}
+
+/// What the terminal is handed to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Console {
+    /// A new shell.
+    Shell,
+    /// The container's main process.
+    Main,
 }
 
 /// What happens with a text once the editor is closed.
