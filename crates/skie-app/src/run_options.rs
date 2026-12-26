@@ -28,6 +28,7 @@ pub struct RunOptions {
     pub hostname: Entity<InputState>,
     pub dns: Entity<InputState>,
     pub hosts: Entity<InputState>,
+    pub secrets: Entity<InputState>,
     pub cap_add: Entity<InputState>,
     pub cap_drop: Entity<InputState>,
     pub read_only: bool,
@@ -48,6 +49,7 @@ impl RunOptions {
             hostname: input("optional, e.g. web"),
             dns: input("optional, e.g. 1.1.1.1"),
             hosts: input("optional, e.g. db:10.0.0.5"),
+            secrets: input("optional, e.g. server-key, TOKEN=api-token"),
             cap_add: input("optional, e.g. NET_ADMIN"),
             cap_drop: input("optional, e.g. ALL"),
             read_only: false,
@@ -71,6 +73,7 @@ impl RunOptions {
         spec.hostname = read(&self.hostname);
         spec.dns = forms::parse_dns(&read(&self.dns))?;
         spec.hosts = forms::parse_hosts(&read(&self.hosts))?;
+        spec.secrets = forms::parse_secrets(&read(&self.secrets))?;
         spec.security = Security {
             privileged: self.privileged,
             read_only_root: self.read_only,
@@ -179,6 +182,11 @@ impl RunOptions {
                     "Comma-separated NAME:ADDRESS pairs for /etc/hosts.",
                     &self.hosts,
                 ),
+            ))
+            .child(field(
+                "Secrets",
+                "Comma-separated names from the Secrets page: NAME is the file /run/secrets/NAME, VARIABLE=NAME sets a variable.",
+                &self.secrets,
             ))
             .child(pair(
                 field(

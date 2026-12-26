@@ -21,6 +21,7 @@ mod progress;
 mod prune;
 pub mod registry;
 mod run_spec;
+mod secrets;
 pub mod stats;
 mod stream;
 #[cfg(test)]
@@ -46,7 +47,8 @@ pub use networks::{NetworkSpec, PrunedNetwork, is_cidr};
 pub use pods::{KubePlayReport, PodSpec};
 pub use progress::{Layer, LayerState, TransferProgress};
 pub use prune::{Prune, Pruned};
-pub use run_spec::{Mount, NetworkMode, RestartPolicy, RunSpec, Security};
+pub use run_spec::{Mount, NetworkMode, RestartPolicy, RunSpec, SecretUse, Security};
+pub use secrets::{MAX_SECRET_SIZE, Secret};
 pub use stream::{CancelHandle, Demuxer, LogStream};
 pub use transfer::{Credentials, PushOptions, split_image_name};
 pub use volumes::{PrunedVolume, VolumeSpec};

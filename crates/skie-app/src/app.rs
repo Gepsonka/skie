@@ -30,7 +30,7 @@ use crate::{
     palette::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, GoToPage10, GoToPage11, GoToPage12, GoToPage13,
-        GoToPage14, GoToPage15, OpenPalette, OpenSettings, Palette, Refresh,
+        GoToPage14, GoToPage15, GoToPage16, OpenPalette, OpenSettings, Palette, Refresh,
     },
     quadlets::QuadletsView,
     registries::Registries,
@@ -53,6 +53,7 @@ pub enum Page {
     Pods,
     Volumes,
     Networks,
+    Secrets,
     Machines,
     Kubernetes,
     Docker,
@@ -65,13 +66,14 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Dashboard,
         Self::Containers,
         Self::Images,
         Self::Pods,
         Self::Volumes,
         Self::Networks,
+        Self::Secrets,
         Self::Compose,
         Self::Registries,
         Self::Machines,
@@ -91,6 +93,7 @@ impl Page {
             Self::Pods => "Pods",
             Self::Volumes => "Volumes",
             Self::Networks => "Networks",
+            Self::Secrets => "Secrets",
             Self::Machines => "Podman Machines",
             Self::Kubernetes => "Kubernetes",
             Self::Docker => "Docker Compatibility",
@@ -112,6 +115,7 @@ impl Page {
             Self::Pods => "pods",
             Self::Volumes => "volumes",
             Self::Networks => "networks",
+            Self::Secrets => "secrets",
             Self::Machines => "machines",
             Self::Kubernetes => "kubernetes",
             Self::Docker => "docker",
@@ -151,6 +155,8 @@ pub enum Route {
     NetworkCreate,
     /// The first-run checklist (see `setup_page.rs`).
     Setup,
+    /// The form for a new secret, or for a new value of the named one.
+    SecretCreate(Option<String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -466,6 +472,7 @@ impl Skie {
             (Some("image-detail"), Some(image)) => {
                 self.go(Route::ImageDetail(image.to_owned()), window, cx);
             }
+            (Some("secret-create"), _) => self.go(Route::SecretCreate(None), window, cx),
             (Some("image-load"), _) => self.go(Route::ImageLoad, window, cx),
             (Some("pod-create"), _) => self.go(Route::PodCreate, window, cx),
             (Some("play-kube"), _) => self.go(Route::PlayKube, window, cx),
@@ -762,6 +769,7 @@ impl Skie {
             Route::Pod(_) | Route::PodCreate | Route::PlayKube => Page::Pods,
             Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
             Route::Network(_) | Route::NetworkCreate => Page::Networks,
+            Route::SecretCreate(_) => Page::Secrets,
             Route::Setup => return None,
         })
     }
@@ -777,6 +785,7 @@ impl Skie {
                 Page::Pods => Some(snap.pods.len()),
                 Page::Volumes => Some(snap.volumes.len()),
                 Page::Networks => Some(snap.networks.len()),
+                Page::Secrets => Some(snap.secrets.len()),
                 Page::Compose => Some(crate::compose::project_count(engine)),
                 Page::Extensions => Some(ext.list.len()),
                 Page::Tasks => Some(engine.tasks.running()).filter(|n| *n > 0),
@@ -1182,6 +1191,8 @@ impl Render for Skie {
             Route::Page(Page::Pods) => self.pods(engine, cx),
             Route::Page(Page::Volumes) => self.volumes(engine, cx),
             Route::Page(Page::Networks) => self.networks(engine, cx),
+            Route::Page(Page::Secrets) => self.secrets(engine, cx),
+            Route::SecretCreate(replacing) => self.secret_create(replacing.as_deref(), cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
             Route::Page(Page::Kubernetes) => div().size_full().child(self.kube.clone()),
             Route::Page(Page::Quadlets) => div().size_full().child(self.quadlets.clone()),
@@ -1248,6 +1259,7 @@ impl Render for Skie {
             .on_action(cx.listener(|this, _: &GoToPage13, w, cx| this.go_to_nth(12, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage14, w, cx| this.go_to_nth(13, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage15, w, cx| this.go_to_nth(14, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage16, w, cx| this.go_to_nth(15, w, cx)))
             .relative()
             .flex()
             .flex_col()

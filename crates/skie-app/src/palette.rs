@@ -47,6 +47,7 @@ actions_eq!(
         GoToPage13,
         GoToPage14,
         GoToPage15,
+        GoToPage16,
     ]
 );
 
@@ -67,13 +68,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-7", GoToPage7, None),
         KeyBinding::new("secondary-8", GoToPage8, None),
         KeyBinding::new("secondary-9", GoToPage9, None),
-        // Past the ninth: ⌘0 is the tenth, ⌘⇧1…⌘⇧5 the eleventh to fifteenth.
+        // Past the ninth: ⌘0 is the tenth, ⌘⇧1…⌘⇧6 the eleventh to sixteenth.
         KeyBinding::new("secondary-0", GoToPage10, None),
         KeyBinding::new("secondary-shift-1", GoToPage11, None),
         KeyBinding::new("secondary-shift-2", GoToPage12, None),
         KeyBinding::new("secondary-shift-3", GoToPage13, None),
         KeyBinding::new("secondary-shift-4", GoToPage14, None),
         KeyBinding::new("secondary-shift-5", GoToPage15, None),
+        KeyBinding::new("secondary-shift-6", GoToPage16, None),
     ]);
 }
 
@@ -95,6 +97,7 @@ pub fn page_actions() -> [Box<dyn Action>; Page::ALL.len()] {
         Box::new(GoToPage13),
         Box::new(GoToPage14),
         Box::new(GoToPage15),
+        Box::new(GoToPage16),
     ]
 }
 
@@ -104,7 +107,7 @@ pub fn page_shortcut(page: Page) -> Option<String> {
     shortcut_for_position(n)
 }
 
-/// The label for the n-th (1-based) sidebar page: `⌘1`…`⌘9`, `⌘0`, then `⌘⇧1`…`⌘⇧5`.
+/// The label for the n-th (1-based) sidebar page: `⌘1`…`⌘9`, `⌘0`, then `⌘⇧1`…`⌘⇧6`.
 fn shortcut_for_position(n: usize) -> Option<String> {
     let m = modifier_glyph();
     let shift = if cfg!(target_os = "macos") {
@@ -115,7 +118,7 @@ fn shortcut_for_position(n: usize) -> Option<String> {
     match n {
         1..=9 => Some(format!("{m}{n}")),
         10 => Some(format!("{m}0")),
-        11..=15 => Some(format!("{m}{shift}{}", n - 10)),
+        11..=16 => Some(format!("{m}{shift}{}", n - 10)),
         _ => None,
     }
 }
@@ -653,7 +656,12 @@ impl Skie {
         let searchable = matches!(
             &self.route,
             Route::Page(
-                Page::Containers | Page::Images | Page::Pods | Page::Volumes | Page::Networks
+                Page::Containers
+                    | Page::Images
+                    | Page::Pods
+                    | Page::Volumes
+                    | Page::Networks
+                    | Page::Secrets
             )
         );
         if searchable {
@@ -949,6 +957,6 @@ mod tests {
         assert!(labels[10].ends_with('1') && labels[10].contains('⇧') == cfg!(target_os = "macos"));
         let unique: std::collections::HashSet<_> = labels.iter().collect();
         assert_eq!(unique.len(), labels.len(), "labels must be unique");
-        assert_eq!(shortcut_for_position(16), None);
+        assert_eq!(shortcut_for_position(17), None);
     }
 }

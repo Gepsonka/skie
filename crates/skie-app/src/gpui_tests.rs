@@ -217,15 +217,15 @@ async fn shortcuts_reach_pages_past_the_ninth(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
     vcx.run_until_parked();
-    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧5 the eleventh to fifteenth.
+    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧6 the eleventh to sixteenth.
     vcx.simulate_keystrokes(&format!("{CMD}-0"));
     assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[9]));
-    for (key, idx) in [(1, 10), (3, 12), (5, 14)] {
+    for (key, idx) in [(1, 10), (3, 12), (6, 15)] {
         vcx.simulate_keystrokes(&format!("{CMD}-shift-{key}"));
         assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[idx]), "⌘⇧{key}");
     }
     // The last one is Settings; its nav label shows its shortcut.
-    assert_eq!(Page::ALL[14], Page::Settings);
+    assert_eq!(Page::ALL[15], Page::Settings);
 }
 
 #[gpui::test]
@@ -2425,6 +2425,76 @@ async fn archives_are_loaded_and_filesystems_imported(cx: &mut TestAppContext) {
     );
     assert!(fake.saw("POST /libpod/images/import?reference=localhost/my-app:latest"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// ---- Secrets ---------------------------------------------------------------------------------
+
+#[gpui::test]
+async fn a_secret_is_stored_without_showing_up_in_tasks(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("POST", "/libpod/secrets/create", 200, r#"{"ID":"1"}"#);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Secrets));
+    wait_for_element(cx, &mut vcx, "create-secret");
+    click(&mut vcx, "create-secret");
+    assert_eq!(route(&h, &mut vcx), Route::SecretCreate(None));
+
+    let fill = |vcx: &mut VisualTestContext, name: &str, value: &str| {
+        h.skie.update_in(vcx, |s, window, cx| {
+            let form = s.res.secret_form.as_ref().expect("the form opens");
+            form.name
+                .update(cx, |i, cx| i.set_value(name.to_owned(), window, cx));
+            form.value
+                .update(cx, |i, cx| i.set_value(value.to_owned(), window, cx));
+        });
+    };
+    fill(&mut vcx, "token", "");
+    click(&mut vcx, "secret-go");
+    vcx.run_until_parked();
+    assert!(
+        !fake.saw("POST /libpod/secrets/create"),
+        "there is no value"
+    );
+
+    fill(&mut vcx, "token", "s3cret ");
+    click(&mut vcx, "secret-go");
+    wait_until(cx, "the form to close", |cx| {
+        h.skie
+            .read_with(cx, |s, _| s.route == Route::Page(Page::Secrets))
+    });
+    let request = "POST /libpod/secrets/create?name=token";
+    assert!(fake.saw(request), "{:?}", fake.requests());
+    assert_eq!(fake.body_of(request).as_deref(), Some("s3cret "));
+    h.engine.read_with(&vcx, |e, _| {
+        assert!(!e.tasks.newest_first().any(|t| t.title.contains("s3cret")));
+    });
+}
+
+#[gpui::test]
+async fn secrets_are_listed_replaced_and_deleted(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/secrets/json",
+        200,
+        r#"[{"ID":"1","Spec":{"Name":"token","Driver":{"Name":"file"}}}]"#,
+    );
+    fake.route("DELETE", "/libpod/secrets/token", 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Secrets));
+    wait_for_element(cx, &mut vcx, "replace-token");
+    click(&mut vcx, "replace-token");
+    assert_eq!(
+        route(&h, &mut vcx),
+        Route::SecretCreate(Some("token".into()))
+    );
+    wait_for_element(cx, &mut vcx, "secret-cancel");
+    click(&mut vcx, "secret-cancel");
+    wait_for_element(cx, &mut vcx, "rm-secret-token");
+    click(&mut vcx, "rm-secret-token");
+    wait_until(cx, "the request", |_| {
+        fake.saw("DELETE /libpod/secrets/token")
+    });
 }
 
 // ---- Pause and kill --------------------------------------------------------------------------

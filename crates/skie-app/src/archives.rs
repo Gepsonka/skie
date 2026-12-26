@@ -212,7 +212,7 @@ impl Skie {
     }
 
     /// Opens the native file chooser and hands over what was picked, if anything.
-    fn pick_files(
+    pub fn pick_files(
         multiple: bool,
         window: &Window,
         cx: &Context<'_, Self>,

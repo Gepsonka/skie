@@ -16,7 +16,7 @@
 )]
 
 use skie_podman::{
-    Client, NetworkSpec, PodSpec, RunSpec, Security, VolumeSpec,
+    Client, NetworkSpec, PodSpec, RunSpec, SecretUse, Security, VolumeSpec,
     machine::{list_machines, socket_candidates},
     models::ContainerState,
 };
@@ -48,6 +48,7 @@ impl Drop for Cleanup {
         }
         let _ = self.0.remove_volume("skie-test-vol", true);
         let _ = self.0.remove_network("skie-test-net", true);
+        let _ = self.0.remove_secret("skie-test-secret");
     }
 }
 
@@ -381,4 +382,50 @@ fn paused_containers_can_be_started_stopped_and_killed() {
     c.pause_container(&id).unwrap();
     c.kill_container(&id).unwrap();
     assert_eq!(state(), ContainerState::Exited);
+}
+
+#[test]
+#[ignore = "needs a running Podman (and an alpine:3.20 image or network access)"]
+fn containers_can_read_secrets() {
+    let c = client();
+    let _cleanup = Cleanup(c.clone());
+    let _ = c.remove_container("skie-test-solo", true);
+    let name = "skie-test-secret";
+    let _ = c.remove_secret(name);
+    c.create_secret(name, b"first", false).unwrap();
+    assert!(c.create_secret(name, b"second", false).is_err(), "taken");
+    c.create_secret(name, b"second", true).unwrap();
+    assert!(c.secrets().unwrap().iter().any(|s| s.name == name));
+
+    let used = |env: Option<&str>| SecretUse {
+        name: name.into(),
+        env: env.map(str::to_owned),
+    };
+    let id = c
+        .run_container(
+            &RunSpec {
+                image: "alpine:3.20".into(),
+                name: "skie-test-solo".into(),
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "echo file=$(cat /run/secrets/skie-test-secret) env=$TOKEN".into(),
+                ],
+                secrets: vec![used(None), used(Some("TOKEN"))],
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let logs = c.container_logs(&id, 10).unwrap();
+    assert!(logs.contains("file=second env=second"), "{logs}");
+    let inspect = c.inspect_container(&id).unwrap();
+    assert!(
+        !inspect.contains("second"),
+        "the value is not in the settings"
+    );
+
+    c.remove_secret(name).unwrap();
+    assert!(!c.secrets().unwrap().iter().any(|s| s.name == name));
 }

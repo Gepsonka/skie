@@ -43,6 +43,7 @@ mod quadlets;
 mod registries;
 mod resources;
 mod run_options;
+mod secrets;
 mod selection;
 mod settings;
 mod setup;
