@@ -1,5 +1,7 @@
 //! The "Run image" form's container description and its mapping to Podman's `SpecGenerator` JSON.
 
+use std::net::IpAddr;
+
 use serde_json::{Map, Value, json};
 
 use crate::client::qualify_image_ref;
@@ -42,6 +44,21 @@ pub enum RestartPolicy {
     UnlessStopped,
 }
 
+/// What the container may do to the machine it runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Security {
+    /// Turns off most isolation from the host.
+    pub privileged: bool,
+    /// The container cannot write to its own filesystem, except `/tmp`, `/run` and mounts.
+    pub read_only_root: bool,
+    /// Processes cannot gain privileges, e.g. through setuid programs.
+    pub no_new_privileges: bool,
+    /// Capabilities on top of the default ones, e.g. `CAP_NET_ADMIN`.
+    pub cap_add: Vec<String>,
+    /// Capabilities taken away; `ALL` for every one.
+    pub cap_drop: Vec<String>,
+}
+
 /// What to run: the subset of Podman's `SpecGenerator` that the "Run image" form edits.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunSpec {
@@ -60,6 +77,20 @@ pub struct RunSpec {
     pub memory_bytes: Option<u64>,
     /// CPU limit as a number of cores (may be fractional).
     pub cpus: Option<f64>,
+    /// Keep a terminal and standard input open, like `podman run -it`.
+    pub interactive: bool,
+    /// Overrides the image's entrypoint when non-empty.
+    pub entrypoint: Vec<String>,
+    /// Directory the command starts in; empty for the image's.
+    pub workdir: String,
+    /// `user[:group]`, by name or number; empty for the image's.
+    pub user: String,
+    pub hostname: String,
+    /// Name servers used instead of the host's.
+    pub dns: Vec<IpAddr>,
+    /// `(name, address)` pairs added to `/etc/hosts`.
+    pub hosts: Vec<(String, String)>,
+    pub security: Security,
 }
 
 /// CFS period used to express a fractional CPU limit as a quota.
@@ -181,7 +212,55 @@ impl RunSpec {
         if !limits.is_empty() {
             m.insert("resource_limits".into(), Value::Object(limits));
         }
+        self.add_options(&mut m);
         Value::Object(m)
+    }
+
+    fn add_options(&self, m: &mut Map<String, Value>) {
+        if self.interactive {
+            m.insert("terminal".into(), json!(true));
+            m.insert("stdin".into(), json!(true));
+        }
+        for (key, value) in [
+            ("work_dir", &self.workdir),
+            ("user", &self.user),
+            ("hostname", &self.hostname),
+        ] {
+            if !value.is_empty() {
+                m.insert(key.into(), json!(value));
+            }
+        }
+        for (key, values) in [
+            ("entrypoint", &self.entrypoint),
+            ("cap_add", &self.security.cap_add),
+            ("cap_drop", &self.security.cap_drop),
+        ] {
+            if !values.is_empty() {
+                m.insert(key.into(), json!(values));
+            }
+        }
+        if !self.dns.is_empty() {
+            m.insert("dns_server".into(), json!(self.dns));
+        }
+        if !self.hosts.is_empty() {
+            let hosts: Vec<String> = self
+                .hosts
+                .iter()
+                .map(|(name, address)| format!("{name}:{address}"))
+                .collect();
+            m.insert("hostadd".into(), json!(hosts));
+        }
+        if self.security.privileged {
+            m.insert("privileged".into(), json!(true));
+        }
+        if self.security.read_only_root {
+            m.insert("read_only_filesystem".into(), json!(true));
+            // What `podman run --read-only` does too: most programs need somewhere to write.
+            m.insert("read_write_tmpfs".into(), json!(true));
+        }
+        if self.security.no_new_privileges {
+            m.insert("no_new_privileges".into(), json!(true));
+        }
     }
 }
 
@@ -291,5 +370,47 @@ mod tests {
         assert_eq!(v["resource_limits"]["cpu"]["quota"], 150_000);
         assert_eq!(v["resource_limits"]["cpu"]["period"], 100_000);
         assert!(base().to_json().get("resource_limits").is_none());
+    }
+
+    #[test]
+    fn options_use_podmans_names() {
+        let v = RunSpec {
+            interactive: true,
+            entrypoint: vec!["/bin/sh".into(), "-c".into()],
+            workdir: "/srv".into(),
+            user: "1000:1000".into(),
+            hostname: "box".into(),
+            dns: vec![IpAddr::from([1, 1, 1, 1])],
+            hosts: vec![("db".into(), "10.0.0.5".into())],
+            security: Security {
+                privileged: true,
+                read_only_root: true,
+                no_new_privileges: true,
+                cap_add: vec!["CAP_NET_ADMIN".into()],
+                cap_drop: vec!["ALL".into()],
+            },
+            ..base()
+        }
+        .to_json();
+        assert_eq!(
+            v,
+            json!({
+                "image": "docker.io/library/nginx",
+                "terminal": true,
+                "stdin": true,
+                "entrypoint": ["/bin/sh", "-c"],
+                "work_dir": "/srv",
+                "user": "1000:1000",
+                "hostname": "box",
+                "dns_server": ["1.1.1.1"],
+                "hostadd": ["db:10.0.0.5"],
+                "privileged": true,
+                "read_only_filesystem": true,
+                "read_write_tmpfs": true,
+                "no_new_privileges": true,
+                "cap_add": ["CAP_NET_ADMIN"],
+                "cap_drop": ["ALL"],
+            })
+        );
     }
 }

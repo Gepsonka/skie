@@ -740,6 +740,64 @@ async fn submitting_the_run_form_creates_and_starts_a_container(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn more_run_options_unfold_and_reach_podman(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "POST",
+        "/libpod/containers/create",
+        201,
+        r#"{"Id":"newcontainer01"}"#,
+    );
+    fake.route("POST", "/libpod/containers/newcontainer01/start", 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Run("alpine:3.20".into()));
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let form = s.run.as_mut().expect("the run form opens");
+        assert!(!form.options.open, "folded at first");
+        form.options.open = true;
+        form.interactive = true;
+        form.options.read_only = true;
+        let options = &form.options;
+        for (input, value) in [
+            (&options.hostname, "box"),
+            (&options.dns, "1.1.1.1"),
+            (&options.hosts, "db:nowhere"),
+            (&options.cap_drop, "all"),
+        ] {
+            input.update(cx, |i, cx| i.set_value(value, window, cx));
+        }
+        s.submit_run(window, cx);
+    });
+    vcx.run_until_parked();
+    assert!(!fake.saw("POST /libpod/containers/create"));
+    h.engine.read_with(&vcx, |e, _| {
+        let error = e.last_error.as_deref().unwrap_or_default();
+        assert!(error.contains("db:nowhere"), "{error}");
+    });
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let hosts = s.run.as_ref().unwrap().options.hosts.clone();
+        hosts.update(cx, |i, cx| i.set_value("db:10.0.0.5", window, cx));
+        s.submit_run(window, cx);
+    });
+    wait_until(cx, "the container to be started", |_| {
+        fake.saw("POST /libpod/containers/newcontainer01/start")
+    });
+    let body = fake
+        .body_of("POST /libpod/containers/create")
+        .expect("create request recorded");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["terminal"], true);
+    assert_eq!(json["hostname"], "box");
+    assert_eq!(json["dns_server"][0], "1.1.1.1");
+    assert_eq!(json["hostadd"][0], "db:10.0.0.5");
+    assert_eq!(json["cap_drop"][0], "ALL");
+    assert_eq!(json["read_only_filesystem"], true);
+    assert!(json.get("privileged").is_none());
+}
+
+#[gpui::test]
 async fn an_empty_image_is_rejected_by_the_run_form(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);

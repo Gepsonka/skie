@@ -177,6 +177,7 @@ fn build_run(form: &Form) -> Result<RunSpec, String> {
         restart: parse_restart(form.text("restart"))?,
         memory_bytes: parse_memory(form.text("memory"))?,
         cpus: parse_cpus(form.text("cpus"))?,
+        ..RunSpec::default()
     })
 }
 

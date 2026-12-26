@@ -1,5 +1,7 @@
 //! Parsing for the free-text fields of the image forms. Pure functions, unit-tested.
 
+use std::net::IpAddr;
+
 use skie_podman::Mount;
 
 /// `8080:80, 9090:90` or `8080:80 9090:90` -> `[(8080, 80), (9090, 90)]`. A bare `80` maps 80 -> 80.
@@ -158,6 +160,55 @@ pub fn parse_names(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// `1.1.1.1, 2606:4700::1111` -> addresses.
+pub fn parse_dns(input: &str) -> Result<Vec<IpAddr>, String> {
+    parse_names(input)
+        .iter()
+        .map(|item| {
+            item.parse()
+                .map_err(|e| format!("invalid DNS server “{item}”: {e}"))
+        })
+        .collect()
+}
+
+/// `db:10.0.0.5, me:host-gateway` -> `[("db", "10.0.0.5"), ("me", "host-gateway")]`.
+pub fn parse_hosts(input: &str) -> Result<Vec<(String, String)>, String> {
+    parse_names(input)
+        .iter()
+        .map(|item| {
+            item.split_once(':')
+                .filter(|(name, address)| {
+                    !name.is_empty()
+                        && (*address == "host-gateway" || address.parse::<IpAddr>().is_ok())
+                })
+                .map(|(name, address)| (name.to_owned(), address.to_owned()))
+                .ok_or_else(|| {
+                    format!("invalid host “{item}” (expected NAME:ADDRESS, e.g. db:10.0.0.5)")
+                })
+        })
+        .collect()
+}
+
+/// `net_admin, CAP_SYS_TIME, all` -> `["CAP_NET_ADMIN", "CAP_SYS_TIME", "ALL"]`.
+pub fn parse_capabilities(input: &str) -> Result<Vec<String>, String> {
+    parse_names(input)
+        .iter()
+        .map(|item| {
+            let name = item.to_uppercase();
+            let bare = name.strip_prefix("CAP_").unwrap_or(&name);
+            if bare.is_empty() || !bare.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+                Err(format!(
+                    "invalid capability “{item}” (expected a name such as NET_ADMIN)"
+                ))
+            } else if bare == "ALL" {
+                Ok("ALL".into())
+            } else {
+                Ok(format!("CAP_{bare}"))
+            }
+        })
+        .collect()
+}
+
 /// Shell-like word splitting with single and double quotes.
 pub fn split_command(input: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
@@ -222,6 +273,50 @@ mod tests {
         );
         assert!(parse_env("novalue").is_err());
         assert!(parse_env("=x").is_err());
+    }
+
+    #[test]
+    fn dns_servers() {
+        assert_eq!(
+            parse_dns("1.1.1.1, ::1").unwrap(),
+            [
+                IpAddr::from([1, 1, 1, 1]),
+                IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])
+            ]
+        );
+        assert_eq!(parse_dns(" ").unwrap(), Vec::<IpAddr>::new());
+        assert!(
+            parse_dns("dns.example")
+                .unwrap_err()
+                .contains("dns.example")
+        );
+    }
+
+    #[test]
+    fn extra_hosts() {
+        let host = |name: &str, address: &str| (name.to_owned(), address.to_owned());
+        assert_eq!(
+            parse_hosts("db:10.0.0.5, six:fe80::1 me:host-gateway").unwrap(),
+            [
+                host("db", "10.0.0.5"),
+                host("six", "fe80::1"),
+                host("me", "host-gateway")
+            ]
+        );
+        for bad in ["db", ":10.0.0.5", "db:", "db:other"] {
+            assert!(parse_hosts(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn capabilities() {
+        assert_eq!(
+            parse_capabilities("net_admin, CAP_SYS_TIME all").unwrap(),
+            ["CAP_NET_ADMIN", "CAP_SYS_TIME", "ALL"]
+        );
+        for bad in ["CAP_", "net-admin", "7"] {
+            assert!(parse_capabilities(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
