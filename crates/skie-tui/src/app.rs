@@ -42,6 +42,7 @@ use crate::quadlets::QuadletsState;
 use crate::registries::Registries;
 use crate::settings::Settings;
 use crate::tasks::{TaskState, Tasks};
+use crate::tools::Tools;
 use crate::trouble::{self, Situation};
 use crate::ui;
 use crate::update::{Available, UpdateRequest};
@@ -155,6 +156,7 @@ pub struct App {
     compose: ListState,
     connections: RemoteConnections,
     secrets: ListState,
+    tools: Tools,
     kube: KubeState,
     machines: MachinesState,
     quadlets: QuadletsState,
@@ -213,6 +215,7 @@ impl App {
             compose: ListState::default(),
             connections: RemoteConnections::default(),
             secrets: ListState::default(),
+            tools: Tools::default(),
             kube: KubeState::default(),
             machines: MachinesState::default(),
             quadlets: QuadletsState::default(),
@@ -386,6 +389,11 @@ impl App {
         &self.secrets
     }
 
+    /// The Tools page state.
+    pub const fn tools(&self) -> &Tools {
+        &self.tools
+    }
+
     /// The Extensions page state, and what extensions said.
     pub const fn extensions(&self) -> &Extensions {
         &self.extensions
@@ -461,6 +469,7 @@ impl App {
             Page::Compose => &self.compose,
             Page::Connections => self.connections.list(),
             Page::Secrets => &self.secrets,
+            Page::Tools => self.tools.list(),
             Page::Extensions => self.extensions.list(),
             Page::Kubernetes => self
                 .kube

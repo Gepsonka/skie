@@ -2,7 +2,7 @@
 //! restart / remove for each project.
 
 use crate::ui::Clickable as _;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use gpui::{ClickEvent, Context, Div, FontWeight, Rgba, div, prelude::*, px};
 use skie_podman::{
@@ -17,10 +17,32 @@ use crate::{
     ui::{Kind, W, badge, button, card, eid, empty},
 };
 
-/// The compose front end is looked up once; installing one needs an app restart to be noticed.
-fn cli() -> Option<&'static ComposeCli> {
-    static CLI: OnceLock<Option<ComposeCli>> = OnceLock::new();
-    CLI.get_or_init(compose::detect_cli).as_ref()
+/// What is known about the compose front end. It is looked up once, and after [`forget_cli`].
+enum Lookup {
+    NotYet,
+    Done(Option<ComposeCli>),
+}
+
+static CLI: RwLock<Lookup> = RwLock::new(Lookup::NotYet);
+
+fn cli() -> Option<ComposeCli> {
+    if let Ok(known) = CLI.read()
+        && let Lookup::Done(cli) = &*known
+    {
+        return cli.clone();
+    }
+    let found = compose::detect_cli();
+    if let Ok(mut known) = CLI.write() {
+        *known = Lookup::Done(found.clone());
+    }
+    found
+}
+
+/// Looks for the compose front end again next time: one was installed or removed.
+pub fn forget_cli() {
+    if let Ok(mut known) = CLI.write() {
+        *known = Lookup::NotYet;
+    }
 }
 
 fn status_badge(status: ProjectStatus) -> (Rgba, &'static str) {
@@ -82,8 +104,8 @@ impl Skie {
                 let notice = match cli() {
                     Some(_) => None,
                     None => Some(
-                        "No compose provider found. Install docker-compose or podman-compose \
-                         to enable Up and Down; the other actions work without it.",
+                        "No compose provider found. Install one on the CLI Tools page to enable Up \
+                         and Down; the other actions work without it.",
                     ),
                 };
                 let body = if visible.is_empty() {
@@ -146,7 +168,7 @@ impl Skie {
         .on_click(Self::project_op(cx, p, |c, p| {
             let cli =
                 cli().ok_or_else(|| skie_podman::Error::Invalid("no compose provider".into()))?;
-            compose::run_compose(cli, c.socket(), p, ComposeAction::Up)
+            compose::run_compose(&cli, c.socket(), p, ComposeAction::Up)
         }));
         let down = button(
             format!("cp-down-{n}"),
@@ -157,7 +179,7 @@ impl Skie {
         .on_click(Self::project_op(cx, p, |c, p| {
             let cli =
                 cli().ok_or_else(|| skie_podman::Error::Invalid("no compose provider".into()))?;
-            compose::run_compose(cli, c.socket(), p, ComposeAction::Down)
+            compose::run_compose(&cli, c.socket(), p, ComposeAction::Down)
         }));
         let start = button(
             format!("cp-start-{n}"),

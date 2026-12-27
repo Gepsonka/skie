@@ -385,6 +385,7 @@ impl App {
             Page::Compose => &mut self.compose,
             Page::Connections => self.connections.list_mut(),
             Page::Secrets => &mut self.secrets,
+            Page::Tools => self.tools.list_mut(),
             Page::Extensions => self.extensions.list_mut(),
             Page::Kubernetes => self.kube.list_mut(),
             Page::Machines => self.machines.list_mut(),
@@ -437,6 +438,7 @@ impl App {
             Page::Quadlets => self.quadlets.handle_key(key),
             Page::Registries => self.registries.handle_key(key, self.extensions.all()),
             Page::Connections => self.connections.handle_key(key),
+            Page::Tools => self.tools.handle_key(key),
             Page::Extensions => self.extensions.handle_key(key),
             Page::Tasks => self.tasks.handle_key(key),
             Page::Dashboard | Page::Docker | Page::Troubleshooting | Page::Settings => {
@@ -605,6 +607,7 @@ impl App {
             Page::Quadlets => self.send(QuadletsState::on_show()),
             Page::Registries => self.send(Command::Load(Load::Registries)),
             Page::Docker => self.send(Command::Load(Load::Docker)),
+            Page::Tools => self.send(Command::Load(Load::Tools { check: false })),
             Page::Troubleshooting => self.send(Command::Load(Load::Diagnosis)),
             Page::Dashboard | Page::Volumes if self.connection == Connection::Running => {
                 self.send(Command::Load(Load::Disk));

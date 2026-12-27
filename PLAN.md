@@ -87,6 +87,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Pause, resume and kill containers (container page and palette); start, stop and restart work on paused ones
 - [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
+- [x] CLI Tools page: install, update and remove Skie's own `docker-compose` and `kubectl`, checked against their published SHA-256 (`tools.rs`)
 - [x] Change a container's memory and CPU limits and restart policy (`limits.rs`)
 - [x] Copy files and folders between this computer and a container (`files.rs`)
 - [x] Volumes: export to a tar file and import from one (`archive.rs`, Podman 5.6)
@@ -125,7 +126,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
 - [x] GPUI test harness (`gpui_tests.rs` + `test_support.rs`): real `Engine`/`Skie` views against a fake Podman socket; covers navigation, shortcuts, palette, container/bulk actions, forms, settings, tasks
 - [x] GPUI tests for the remaining pages: machines (a fake `podman` CLI in `test_support/fake_cli.rs` that records calls, so no test touches a real machine), the container terminal (a hijacked exec session on the fake engine, keystrokes round-trip) and the play-kube form; compose, extensions, Kubernetes, Quadlets and registries were covered already, and the Registries credentials tab now runs against an in-memory keychain (`keychain.rs`: save, remove, validation, pull sends the stored credential only to its registry)
-- [x] Shortcuts reach every page: ⌘1–9, ⌘0 (10th), ⌘⇧1–5 (11th–15th)
+- [x] Shortcuts reach every page: ⌘1–9, ⌘0 (10th), ⌘⇧1–8 (11th–18th)
 - [x] Selectable text in container logs, inspect output, YAML, Quadlets and build output (`selection.rs`)
 - [x] macOS menu bar (`menu.rs`): Skie, Edit, View, Go, Window and Help menus with the standard shortcuts (⌘W, ⌘M, ⌘H, ⌥⌘H, ⌃⌘F); items grey out when nothing handles them, and a test checks that none is dead
 - [x] Windows named-pipe transport (`skie-podman/src/transport.rs`): builds and passes the workspace tests on Windows, and talks to a WSL Podman machine

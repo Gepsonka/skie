@@ -80,6 +80,14 @@ pub fn set_proxy_env(env: Vec<(String, String)>) {
     }
 }
 
+/// What [`set_proxy_env`] was given.
+pub(crate) fn proxy_env() -> Vec<(String, String)> {
+    OVERRIDES
+        .read()
+        .map(|o| o.proxy_env.clone())
+        .unwrap_or_default()
+}
+
 /// Locates the `podman` binary: the configured override if valid, else `$PATH` plus well-known
 /// install locations (GUI apps launched from Finder don't inherit the shell PATH).
 pub fn find_podman() -> Option<PathBuf> {
@@ -130,13 +138,9 @@ fn podman<S: AsRef<str>>(args: &[S]) -> Result<String> {
 fn podman_within<S: AsRef<str>>(args: &[S], limit: Option<Duration>) -> Result<String> {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     let bin = find_podman().ok_or(Error::PodmanNotInstalled)?;
-    let proxy_env = OVERRIDES
-        .read()
-        .map(|o| o.proxy_env.clone())
-        .unwrap_or_default();
     let mut cmd = Command::new(bin);
     crate::process::no_console(&mut cmd);
-    cmd.args(&args).envs(proxy_env);
+    cmd.args(&args).envs(proxy_env());
     let out = match limit {
         None => cmd.output()?,
         Some(limit) => output_within(&mut cmd, limit)?.ok_or_else(|| Error::Command {
@@ -155,7 +159,7 @@ fn podman_within<S: AsRef<str>>(args: &[S], limit: Option<Duration>) -> Result<S
 }
 
 /// Runs `cmd`, or stops it and returns `None` once `limit` has passed.
-fn output_within(cmd: &mut Command, limit: Duration) -> std::io::Result<Option<Output>> {
+pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> std::io::Result<Option<Output>> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

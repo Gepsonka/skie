@@ -138,7 +138,7 @@ fn notes(warnings: &[String], kubectl_installed: bool) -> Vec<Line<'static>> {
         .collect();
     if !kubectl_installed {
         notes.push(Line::raw(
-            " ! kubectl was not found on PATH: install it to browse clusters.",
+            " ! kubectl was not found: install it on the Tools page to browse clusters.",
         ));
     }
     notes

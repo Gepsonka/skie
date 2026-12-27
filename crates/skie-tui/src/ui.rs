@@ -200,6 +200,7 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
         Page::Networks => lists::networks(app, frame, area),
         Page::Compose => lists::compose(app, frame, area),
         Page::Secrets => lists::secrets(app, frame, area),
+        Page::Tools => lists::tools(app, frame, area),
         Page::Registries => lists::registries(app, frame, area),
         Page::Connections => lists::connections(app, frame, area),
         Page::Tasks => lists::tasks(app, frame, area),

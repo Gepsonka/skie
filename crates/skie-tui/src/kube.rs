@@ -491,6 +491,16 @@ impl KubeState {
         None
     }
 
+    /// Whether there is a `kubectl` now: it may have been installed since the kubeconfig was read.
+    pub const fn kubectl_found(&mut self, found: bool) {
+        if let Config::Loaded {
+            kubectl_installed, ..
+        } = &mut self.config
+        {
+            *kubectl_installed = found;
+        }
+    }
+
     /// The kubeconfig has been read.
     pub fn apply_config(
         &mut self,
@@ -652,7 +662,7 @@ impl KubeState {
             ListKey::Unhandled if key.code == KeyCode::Enter => {
                 if !kubectl_installed {
                     return PageKey::Refused(
-                        "kubectl was not found: install it to browse clusters".to_owned(),
+                        "kubectl was not found: install it on the Tools page".to_owned(),
                     );
                 }
                 let Some(chosen) = self

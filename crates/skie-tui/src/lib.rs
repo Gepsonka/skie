@@ -72,6 +72,7 @@ pub mod secrets;
 pub mod settings;
 pub mod tasks;
 pub mod theme;
+pub mod tools;
 pub mod trouble;
 pub mod ui;
 pub mod update;

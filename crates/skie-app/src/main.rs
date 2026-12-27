@@ -63,6 +63,7 @@ mod tasks;
 mod test_support;
 mod theme;
 mod titlebar;
+mod tools;
 mod transfers;
 mod tray;
 mod trouble;

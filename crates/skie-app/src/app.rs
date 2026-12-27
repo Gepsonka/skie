@@ -35,8 +35,8 @@ use crate::{
     palette::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, GoToPage10, GoToPage11, GoToPage12, GoToPage13,
-        GoToPage14, GoToPage15, GoToPage16, GoToPage17, OpenPalette, OpenSettings, Palette,
-        Refresh,
+        GoToPage14, GoToPage15, GoToPage16, GoToPage17, GoToPage18, OpenPalette, OpenSettings,
+        Palette, Refresh,
     },
     quadlets::QuadletsView,
     registries::Registries,
@@ -49,6 +49,7 @@ use crate::{
     stats::StatsStore,
     tags::Tags,
     theme, titlebar,
+    tools::ToolsView,
     transfers::Transfers,
     trouble::TroubleState,
     ui::{self, Kind, eid},
@@ -67,6 +68,7 @@ pub enum Page {
     Connections,
     Kubernetes,
     Docker,
+    Tools,
     Tasks,
     Extensions,
     Settings,
@@ -76,7 +78,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Dashboard,
         Self::Containers,
         Self::Images,
@@ -91,6 +93,7 @@ impl Page {
         Self::Kubernetes,
         Self::Quadlets,
         Self::Docker,
+        Self::Tools,
         Self::Tasks,
         Self::Extensions,
         Self::Settings,
@@ -109,6 +112,7 @@ impl Page {
             Self::Connections => "Connections",
             Self::Kubernetes => "Kubernetes",
             Self::Docker => "Docker Compatibility",
+            Self::Tools => "CLI Tools",
             Self::Tasks => "Tasks",
             Self::Compose => "Compose",
             Self::Registries => "Registries",
@@ -132,6 +136,7 @@ impl Page {
             Self::Connections => "connections",
             Self::Kubernetes => "kubernetes",
             Self::Docker => "docker",
+            Self::Tools => "tools",
             Self::Tasks => "tasks",
             Self::Compose => "compose",
             Self::Registries => "registries",
@@ -236,6 +241,7 @@ pub struct Skie {
     pub(crate) kube: Entity<KubeView>,
     pub(crate) quadlets: Entity<QuadletsView>,
     docker: Entity<DockerView>,
+    pub(crate) tools: Entity<ToolsView>,
     pub machines_view: Entity<MachinesView>,
     pub(crate) login: Entity<LoginView>,
     pub(crate) remotes: Entity<RemotesView>,
@@ -367,6 +373,7 @@ impl Skie {
         let kube = cx.new(|cx| KubeView::new(engine.clone(), forwards, window, cx));
         let quadlets = cx.new(|cx| QuadletsView::new(engine.clone(), window, cx));
         let docker = cx.new(|cx| DockerView::new(engine.clone(), cx));
+        let tools = cx.new(|_| ToolsView::new(engine.clone()));
         let ext_ui = ExtUi::new(window, cx);
         let mut this = Self {
             engine,
@@ -374,6 +381,7 @@ impl Skie {
             kube,
             quadlets,
             docker,
+            tools,
             machines_view,
             login,
             remotes,
@@ -602,6 +610,7 @@ impl Skie {
         match &route {
             Route::Run(image) => self.run = Some(RunForm::new(image, window, cx)),
             Route::Page(Page::Connections) => self.remotes.update(cx, RemotesView::reload),
+            Route::Page(Page::Tools) => self.tools.update(cx, ToolsView::reload),
             Route::Build => self.build_form = Some(BuildForm::new(window, cx)),
             Route::Image(source) => self.ops_form = Some(OpsForm::new(source, window, cx)),
             _ => {}
@@ -1330,6 +1339,7 @@ impl Render for Skie {
             Route::Page(Page::Kubernetes) => div().size_full().child(self.kube.clone()),
             Route::Page(Page::Quadlets) => div().size_full().child(self.quadlets.clone()),
             Route::Page(Page::Docker) => div().size_full().child(self.docker.clone()),
+            Route::Page(Page::Tools) => div().size_full().child(self.tools.clone()),
             Route::Page(Page::Tasks) => self.tasks_page(cx),
             Route::Page(Page::Compose) => self.compose_page(engine, cx),
             Route::Page(Page::Registries) => self.registries_page(engine, cx),
@@ -1398,6 +1408,7 @@ impl Render for Skie {
             .on_action(cx.listener(|this, _: &GoToPage15, w, cx| this.go_to_nth(14, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage16, w, cx| this.go_to_nth(15, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage17, w, cx| this.go_to_nth(16, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage18, w, cx| this.go_to_nth(17, w, cx)))
             .relative()
             .flex()
             .flex_col()

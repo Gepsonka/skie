@@ -32,6 +32,8 @@ pub enum Page {
     Registries,
     /// Who answers `docker` commands.
     Docker,
+    /// The command line programs Skie uses.
+    Tools,
     /// Why Podman cannot be reached.
     Troubleshooting,
     /// What is running and what was run.
@@ -44,7 +46,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in display order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Dashboard,
         Self::Containers,
         Self::Pods,
@@ -59,6 +61,7 @@ impl Page {
         Self::Secrets,
         Self::Registries,
         Self::Docker,
+        Self::Tools,
         Self::Troubleshooting,
         Self::Tasks,
         Self::Extensions,
@@ -83,6 +86,7 @@ impl Page {
             Self::Secrets => "Secrets",
             Self::Registries => "Registries",
             Self::Docker => "Docker",
+            Self::Tools => "Tools",
             Self::Troubleshooting => "Troubleshooting",
             Self::Tasks => "Tasks",
             Self::Extensions => "Extensions",

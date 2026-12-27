@@ -42,19 +42,7 @@ impl Probe for SystemProbe {
         if program == "podman" {
             return skie_podman::machine::find_podman();
         }
-        if program == "kubectl" {
-            return skie_kube::kubectl::find_kubectl();
-        }
-        let exe = if cfg!(windows) {
-            format!("{program}.exe")
-        } else {
-            program.to_owned()
-        };
-        std::env::var_os("PATH").and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join(&exe))
-                .find(|p| p.is_file())
-        })
+        skie_podman::tools::find(program)
     }
 
     fn run(&self, program: &str, args: &[&str]) -> Option<String> {
@@ -129,11 +117,6 @@ pub enum Fix {
         label: &'static str,
         program: &'static str,
         args: Vec<&'static str>,
-    },
-    /// Copy an install command for the user to run in a terminal.
-    Copy {
-        label: &'static str,
-        command: String,
     },
     /// Open the Podman Machines page with the "create" form.
     CreateMachine,
@@ -445,18 +428,17 @@ fn compose_check(p: &impl Probe, installed: bool) -> Check {
     }
     check(
             Status::Missing,
-            "Skie groups Compose projects either way; starting and stopping them with Up and Down needs docker-compose or podman-compose."
+            "Skie groups Compose projects either way; starting and stopping them with Up and Down needs docker-compose or podman-compose. Skie can download docker-compose for you."
                 .into(),
-            Some(Fix::Copy {
-                label: "Copy install command",
-                command: match p.os() {
-                    "macos" => "brew install docker-compose".into(),
-                    "windows" => "winget install Docker.DockerCompose".into(),
-                    _ => "pip install --user podman-compose   # or your distribution's podman-compose package"
-                        .into(),
-                },
-            }),
+            Some(open_tools()),
     )
+}
+
+const fn open_tools() -> Fix {
+    Fix::Open {
+        label: "Open CLI Tools",
+        page: "tools",
+    }
 }
 
 /// Kubernetes is optional: Skie works without it. It looks for kubectl, existing clusters
@@ -500,16 +482,10 @@ fn kubernetes_check(p: &impl Probe, podman: bool) -> Check {
     if p.which("kubectl").is_none() {
         return check(
             Status::Missing,
-            format!("Optional. Skie uses kubectl to talk to clusters.{found}"),
-            Some(Fix::Copy {
-                label: "Copy install command",
-                command: match p.os() {
-                    "macos" => "brew install kubectl".into(),
-                    "windows" => "winget install Kubernetes.kubectl".into(),
-                    _ => "sudo snap install kubectl --classic   # or your distribution's kubectl package"
-                        .into(),
-                },
-            }),
+            format!(
+                "Optional. Skie uses kubectl to talk to clusters, and can download it for you.{found}"
+            ),
+            Some(open_tools()),
         );
     }
     match contexts.len() {
@@ -813,7 +789,7 @@ mod tests {
         assert!(no_kubectl.optional);
         assert_eq!(no_kubectl.status, Status::Missing);
         assert!(no_kubectl.detail.contains("kind"));
-        assert!(matches!(no_kubectl.fix, Some(Fix::Copy { .. })));
+        assert_eq!(no_kubectl.fix, Some(open_tools()));
 
         let empty = by_id(&run(&healthy_linux().with("kubectl")), "kubernetes").clone();
         assert_eq!(empty.status, Status::Attention);

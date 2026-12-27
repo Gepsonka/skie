@@ -4,9 +4,7 @@
 //! It opens by itself on the first launch (until `Settings::setup_done` is set), and again from
 //! Settings, the command palette or `SKIE_OPEN=setup`.
 
-use gpui::{
-    ClickEvent, ClipboardItem, Context, Div, FontWeight, Rgba, Task, div, prelude::*, rems,
-};
+use gpui::{ClickEvent, Context, Div, FontWeight, Rgba, Task, div, prelude::*, rems};
 use gpui_component::{Icon, IconName};
 
 use crate::{
@@ -88,15 +86,6 @@ impl Skie {
         self.setup.note = None;
         match fix {
             Fix::InstallPodman => cx.open_url(INSTALL_URL),
-            Fix::Copy { command, .. } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                self.setup.note = Some((
-                    format!(
-                        "Copied to the clipboard: {command}. Run it in a terminal, then check again."
-                    ),
-                    false,
-                ));
-            }
             Fix::CreateMachine => {
                 self.go(Route::Page(Page::Machines), window, cx);
                 self.machines_view
@@ -245,10 +234,6 @@ impl Skie {
                 }),
             )
         });
-        let command = match &c.fix {
-            Some(Fix::Copy { command, .. }) => Some(command.clone()),
-            _ => None,
-        };
 
         card()
             .debug_selector(move || format!("setup-row-{id}"))
@@ -288,14 +273,7 @@ impl Skie {
                             .text_xs()
                             .text_color(theme::text_dim())
                             .child(c.detail.clone()),
-                    )
-                    .children(command.map(|cmd| {
-                        div()
-                            .text_xs()
-                            .font_family(ui::MONO)
-                            .text_color(theme::text_faint())
-                            .child(cmd)
-                    })),
+                    ),
             )
             .children(fix)
     }
@@ -387,7 +365,7 @@ fn look(c: &Check) -> (IconName, Rgba, &'static str) {
 const fn fix_label(fix: &Fix) -> &'static str {
     match fix {
         Fix::InstallPodman => "Install Podman",
-        Fix::Run { label, .. } | Fix::Copy { label, .. } | Fix::Open { label, .. } => label,
+        Fix::Run { label, .. } | Fix::Open { label, .. } => label,
         Fix::CreateMachine => "Create machine",
         Fix::StartMachine(_) => "Start machine",
     }

@@ -113,7 +113,8 @@ All of these stream through `skie-podman`'s own incremental reader (`stream.rs`)
 
 ## Compose, registries, stats
 
-- **Compose** page: containers are grouped by their `com.docker.compose.project` / `io.podman.compose.project` label. Start, stop, restart and remove use the API; Up and Down run `podman compose` (needs `docker-compose` or `podman-compose` installed).
+- **Compose** page: containers are grouped by their `com.docker.compose.project` / `io.podman.compose.project` label. Start, stop, restart and remove use the API; Up and Down run `podman compose` (needs `docker-compose` or `podman-compose`; Skie can download the former).
+- **CLI Tools** page: shows which `docker-compose` and `kubectl` Skie uses and their versions, and installs, updates and removes copies of its own in `~/.skie/bin`. They come from the projects' own download servers over HTTPS and are only installed if they match the SHA-256 published there. Skie uses its own copy before any other, never changes programs installed outside that folder, and asks for the newest versions only when you press **Check for updates** or install one.
 - **Choose tag…** next to **Pull image**, and **Tags…** on a search result, list the tags the image has in its registry (any registry, with your login if you saved one): `latest`, then the newest versions, then variants and pre-releases. Type to filter, click one to pull it.
 - **Registries** page: search Docker Hub / Quay and pull from the results; save registry credentials in the system keychain (only the registry/username index lives in `~/.skie/registries.json`). An extension can keep logins too: pick it next to **Keep it in**, or let it bring its own; for a registry with both, yours is used. Stored credentials are sent as `X-Registry-Auth` on pulls. On Linux the keychain backend is the kernel keyutils store for now.
 - **SSH engines**: use Podman on another machine through the system's OpenSSH client, from the **Connections** page of either app. Log in with a key (a file, with or without a passphrase, or the SSH agent) or a password. Everything works as it does locally: lists, live logs, events, shells, builds and Compose. A new server is trusted by its fingerprint, and an engine is read-only until you allow changes. `~/.skie/connections.json` stores where the engines are and which key file they use, never a password or key; passwords and passphrases can be remembered in the system keychain. The [terminal app's README](crates/skie-tui/README.md) has the details.
@@ -154,7 +155,7 @@ Skie runs its own **local Kubernetes cluster**, like OrbStack: press **Enable Ku
 - **Local images:** the image page has **Load into Kubernetes**, which streams the image into the cluster's containerd, so pods can use it with `imagePullPolicy: IfNotPresent` (or `Never`) and no registry.
 - **Services on localhost:** the Services tab has **Forward**, which runs `kubectl port-forward` on `127.0.0.1` (port 80 becomes 8080, 443 becomes 8443, a busy port falls back to a free one). Active forwards are listed with **Open** and **Stop** and end when you quit Skie.
 
-The page also browses and manages **any** cluster in your kubeconfig, but only after you click its context. It drives clusters through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
+The page also browses and manages **any** cluster in your kubeconfig, but only after you click its context. It drives clusters through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`), or from the CLI Tools page.
 
 - **Browse:** pods, deployments, jobs, cron jobs, services, ingresses, config maps, secrets, volume claims, nodes and namespaces.
 - **Contexts:** **Edit** gives a context another name or default namespace, saves it as a copy, or deletes it (its cluster and user stay in the kubeconfig). kubectl makes the change, so other tools see it too. **Make default** sets kubectl's own current context.
@@ -193,7 +194,7 @@ Preferences (appearance, Podman binary / API socket overrides, proxy, refresh in
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |
 | ⌘K / ⌘⇧P | Command palette: fuzzy search over pages, container/image actions, appearance, and extension commands (↑/↓, Enter, Esc) |
-| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧7 | Go to the 1st–9th, 10th and 11th–17th sidebar page |
+| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧8 | Go to the 1st–9th, 10th and 11th–18th sidebar page |
 | ⌘, | Settings |
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |

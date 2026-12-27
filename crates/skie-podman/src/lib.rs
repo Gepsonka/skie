@@ -38,6 +38,7 @@ mod stream;
 mod tags;
 #[cfg(test)]
 mod testutil;
+pub mod tools;
 mod transfer;
 pub mod transport;
 mod tunnel;

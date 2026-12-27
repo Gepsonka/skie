@@ -7,6 +7,7 @@ use skie_extensions::RegistryLogins;
 use skie_podman::diagnostics::{Diagnosis, diagnose};
 use skie_podman::docker_compat::{self, Compat};
 use skie_podman::registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult};
+use skie_podman::tools::{Seen, Toolbox};
 use skie_podman::{Client, DiskUsage, Limits, repository};
 
 use crate::ops::NOT_CONNECTED;
@@ -42,6 +43,11 @@ pub enum Load {
     Disk,
     /// Who answers `docker` commands.
     Docker,
+    /// The command line programs Skie uses.
+    Tools {
+        /// Whether to ask the internet for their newest versions.
+        check: bool,
+    },
     /// Every step of the way to Podman.
     Diagnosis,
 }
@@ -78,6 +84,8 @@ pub enum Loaded {
     Disk(Result<DiskUsage, String>),
     /// Who answers `docker` commands, and Podman's own socket.
     Docker(Box<Compat>, Option<PathBuf>),
+    /// The command line programs Skie uses.
+    Tools(Vec<Seen>),
     /// Every step of the way to Podman.
     Diagnosis(Box<Diagnosis>),
 }
@@ -120,6 +128,7 @@ impl Load {
                 Box::new(docker_compat::detect()),
                 client.map(|client| client.socket().to_path_buf()),
             ),
+            Self::Tools { check } => Loaded::Tools(Toolbox::system().look(check)),
             Self::Diagnosis => Loaded::Diagnosis(Box::new(diagnose(socket))),
         }
     }
