@@ -13,7 +13,11 @@ targets = [
 [advisories]
 # Known vulnerabilities and unmaintained or yanked crates fail the build.
 yanked = "deny"
-ignore = []
+ignore = [
+    # Linux only: a local program can cut Skie off from D-Bus. Fixed in zbus 6.9, but gpui 0.2 needs
+    # zbus 5. Remove this once gpui uses a fixed version.
+    { id = "RUSTSEC-2026-0724", reason = "no fixed zbus 5; gpui 0.2 needs zbus 5" },
+]
 
 [licenses]
 confidence-threshold = 0.9
