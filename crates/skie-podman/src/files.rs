@@ -232,9 +232,13 @@ fn unpack(archive: &Path, folder: &Path) -> io::Result<Copied> {
             copied.skipped += 1;
             continue;
         }
+        #[cfg(unix)]
         let path = entry.path()?.into_owned();
         match entry.unpack_in(folder) {
-            Ok(true) if kind.is_dir() => open_folder(&folder.join(path))?,
+            Ok(true) if kind.is_dir() => {
+                #[cfg(unix)]
+                open_folder(&folder.join(path))?;
+            }
             Ok(true) => copied.files += 1,
             Ok(false) => copied.skipped += 1,
             // Windows lets only some users make links.
@@ -247,18 +251,14 @@ fn unpack(archive: &Path, folder: &Path) -> io::Result<Copied> {
 
 /// Lets the user write in a folder that was read-only in the container: the next files go there,
 /// and it could not be moved or deleted either.
+#[cfg(unix)]
 fn open_folder(folder: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let found = folder.symlink_metadata()?;
-        let mode = found.permissions().mode();
-        if found.is_dir() && mode & 0o700 != 0o700 {
-            fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700))?;
-        }
+    use std::os::unix::fs::PermissionsExt as _;
+    let found = folder.symlink_metadata()?;
+    let mode = found.permissions().mode();
+    if found.is_dir() && mode & 0o700 != 0o700 {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode | 0o700))?;
     }
-    #[cfg(not(unix))]
-    let _ = folder;
     Ok(())
 }
 
