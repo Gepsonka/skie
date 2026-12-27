@@ -721,12 +721,14 @@ impl Skie {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap_2()
                                 .children(Self::container_tools(c, busy, cx)),
                         ),
                 )
                 .children(self.name_bar(busy, cx))
                 .children(self.copy_bar(busy, cx))
+                .children(self.limits_bar(busy, cx))
                 .children(self.notice_bar(cx))
                 .child(body),
         )

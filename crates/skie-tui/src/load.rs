@@ -7,7 +7,7 @@ use skie_extensions::RegistryLogins;
 use skie_podman::diagnostics::{Diagnosis, diagnose};
 use skie_podman::docker_compat::{self, Compat};
 use skie_podman::registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult};
-use skie_podman::{Client, DiskUsage, repository};
+use skie_podman::{Client, DiskUsage, Limits, repository};
 
 use crate::ops::NOT_CONNECTED;
 
@@ -30,6 +30,13 @@ pub enum Load {
     Tags {
         /// The image; a tag in it does not matter.
         reference: String,
+    },
+    /// What a container may use, to change it.
+    Limits {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
     },
     /// What images, containers and volumes take up.
     Disk,
@@ -57,6 +64,15 @@ pub enum Loaded {
         repository: String,
         /// Its tags, or why they are not known.
         result: Result<Vec<String>, String>,
+    },
+    /// What a container may use.
+    Limits {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+        /// Its limits, or why they are not known.
+        result: Result<Limits, String>,
     },
     /// What takes up space.
     Disk(Result<DiskUsage, String>),
@@ -87,6 +103,13 @@ impl Load {
             Self::Tags { reference } => Loaded::Tags {
                 result: tags(client, &reference, logins),
                 repository: repository(&reference),
+            },
+            Self::Limits { id, name } => Loaded::Limits {
+                result: client
+                    .ok_or_else(|| NOT_CONNECTED.to_owned())
+                    .and_then(|client| client.limits(&id).map_err(|error| error.to_string())),
+                id,
+                name,
             },
             Self::Disk => Loaded::Disk(
                 client

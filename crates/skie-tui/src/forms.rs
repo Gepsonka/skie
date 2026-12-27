@@ -11,8 +11,8 @@ use skie_kube::KubeContext;
 use skie_podman::machine::{MachineResources, MachineSpec};
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
-    BuildSpec, Credentials, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions, RestartPolicy,
-    RunSpec, Security, SshAuth, SshConnection, VolumeSpec, input, is_cidr,
+    BuildSpec, Credentials, Limits, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions,
+    RestartPolicy, RunSpec, Security, SshAuth, SshConnection, VolumeSpec, input, is_cidr,
 };
 
 use crate::engine::{Command, MachineCommand, RemoteAnswer};
@@ -28,7 +28,7 @@ use crate::theme;
 use skie_podman::expand_home;
 
 /// Which form is open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FormKind {
     /// Run a container; `image` presets the image field.
     Run {
@@ -73,6 +73,15 @@ pub enum FormKind {
         id: String,
         /// Its name.
         name: String,
+    },
+    /// Change what a container may use and when it is started again.
+    Limits {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+        /// What applies now.
+        before: Limits,
     },
     /// Copy a file or folder from a container to this computer.
     CopyOut {
@@ -322,6 +331,7 @@ pub fn new_form(kind: &FormKind) -> Form {
         FormKind::Rename { .. }
         | FormKind::Commit { .. }
         | FormKind::Export { .. }
+        | FormKind::Limits { .. }
         | FormKind::CopyOut { .. }
         | FormKind::CopyIn { .. } => new_container_form(kind),
         FormKind::Tag { source } => Form::new(
@@ -418,6 +428,21 @@ fn new_container_form(kind: &FormKind) -> Form {
             &format!("Export the files of {name}"),
             "Export",
             vec![Field::path("path", "Archive", "").with_text(&format!("~/{name}.tar"))],
+        ),
+        FormKind::Limits { name, before, .. } => Form::new(
+            &format!("Limits of {name}"),
+            "Apply",
+            vec![
+                Field::text("memory", "Memory", "no limit; e.g. 512m or 2g")
+                    .with_text(&before.memory_text()),
+                Field::text("cpus", "CPUs", "no limit; e.g. 1.5").with_text(&before.cpus_text()),
+                Field::text(
+                    "restart",
+                    "Restart",
+                    "no, always, on-failure[:N], unless-stopped",
+                )
+                .with_text(&restart_text(before.restart)),
+            ],
         ),
         FormKind::CopyOut { name, .. } => Form::new(
             &format!("Copy files from {name}"),
@@ -821,44 +846,12 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             },
             containers: input::parse_names(form.text("containers")),
         })),
-        FormKind::Rename { id, name } => Ok(container_op(
-            id,
-            name,
-            ContainerOp::Rename(required(form, "name", "A name")?),
-        )),
-        FormKind::Commit { id, name } => {
-            let image = required(form, "image", "An image name")?;
-            Ok(container_op(id, name, ContainerOp::Commit(image)))
-        }
-        FormKind::Export { id, name } => Ok(container_op(
-            id,
-            name,
-            ContainerOp::Export(file(form, "path")?),
-        )),
-        FormKind::CopyOut { id, name } => {
-            let folder = expand_home(&required(form, "to", "A folder")?);
-            let path = required(form, "from", "A file or folder")?;
-            Ok(container_op(
-                id,
-                name,
-                ContainerOp::CopyOut { path, folder },
-            ))
-        }
-        FormKind::CopyIn { id, name } => {
-            let local = expand_home(&required(form, "from", "A file or folder")?);
-            if !local.exists() {
-                return Err(format!("{} does not exist", local.display()));
-            }
-            Ok(container_op(
-                id,
-                name,
-                ContainerOp::CopyIn {
-                    local,
-                    folder: required(form, "to", "A folder in the container")?,
-                    replace: form.is_on("replace"),
-                },
-            ))
-        }
+        FormKind::Rename { .. }
+        | FormKind::Commit { .. }
+        | FormKind::Export { .. }
+        | FormKind::Limits { .. }
+        | FormKind::CopyOut { .. }
+        | FormKind::CopyIn { .. } => build_container_form(kind, form),
         FormKind::Tag { source } => Ok(Command::Op(Op::Tag {
             source: source.clone(),
             name: required(form, "name", "A name")?,
@@ -980,6 +973,70 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
         | FormKind::Deploy { .. }
         | FormKind::Apply { .. }
         | FormKind::SaveText { .. } => build_file_form(kind, form),
+    }
+}
+
+fn build_container_form(kind: &FormKind, form: &Form) -> Result<Command, String> {
+    match kind {
+        FormKind::Rename { id, name } => Ok(container_op(
+            id,
+            name,
+            ContainerOp::Rename(required(form, "name", "A name")?),
+        )),
+        FormKind::Commit { id, name } => {
+            let image = required(form, "image", "An image name")?;
+            Ok(container_op(id, name, ContainerOp::Commit(image)))
+        }
+        FormKind::Export { id, name } => Ok(container_op(
+            id,
+            name,
+            ContainerOp::Export(file(form, "path")?),
+        )),
+        FormKind::Limits { id, name, before } => {
+            let mut after = *before;
+            // What is shown is rounded, so an untouched field keeps the exact limit.
+            if form.text("memory") != before.memory_text() {
+                after.memory = parse_memory(form.text("memory"))?;
+            }
+            if form.text("cpus") != before.cpus_text() {
+                after.cpus = parse_cpus(form.text("cpus"))?;
+            }
+            after.restart = parse_restart(form.text("restart"))?;
+            after.check()?;
+            Ok(container_op(
+                id,
+                name,
+                ContainerOp::Limits {
+                    before: *before,
+                    after,
+                },
+            ))
+        }
+        FormKind::CopyOut { id, name } => {
+            let folder = expand_home(&required(form, "to", "A folder")?);
+            let path = required(form, "from", "A file or folder")?;
+            Ok(container_op(
+                id,
+                name,
+                ContainerOp::CopyOut { path, folder },
+            ))
+        }
+        FormKind::CopyIn { id, name } => {
+            let local = expand_home(&required(form, "from", "A file or folder")?);
+            if !local.exists() {
+                return Err(format!("{} does not exist", local.display()));
+            }
+            Ok(container_op(
+                id,
+                name,
+                ContainerOp::CopyIn {
+                    local,
+                    folder: required(form, "to", "A folder in the container")?,
+                    replace: form.is_on("replace"),
+                },
+            ))
+        }
+        _ => Err("This form cannot be sent".to_owned()),
     }
 }
 
@@ -1438,6 +1495,14 @@ pub fn parse_restart(text: &str) -> Result<RestartPolicy, String> {
     }
 }
 
+/// A policy as [`parse_restart`] reads it.
+fn restart_text(policy: RestartPolicy) -> String {
+    match policy {
+        RestartPolicy::OnFailure(tries) if tries > 0 => format!("{}:{tries}", policy.name()),
+        _ => policy.name().to_owned(),
+    }
+}
+
 /// A memory limit in bytes from `512` (MiB), `512m` or `2g`; empty means none.
 ///
 /// # Errors
@@ -1481,7 +1546,7 @@ pub fn parse_cpus(text: &str) -> Result<Option<f64>, String> {
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use skie_podman::{Mount, NetworkMode, RestartPolicy};
+    use skie_podman::{Limits, Mount, NetworkMode, RestartPolicy};
 
     use skie_podman::{SshAuth, SshConnection};
 
@@ -2023,6 +2088,38 @@ mod tests {
         fill(&mut form, "path", &archive.display().to_string());
         let command = build(&kind, &form).expect("a command");
         assert!(question(&command).is_some_and(|text| text.contains("Replace it?")));
+    }
+
+    #[test]
+    fn limits_start_from_what_applies() {
+        let mut before = Limits::default();
+        before.memory = Some(1_000_000_000);
+        before.restart = RestartPolicy::OnFailure(3);
+        let kind = FormKind::Limits {
+            id: "abc".to_owned(),
+            name: "web".to_owned(),
+            before,
+        };
+        let after = |form: &Form| match build(&kind, form) {
+            Ok(Command::Op(Op::Container {
+                op: ContainerOp::Limits { after, .. },
+                ..
+            })) => after,
+            other => panic!("{other:?}"),
+        };
+        let mut form = new_form(&kind);
+        assert_eq!(form.text("memory"), "954m", "rounded up");
+        assert_eq!(form.text("restart"), "on-failure:3");
+        assert_eq!(after(&form), before, "nothing changes by itself");
+        while !form.text("memory").is_empty() {
+            form.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        }
+        assert_eq!(after(&form).memory, None);
+        fill(&mut form, "memory", "1m");
+        assert!(build(&kind, &form).is_err_and(|error| error.contains("at least")));
+        let mut form = new_form(&kind);
+        fill(&mut form, "cpus", "1.5");
+        assert_eq!(after(&form).cpus, Some(1.5));
     }
 
     #[test]

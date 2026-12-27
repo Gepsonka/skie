@@ -2129,6 +2129,31 @@ mod tests {
     }
 
     #[test]
+    fn limits_are_read_before_they_are_asked_for() {
+        let (mut app, inbox) = app();
+        app.handle_msg(running_with(vec![web()]));
+        app.handle_key(press(KeyCode::Char('1')));
+        app.handle_key(press(KeyCode::Char('L')));
+        let (id, name) = ("abc".to_owned(), "web".to_owned());
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Load(Load::Limits {
+                id: id.clone(),
+                name: name.clone()
+            }))
+        );
+        let loaded = |result| {
+            let (id, name) = (id.clone(), name.clone());
+            Msg::Loaded(Loaded::Limits { id, name, result })
+        };
+        app.handle_msg(loaded(Err("gone".to_owned())));
+        assert!(app.form().is_none());
+        assert!(app.notice().is_some_and(|notice| notice.is_error));
+        app.handle_msg(loaded(Ok(skie_podman::Limits::default())));
+        assert!(app.form().is_some());
+    }
+
+    #[test]
     fn a_refused_kubernetes_edit_shows_why_and_keeps_the_text() {
         use crate::kube_worker::{KubeObject, KubeQuery};
 

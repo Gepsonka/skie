@@ -13,6 +13,7 @@ use crate::detail::Tab;
 use crate::engine::{Command, ContainerAction, Resource};
 use crate::forms::FormKind;
 use crate::list::{ListState, Mode, PageKey as KeyResult, Row, SortKey, dispatch, each};
+use crate::load::Load;
 use crate::local::{Console, Local};
 use crate::ops::{ContainerOp, Op};
 use crate::picker::{Choice, Item, Picker};
@@ -197,6 +198,7 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult 
         KeyCode::Char('e') => KeyResult::Form(FormKind::Rename { id, name }),
         KeyCode::Char('c') => KeyResult::Form(FormKind::Commit { id, name }),
         KeyCode::Char('E') => KeyResult::Form(FormKind::Export { id, name }),
+        KeyCode::Char('L') => KeyResult::Command(Command::Load(Load::Limits { id, name })),
         KeyCode::Char('f') => KeyResult::Form(FormKind::CopyOut { id, name }),
         KeyCode::Char('F') => KeyResult::Form(FormKind::CopyIn { id, name }),
         KeyCode::Char('D') => disconnect(container),
@@ -205,7 +207,7 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult 
 }
 
 /// The keys above that need a container under the cursor.
-const ACTIONS: [KeyCode; 17] = [
+const ACTIONS: [KeyCode; 18] = [
     KeyCode::Enter,
     KeyCode::Char('o'),
     KeyCode::Char('v'),
@@ -219,6 +221,7 @@ const ACTIONS: [KeyCode; 17] = [
     KeyCode::Char('e'),
     KeyCode::Char('c'),
     KeyCode::Char('E'),
+    KeyCode::Char('L'),
     KeyCode::Char('f'),
     KeyCode::Char('F'),
     KeyCode::Char('D'),

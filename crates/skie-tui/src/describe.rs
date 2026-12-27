@@ -169,6 +169,13 @@ pub fn container(
     if memory > 0 {
         text.pair("Memory limit", &format_size(memory));
     }
+    let quota = number(inspect, "/HostConfig/CpuQuota");
+    let period = number(inspect, "/HostConfig/CpuPeriod");
+    if quota > 0 && period > 0 {
+        let hundredths = quota.saturating_mul(100) / period;
+        let (cores, part) = (hundredths / 100, hundredths % 100);
+        text.pair("CPU limit", &format!("{cores}.{part:02}"));
+    }
     text.pairs("Ports", ports(inspect, engine));
 
     if let Some(point) = usage.and_then(History::latest) {

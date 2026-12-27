@@ -34,6 +34,7 @@ mod images;
 mod instance;
 mod keychain;
 mod kube;
+mod limits;
 mod lists;
 mod logview;
 mod machines;

@@ -117,6 +117,12 @@ const CONTAINERS: &[Entry] = &[
         "copy a file or folder from it to this computer",
     ),
     act('F', "F", "", "copy a file or folder into it"),
+    act(
+        'L',
+        "L",
+        "",
+        "change its memory and CPU limits and restart policy",
+    ),
     act('E', "E", "", "export its files to an archive"),
     act('a', "a", "", "move it (or the marked ones) into a new pod"),
     act('P', "P", "", "remove all stopped containers"),

@@ -31,12 +31,12 @@ pub struct NameForm {
 }
 
 impl Skie {
-    /// Rename, save as image, copy files and export: what is not about the container's state.
+    /// Rename, save as image, limits, copy files and export: what is not about the container's state.
     pub fn container_tools(
         container: &Container,
         busy: bool,
         cx: &Context<'_, Self>,
-    ) -> [gpui::Stateful<Div>; 4] {
+    ) -> [gpui::Stateful<Div>; 5] {
         let ask = |id: &'static str, label: &str, what: NameFor| {
             let name = container.name().to_owned();
             button(id, label, Kind::Subtle, busy).on_click(cx.listener(
@@ -46,6 +46,7 @@ impl Skie {
         [
             ask("d-rename", "Rename…", NameFor::Container),
             ask("d-commit", "Save as image…", NameFor::Image),
+            Self::limits_button(busy, cx),
             Self::copy_button(busy, cx),
             Self::export_button(container, busy, cx),
         ]
@@ -79,6 +80,7 @@ impl Skie {
         name.update(cx, |s, cx| s.focus(window, cx));
         self.res.notice = None;
         self.res.copy_form = None;
+        self.res.limits_form = None;
         self.res.name_form = Some(NameForm { what, name });
         cx.notify();
     }

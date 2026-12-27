@@ -87,6 +87,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Pause, resume and kill containers (container page and palette); start, stop and restart work on paused ones
 - [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
+- [x] Change a container's memory and CPU limits and restart policy (`limits.rs`)
 - [x] Copy files and folders between this computer and a container (`files.rs`)
 - [x] Volumes: export to a tar file and import from one (`archive.rs`, Podman 5.6)
 - [x] Compose: detect `compose` projects from labels, group containers, up/down (via `podman compose`) and start/stop/restart/remove (API)
