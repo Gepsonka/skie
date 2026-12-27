@@ -189,6 +189,7 @@ const VOLUMES: &[Entry] = &[
 const NETWORKS: &[Entry] = &[
     enter("summary", "summary: subnets, who is in it (also v)"),
     act('n', "n", "new", "create a network"),
+    act('e', "e", "DNS", "change its DNS servers"),
     act('d', "d", "remove", "remove (refused while in use)"),
     act('P', "P", "clean up", "remove all unused networks"),
     act('i', "i", "", "inspect"),

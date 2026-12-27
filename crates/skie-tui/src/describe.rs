@@ -368,6 +368,17 @@ pub fn network(inspect: &Value, containers: &[Container], now: i64) -> String {
         let on = inspect.pointer(key) == Some(&Value::Bool(true));
         text.pair(label, if on { "yes" } else { "no" });
     }
+    let servers = inspect
+        .pointer("/network_dns_servers")
+        .and_then(Value::as_array);
+    text.pairs(
+        "DNS servers",
+        servers
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
     text.pairs("Labels", labels(inspect, "/labels"));
     users(&mut text, containers);
     text.finish()

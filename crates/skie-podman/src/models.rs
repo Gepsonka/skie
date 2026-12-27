@@ -215,14 +215,14 @@ pub struct Volume {
     pub labels: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Subnet {
     pub subnet: String,
     pub gateway: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 #[expect(
     clippy::struct_field_names,
@@ -238,6 +238,9 @@ pub struct Network {
     pub ipv6_enabled: bool,
     pub internal: bool,
     pub dns_enabled: bool,
+    /// The servers its containers' names are looked up at; empty for the ones the engine uses.
+    #[serde(deserialize_with = "nullable")]
+    pub network_dns_servers: Vec<String>,
     pub created: String,
 }
 
