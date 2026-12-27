@@ -86,6 +86,11 @@ pub enum FormKind {
     },
     /// Look for images in a registry.
     Search,
+    /// List the tags an image has in its registry, to pull one.
+    Tags {
+        /// The image to start with.
+        repository: Option<String>,
+    },
     /// Build an image.
     Build,
     /// Write images to an archive.
@@ -368,6 +373,7 @@ pub fn new_form(kind: &FormKind) -> Form {
             check_updates,
         } => new_settings_form(settings, *check_updates),
         FormKind::Search
+        | FormKind::Tags { .. }
         | FormKind::Build
         | FormKind::SaveImages { .. }
         | FormKind::LoadImages
@@ -425,6 +431,14 @@ fn new_file_form(kind: &FormKind) -> Form {
             vec![
                 Field::text("query", "Look for", "nginx"),
                 Field::choice("registry", "In", REGISTRIES),
+            ],
+        ),
+        FormKind::Tags { repository } => Form::new(
+            "Choose a tag to pull",
+            "List tags",
+            vec![
+                Field::text("image", "Image", "nginx or registry.k8s.io/pause")
+                    .with_text(repository.as_deref().unwrap_or_default()),
             ],
         ),
         FormKind::Build => Form::new(
@@ -866,6 +880,7 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             }))
         }
         FormKind::Search
+        | FormKind::Tags { .. }
         | FormKind::Build
         | FormKind::SaveImages { .. }
         | FormKind::LoadImages
@@ -886,6 +901,9 @@ fn build_file_form(kind: &FormKind, form: &Form) -> Result<Command, String> {
                 SearchRegistry::DockerHub
             },
             query: required(form, "query", "Something to look for")?,
+        })),
+        FormKind::Tags { .. } => Ok(Command::Load(Load::Tags {
+            reference: required(form, "image", "An image")?,
         })),
         FormKind::Build => build_image(form),
         FormKind::SaveImages { references } => Ok(Command::Op(Op::SaveImages {

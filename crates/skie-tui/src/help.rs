@@ -134,6 +134,12 @@ const IMAGES: &[Entry] = &[
     act('r', "r", "run", "run a container from it"),
     act('p', "p", "pull", "pull an image by its name"),
     act('f', "f", "search", "look for images in a registry"),
+    act(
+        'T',
+        "T",
+        "",
+        "choose the tag to pull from the ones there are",
+    ),
     act('b', "b", "build", "build an image"),
     act('u', "u", "push", "push it to a registry"),
     act('t', "t", "tag", "give it another name"),

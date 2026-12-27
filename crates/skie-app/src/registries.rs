@@ -325,7 +325,8 @@ impl Skie {
             .child(choice(SearchRegistry::DockerHub, "Docker Hub"))
             .child(choice(SearchRegistry::Quay, "Quay.io"))
             .child(
-                div().flex_1().child(
+                // A flex column, or the input shrinks to nothing next to a long error.
+                div().flex().flex_col().flex_1().min_w_0().child(
                     Input::new(&r.search)
                         .border_2()
                         .prefix(Icon::new(IconName::Search))
@@ -358,7 +359,7 @@ impl Skie {
                     ("Description", W::Flex),
                     ("Stars", W::Fixed(80.)),
                     ("Official", W::Fixed(80.)),
-                    ("", W::Fixed(110.)),
+                    ("", W::Fixed(170.)),
                 ];
                 let rows = found
                     .iter()
@@ -373,6 +374,7 @@ impl Skie {
                             })
                         });
                         let name = reference;
+                        let tags_of = s.name.clone();
                         table_row()
                             .child(text_cell(cols[0].1, s.name.clone()))
                             .child(text_cell(cols[1].1, s.description.clone()))
@@ -383,7 +385,11 @@ impl Skie {
                             ))
                             .child(cell(
                                 cols[4].1,
-                                button(
+                                div()
+                                    .flex()
+                                    .gap_1p5()
+                                    .child(
+                                        button(
                                     format!("reg-pull-{}", s.name),
                                     if busy {
                                         "Pulling…"
@@ -408,6 +414,21 @@ impl Skie {
                                         });
                                     },
                                 )),
+                                    )
+                                    .child(
+                                        button(
+                                            format!("reg-tags-{}", s.name),
+                                            "Tags…",
+                                            Kind::Subtle,
+                                            false,
+                                        )
+                                        .shadow(Vec::new())
+                                        .on_click(
+                                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                                this.show_tags(&tags_of, window, cx);
+                                            }),
+                                        ),
+                                    ),
                             ))
                     })
                     .collect();
@@ -421,6 +442,8 @@ impl Skie {
             .min_h_0()
             .gap_3()
             .child(bar)
+            .children(self.tags_card(cx))
+            .children(self.pull_card(cx))
             .child(results)
     }
 

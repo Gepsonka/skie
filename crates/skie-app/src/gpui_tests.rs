@@ -1540,6 +1540,51 @@ fn kube_tab(
 }
 
 #[gpui::test]
+async fn a_tag_is_chosen_from_the_registrys_list(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let tags = r#"[{"Name":"docker.io/library/nginx","Tag":"1.27-alpine"},
+        {"Name":"docker.io/library/nginx","Tag":"latest"},
+        {"Name":"docker.io/library/nginx","Tag":"1.27"}]"#;
+    fake.route("GET", "/libpod/images/search", 200, tags);
+    fake.route(
+        "POST",
+        "/images/create",
+        200,
+        "{\"status\":\"Download complete\"}\n",
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    let set = |vcx: &mut VisualTestContext,
+               input: gpui::Entity<gpui_component::input::InputState>,
+               text: &'static str| {
+        h.skie.update_in(vcx, |_, window, cx| {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        });
+        vcx.run_until_parked();
+    };
+    click(&mut vcx, "pull-tags");
+    assert!(
+        vcx.debug_bounds("tags-close").is_none(),
+        "no image was named"
+    );
+
+    let pull = h.skie.read_with(&vcx, |s, _| s.pull.clone());
+    set(&mut vcx, pull, "nginx:1.0");
+    click(&mut vcx, "pull-tags");
+    wait_for_element(cx, &mut vcx, "tag-latest");
+    assert!(fake.saw("GET /libpod/images/search?term=docker.io/library/nginx&listTags=true"));
+    let filter = h
+        .skie
+        .read_with(&vcx, |s, cx| s.tags.read(cx).filter.clone());
+    set(&mut vcx, filter, "ALPINE");
+    click(&mut vcx, "tag-1.27-alpine");
+    wait_until(cx, "the pull", |_| {
+        vcx.run_until_parked();
+        fake.saw("POST /images/create?fromImage=docker.io/library/nginx:1.27-alpine")
+    });
+}
+
+#[gpui::test]
 async fn kubernetes_contexts_can_be_changed_copied_and_deleted(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());

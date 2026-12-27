@@ -288,3 +288,18 @@ fn keychain_round_trip() {
     let _ = fs::remove_dir_all(&dir);
     result.unwrap();
 }
+
+#[test]
+#[ignore = "needs network access"]
+fn tags_come_from_any_registry() {
+    let c = client();
+    let tags = c.image_tags("alpine:3.20", None).unwrap();
+    assert_eq!(tags.first().map(String::as_str), Some("latest"));
+    assert!(tags.len() > 100 && tags.contains(&"3.20".to_owned()));
+    let pause = c.image_tags("registry.k8s.io/pause", None).unwrap();
+    assert!(pause.iter().all(|tag| !tag.starts_with("sha256-")));
+    assert!(
+        c.image_tags("docker.io/library/nosuchthing12", None)
+            .is_err()
+    );
+}

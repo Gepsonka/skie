@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use skie_podman::Prune;
 use skie_podman::models::Image;
+use skie_podman::{Prune, repository};
 
 use crate::cluster_worker::ClusterCommand;
 use crate::detail::Tab;
@@ -123,6 +123,12 @@ impl ImagesView {
             KeyCode::Char('p') => self.list.start_prompt(),
             KeyCode::Char('d') => self.list.ask_remove(all),
             KeyCode::Char('f') => return KeyResult::Form(FormKind::Search),
+            KeyCode::Char('T') => {
+                let named = self.selected(all).filter(|image| has_name(image));
+                return KeyResult::Form(FormKind::Tags {
+                    repository: named.map(|image| repository(&reference(image))),
+                });
+            }
             KeyCode::Char('b') => return KeyResult::Form(FormKind::Build),
             KeyCode::Char('o') => return KeyResult::Form(FormKind::LoadImages),
             KeyCode::Char('I') => return KeyResult::Form(FormKind::ImportImage),
@@ -330,6 +336,33 @@ mod tests {
                 reference: "redis:7".to_owned()
             })),
             "enter pulls what was typed"
+        );
+    }
+
+    #[test]
+    fn t_asks_which_images_tags_to_list_starting_with_the_selected_one() {
+        let mut view = ImagesView::default();
+        let asked = |repository: Option<&str>| {
+            KeyResult::Form(FormKind::Tags {
+                repository: repository.map(str::to_owned),
+            })
+        };
+        let all = sample();
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('T')), &all),
+            asked(None),
+            "the first one has no name"
+        );
+        view.handle_key(key(KeyCode::Down), &all);
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('T')), &all),
+            asked(Some("docker.io/library/alpine")),
+            "without its tag"
+        );
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('T')), &[]),
+            asked(None),
+            "any image can be named"
         );
     }
 

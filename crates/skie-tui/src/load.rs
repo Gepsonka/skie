@@ -7,7 +7,7 @@ use skie_extensions::RegistryLogins;
 use skie_podman::diagnostics::{Diagnosis, diagnose};
 use skie_podman::docker_compat::{self, Compat};
 use skie_podman::registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult};
-use skie_podman::{Client, DiskUsage};
+use skie_podman::{Client, DiskUsage, repository};
 
 use crate::ops::NOT_CONNECTED;
 
@@ -25,6 +25,11 @@ pub enum Load {
         registry: SearchRegistry,
         /// What for.
         query: String,
+    },
+    /// The tags an image has in its registry.
+    Tags {
+        /// The image; a tag in it does not matter.
+        reference: String,
     },
     /// What images, containers and volumes take up.
     Disk,
@@ -45,6 +50,13 @@ pub enum Loaded {
         query: String,
         /// The images, or why the search failed.
         result: Result<Vec<SearchResult>, String>,
+    },
+    /// The tags of an image.
+    Tags {
+        /// The image, by its full name.
+        repository: String,
+        /// Its tags, or why they are not known.
+        result: Result<Vec<String>, String>,
     },
     /// What takes up space.
     Disk(Result<DiskUsage, String>),
@@ -72,6 +84,10 @@ impl Load {
                 result: search(client, registry, &query, logins),
                 query,
             },
+            Self::Tags { reference } => Loaded::Tags {
+                result: tags(client, &reference, logins),
+                repository: repository(&reference),
+            },
             Self::Disk => Loaded::Disk(
                 client
                     .ok_or_else(|| NOT_CONNECTED.to_owned())
@@ -84,6 +100,22 @@ impl Load {
             Self::Diagnosis => Loaded::Diagnosis(Box::new(diagnose(socket))),
         }
     }
+}
+
+fn tags(
+    client: Option<&Client>,
+    reference: &str,
+    logins: &RegistryLogins,
+) -> Result<Vec<String>, String> {
+    let client = client.ok_or_else(|| NOT_CONNECTED.to_owned())?;
+    let auth = Credentials::system()
+        .auth_for_reference(reference)
+        .ok()
+        .flatten()
+        .or_else(|| logins.auth_for_reference(reference));
+    client
+        .image_tags(reference, auth.as_ref())
+        .map_err(|error| error.to_string())
 }
 
 fn search(

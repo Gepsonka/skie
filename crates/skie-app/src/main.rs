@@ -54,6 +54,7 @@ mod setup;
 mod setup_page;
 mod sort;
 mod stats;
+mod tags;
 mod task_ui;
 mod tasks;
 #[cfg(test)]

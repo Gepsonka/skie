@@ -33,6 +33,7 @@ mod secrets;
 mod ssh;
 pub mod stats;
 mod stream;
+mod tags;
 #[cfg(test)]
 mod testutil;
 mod transfer;
@@ -81,6 +82,7 @@ pub use run_spec::{Mount, NetworkMode, RestartPolicy, RunSpec, SecretUse, Securi
 pub use secrets::{MAX_SECRET_SIZE, Secret};
 pub use ssh::{Programs, SshAuth, SshConnection, SshProblem};
 pub use stream::{CancelHandle, Demuxer, LogStream};
+pub use tags::repository;
 pub use transfer::{Credentials, PushOptions, split_image_name};
 pub use tunnel::Login;
 pub use volumes::{PrunedVolume, VolumeSpec};

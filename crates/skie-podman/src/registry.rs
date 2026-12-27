@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// Podman's `X-Registry-Auth` request header.
-const AUTH_HEADER: &str = "X-Registry-Auth";
+pub const AUTH_HEADER: &str = "X-Registry-Auth";
 const KEYCHAIN_SERVICE: &str = "skie-registry";
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -147,7 +147,8 @@ impl SearchRegistry {
         }
     }
 
-    /// The `term` Podman expects: registry-qualified for everything except Docker Hub.
+    /// The `term` Podman expects. It takes what is before a slash for the registry, so only a plain
+    /// name can do without one, which then means Docker Hub.
     #[must_use]
     pub fn term(self, query: &str) -> String {
         let q = query.trim();
@@ -156,6 +157,7 @@ impl SearchRegistry {
             return q.to_owned();
         }
         match self {
+            Self::DockerHub if q.contains('/') => format!("docker.io/{q}"),
             Self::DockerHub => q.to_owned(),
             Self::Quay => format!("quay.io/{q}"),
         }
@@ -572,6 +574,10 @@ mod tests {
     #[test]
     fn search_terms() {
         assert_eq!(SearchRegistry::DockerHub.term(" nginx "), "nginx");
+        assert_eq!(
+            SearchRegistry::DockerHub.term("grafana/loki"),
+            "docker.io/grafana/loki"
+        );
         assert_eq!(SearchRegistry::Quay.term("nginx"), "quay.io/nginx");
         assert_eq!(
             SearchRegistry::Quay.term("quay.io/podman"),
@@ -649,6 +655,24 @@ mod tests {
             .find_map(|l| l.strip_prefix("X-Registry-Auth: "))
             .expect("auth header present");
         assert_eq!(header, auth().header_value());
+    }
+
+    #[test]
+    fn tags_are_asked_for_by_full_name_and_come_back_in_order() {
+        let body = r#"[{"Name":"quay.io/x/y","Tag":"1.9"},{"Name":"quay.io/x/y","Tag":"1.10"}]"#;
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let (client, server) = serve_once("tags", response);
+        let tags = client.image_tags("quay.io/x/y:1.9", Some(&auth())).unwrap();
+        assert_eq!(tags, ["1.10", "1.9"]);
+        let request = server.join().unwrap();
+        assert!(request.contains("/images/search?term=quay.io/x/y&listTags=true&limit="));
+        assert!(request.contains("X-Registry-Auth: "));
     }
 
     #[test]
