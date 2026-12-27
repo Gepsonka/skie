@@ -1,12 +1,12 @@
 //! Small, stateless UI building blocks shared by every page.
 
 use gpui::{
-    App, Div, ElementId, FocusHandle, FontWeight, IntoElement, Rgba, SharedString, Stateful,
-    Window, div, prelude::*, px, rems,
+    App, Div, ElementId, Entity, FocusHandle, FontWeight, IntoElement, Rgba, SharedString,
+    Stateful, Window, div, prelude::*, px, rems,
 };
 use gpui_component::{
     ActiveTheme as _,
-    input::{Copy, Paste},
+    input::{Copy, Input, InputState, Paste},
 };
 use skie_terminal::TerminalView;
 
@@ -457,7 +457,7 @@ pub fn eid(id: impl Into<SharedString>) -> ElementId {
 
 /// A terminal that fills its place. Edit > Copy and Paste are handled here: it takes the keys
 /// itself, but it does not know the menu's actions, which come from gpui-component.
-pub fn terminal(term: &gpui::Entity<TerminalView>) -> Div {
+pub fn terminal(term: &Entity<TerminalView>) -> Div {
     let (copy, paste) = (term.clone(), term.clone());
     div()
         .flex_1()
@@ -473,6 +473,17 @@ pub fn terminal_palette() -> skie_terminal::Palette {
 }
 
 pub const MONO: &str = skie_terminal::MONO_FONT;
+
+/// A text input of several lines that fills the box; the caller says how high that is. Without
+/// it the input is a single line high, whatever its `rows` are.
+pub fn text_area(id: &'static str, input: &Entity<InputState>) -> Div {
+    div()
+        .debug_selector(move || id.to_owned())
+        .flex()
+        .flex_col()
+        .font_family(MONO)
+        .child(Input::new(input).border_2().h_full())
+}
 
 /// Monospace, scrollable block of selectable text (JSON, YAML, build output). Pass a
 /// `ScrollHandle` to control scrolling. `id` must be unique per page.

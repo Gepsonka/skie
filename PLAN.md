@@ -93,6 +93,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
 - [x] Kubernetes jobs, cron jobs, ingresses, config maps, secrets (values hidden until asked) and volume claims (`skie-kube/src/objects.rs`)
 - [x] Shell in a Kubernetes pod (Terminal view of a pod; `t` in the terminal app), in any of its containers, through `kubectl exec` in a pseudo-terminal
+- [x] Edit a Kubernetes object's YAML and save it to the cluster, in both apps
 - [x] Choose the container of a pod's logs, and read those from before its last restart, in both apps
 - [x] Edit, copy and delete kubeconfig contexts (name and default namespace), in both apps
 - [x] Kubernetes manager: inspect YAML / describe / logs, delete, scale, rolling restart, namespaces, apply YAML with dry run

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use skie_kube::edit::editable;
 use skie_kube::kubeconfig::{Kubeconfig, config_paths};
 use skie_kube::kubectl::find_kubectl;
 use skie_kube::objects::Object;
@@ -135,6 +136,22 @@ pub enum KubeCommand {
     DeleteContext {
         /// The context.
         context: String,
+    },
+    /// Read an object's YAML to edit it; answered with a [`Msg::KubeSource`].
+    Source {
+        /// The cluster, and the list to show again once it is saved.
+        refresh: KubeQuery,
+        /// The object.
+        object: KubeObject,
+    },
+    /// Replace an object with its edited YAML. A refusal is answered with a [`Msg::KubeRefused`].
+    Replace {
+        /// The cluster, and the list to show again afterwards.
+        refresh: KubeQuery,
+        /// The object.
+        object: KubeObject,
+        /// Its new YAML.
+        yaml: String,
     },
     /// Apply YAML, or only check it; the output is answered with a [`Msg::Inspect`] for
     /// [`APPLY_KEY`].
@@ -406,6 +423,34 @@ fn handle<R: Runner>(
                 id: key,
                 result,
             })
+        }
+        KubeCommand::Source { refresh, object } => {
+            let result = target(&refresh.context, &object)
+                .and_then(|target| kubectl.full_yaml(&target, object.kind, &object.name))
+                .map(|yaml| editable(&yaml))
+                .map_err(|error| error.to_string());
+            send(Msg::KubeSource {
+                refresh,
+                object,
+                result,
+            })
+        }
+        KubeCommand::Replace {
+            refresh,
+            object,
+            yaml,
+        } => {
+            let outcome = target(&refresh.context, &object)
+                .and_then(|target| kubectl.replace(&target, object.kind, &object.name, &yaml));
+            match outcome {
+                Err(error) => send(Msg::KubeRefused {
+                    refresh,
+                    object,
+                    yaml,
+                    error: error.to_string(),
+                }),
+                saved => act(kubectl, send, &refresh, &object, "save", "Saved", saved),
+            }
         }
         KubeCommand::Delete { refresh, object } => {
             let outcome = target(&refresh.context, &object)
@@ -724,6 +769,49 @@ mod tests {
         assert_eq!(*resource, Resource::Kube, "kube text");
         assert_eq!(id, "yaml:apps/web-1", "keyed");
         assert_eq!(result.as_deref(), Ok("kind: Pod\n"), "the text");
+    }
+
+    #[test]
+    fn an_object_is_read_without_its_status_and_saved_or_given_back() {
+        const YAML: &str =
+            "kind: Pod\nmetadata:\n  name: web-1\n  namespace: apps\nstatus:\n  phase: Running\n";
+        let edited = YAML.split("status:").next().unwrap_or_default().to_owned();
+        let refresh = query(ResourceKind::Pod);
+        let replace = |yaml: &str| KubeCommand::Replace {
+            refresh: refresh.clone(),
+            object: pod_object(),
+            yaml: yaml.to_owned(),
+        };
+        let sent = collect(
+            &Kubectl::with_runner(Fake::replying(YAML)),
+            KubeCommand::Source {
+                refresh: refresh.clone(),
+                object: pod_object(),
+            },
+        );
+        let [Msg::KubeSource { result, .. }] = sent.as_slice() else {
+            panic!("expected the source: {sent:?}");
+        };
+        assert_eq!(result.as_ref(), Ok(&edited), "what can be edited");
+
+        let sent = collect(
+            &Kubectl::with_runner(Fake::replying(PODS)),
+            replace(&edited),
+        );
+        let [Msg::Done(notice), Msg::KubeItems { .. }] = sent.as_slice() else {
+            panic!("expected a notice and the list: {sent:?}");
+        };
+        assert_eq!(notice.as_deref(), Ok("Saved pod web-1"));
+
+        let sent = collect(
+            &Kubectl::with_runner(Fake::replying(PODS)),
+            replace("kind: Service\n"),
+        );
+        let [Msg::KubeRefused { yaml, error, .. }] = sent.as_slice() else {
+            panic!("expected a refusal: {sent:?}");
+        };
+        assert_eq!(yaml, "kind: Service\n", "nothing typed is lost");
+        assert!(error.contains("cannot be changed"), "{error}");
     }
 
     #[test]

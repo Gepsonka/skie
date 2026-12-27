@@ -621,6 +621,18 @@ mod tests {
     }
 
     #[test]
+    fn a_long_error_is_shown_to_its_end() {
+        let mut app = connected(vec![container("web", "running")]);
+        typed(&mut app, "i");
+        app.handle_msg(Msg::Inspect {
+            resource: Resource::Container,
+            id: "id-web".to_owned(),
+            result: Err(format!("{}the reason", "word ".repeat(20))),
+        });
+        assert!(screen(&app, 60, 12).contains("the reason"));
+    }
+
+    #[test]
     fn what_is_searched_for_is_marked_in_the_text() {
         let mut app = connected(vec![container("web", "running")]);
         typed(&mut app, "i");

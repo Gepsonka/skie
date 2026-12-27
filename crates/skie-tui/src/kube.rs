@@ -18,7 +18,7 @@ use crate::engine::Command;
 use crate::forms::FormKind;
 use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
 use crate::list::{ListKey, ListState, Mode, PageKey, Row};
-use crate::local::Local;
+use crate::local::{EditFor, Local};
 use crate::local_cluster::LocalCluster;
 use crate::picker::{Choice, Item, Picker};
 
@@ -141,6 +141,8 @@ pub struct KubeState {
     contexts: ListState,
     session: Option<Session>,
     forwards: Vec<Forward>,
+    /// An edited object that the cluster did not take.
+    unsaved: Option<EditFor>,
 }
 
 impl Default for KubeState {
@@ -151,6 +153,7 @@ impl Default for KubeState {
             contexts: ListState::default(),
             session: None,
             forwards: Vec::new(),
+            unsaved: None,
         }
     }
 }
@@ -537,6 +540,16 @@ impl KubeState {
         }
     }
 
+    /// Keep an edited object that the cluster did not take, so the user can go on.
+    pub fn keep_unsaved(&mut self, edit: EditFor) {
+        self.unsaved = Some(edit);
+    }
+
+    /// The unsaved text is on its way to the cluster again.
+    pub fn forget_unsaved(&mut self) {
+        self.unsaved = None;
+    }
+
     /// A list request was answered. Answers to anything but what is showing now are dropped.
     pub fn apply_items(&mut self, query: &KubeQuery, result: Result<KubeItems, String>) {
         let Some(session) = self.session.as_mut() else {
@@ -746,6 +759,9 @@ impl KubeState {
             KeyCode::Char('y') => picked.map_or(PageKey::Handled, |found| {
                 text(session, found.object, TextView::Yaml)
             }),
+            KeyCode::Char('e') => picked.map_or(PageKey::Handled, |found| {
+                edit(session, found.object, self.unsaved.as_ref())
+            }),
             KeyCode::Char('d') => {
                 if let Some(kept) = picked.as_ref().filter(|found| !deletable(&found.object)) {
                     return PageKey::Refused(format!(
@@ -841,6 +857,30 @@ fn shell(context: &str, pod: &Selected) -> PageKey {
         open(None).map(PageKey::Command)
     };
     answer.unwrap_or_else(|error| PageKey::Refused(error.to_string()))
+}
+
+/// Open an object in the editor, or ask whether to go on with what was not saved.
+fn edit(session: &Session, object: KubeObject, unsaved: Option<&EditFor>) -> PageKey {
+    let title = format!("{} has changes that were not saved", object.name);
+    let left = unsaved.filter(|edit| {
+        matches!(edit, EditFor::Object { refresh, object: edited, .. }
+            if refresh.context == session.context && *edited == object)
+    });
+    let fresh = Command::Kube(KubeCommand::Source {
+        refresh: session.query(),
+        object,
+    });
+    let Some(left) = left else {
+        return PageKey::Command(fresh);
+    };
+    let go_on = Command::Local(Local::Edit(left.clone()));
+    PageKey::Pick(Picker::new(
+        title,
+        vec![
+            Item::new("Go on editing", "", Choice::Run(go_on)),
+            Item::new("Start again", "from the cluster", Choice::Run(fresh)),
+        ],
+    ))
 }
 
 /// Offer a pod's logs: of one container or all, now or from before the last restart.
@@ -1052,7 +1092,7 @@ mod tests {
     use crate::forms::FormKind;
     use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
     use crate::list::{Mode, PageKey, Row};
-    use crate::local::Local;
+    use crate::local::{EditFor, Local};
     use crate::picker::Choice;
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -1533,6 +1573,35 @@ mod tests {
             matches!(answer, PageKey::Refused(_)),
             "a namespace has none"
         );
+    }
+
+    #[test]
+    fn e_edits_an_object_and_offers_what_was_not_saved() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        let PageKey::Command(Command::Kube(KubeCommand::Source { refresh, object })) =
+            state.handle_key(key(KeyCode::Char('e')))
+        else {
+            panic!("expected to read it from the cluster");
+        };
+        assert_eq!(object.name, "web-1");
+        let left = EditFor::Object {
+            refresh,
+            object,
+            yaml: "mine".to_owned(),
+        };
+        state.keep_unsaved(left.clone());
+        let PageKey::Pick(picker) = state.handle_key(key(KeyCode::Char('e'))) else {
+            panic!("expected a question");
+        };
+        assert_eq!(
+            picker.visible().first().map(|item| &item.choice),
+            Some(&Choice::Run(Command::Local(Local::Edit(left))))
+        );
+        state.forget_unsaved();
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Char('e'))),
+            PageKey::Command(_)
+        ));
     }
 
     #[test]

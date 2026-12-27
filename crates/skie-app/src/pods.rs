@@ -2,7 +2,6 @@
 
 use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*, px};
-use gpui_component::input::Input;
 use skie_podman::{PodSpec, models::Pod};
 
 use crate::{
@@ -15,7 +14,7 @@ use crate::{
     theme,
     ui::{
         Kind, W, badge, button, card, cell, eid, empty, kv, page, table, table_header, table_row,
-        text_cell,
+        text_area, text_cell,
     },
 };
 
@@ -532,7 +531,7 @@ impl Skie {
                 .flex_col()
                 .gap_3()
                 .max_w(px(900.))
-                .child(Input::new(&form.yaml).border_2())
+                .child(text_area("play-kube-yaml", &form.yaml).h(px(340.)))
                 .child(start)
                 .child(
                     div()

@@ -776,7 +776,7 @@ impl App {
         self.send(command);
     }
 
-    fn open_viewer(&mut self, id: String, name: String, label: &'static str) {
+    pub(super) fn open_viewer(&mut self, id: String, name: String, label: &'static str) {
         let session = self.take_session();
         self.detail =
             Some(Detail::new(Resource::Kube, id, name, Tab::Inspect, session).with_label(label));
@@ -961,6 +961,9 @@ impl App {
             Local::Edit(purpose) => {
                 let (name, text) = match &purpose {
                     EditFor::Quadlet { name } => (name.clone(), String::new()),
+                    EditFor::Object { object, yaml, .. } => {
+                        (format!("{}.yaml", object.name), yaml.clone())
+                    }
                     EditFor::PlayKube { .. } | EditFor::Apply { .. } => {
                         ("manifest.yaml".to_owned(), MANIFEST.to_owned())
                     }

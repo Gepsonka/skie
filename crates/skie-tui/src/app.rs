@@ -624,6 +624,16 @@ impl App {
                 yaml: content,
                 start,
             })),
+            EditFor::Object {
+                refresh, object, ..
+            } => {
+                self.kube.forget_unsaved();
+                self.send(Command::Kube(KubeCommand::Replace {
+                    refresh,
+                    object,
+                    yaml: content,
+                }));
+            }
             EditFor::Apply { target, dry_run } => {
                 self.submit(Command::Kube(KubeCommand::Apply {
                     target,
@@ -2116,6 +2126,50 @@ mod tests {
             app.notice()
                 .is_some_and(|notice| notice.is_error && notice.text.contains("denied"))
         );
+    }
+
+    #[test]
+    fn a_refused_kubernetes_edit_shows_why_and_keeps_the_text() {
+        use crate::kube_worker::{KubeObject, KubeQuery};
+
+        let (mut app, _inbox) = app();
+        let object = KubeObject {
+            kind: skie_kube::ResourceKind::Pod,
+            namespace: Some("apps".to_owned()),
+            name: "web".to_owned(),
+        };
+        let refresh = KubeQuery {
+            context: "dev".to_owned(),
+            namespace: None,
+            kind: skie_kube::ResourceKind::Pod,
+        };
+        app.handle_msg(Msg::KubeSource {
+            refresh: refresh.clone(),
+            object: object.clone(),
+            result: Ok("kind: Pod\n".to_owned()),
+        });
+        let Some(Pending::Edit {
+            name,
+            text,
+            purpose,
+        }) = app.pending.take()
+        else {
+            panic!("expected the editor");
+        };
+        assert_eq!((name.as_str(), text.as_str()), ("web.yaml", "kind: Pod\n"));
+        app.use_edited(purpose, "kind: Pod # mine\n".to_owned());
+        app.handle_msg(Msg::KubeRefused {
+            refresh,
+            object,
+            yaml: "kind: Pod # mine\n".to_owned(),
+            error: "spec: Forbidden".to_owned(),
+        });
+        let shown = app.detail().expect("a viewer").text();
+        assert_eq!(
+            shown,
+            &crate::detail::Inspect::Failed("spec: Forbidden".to_owned())
+        );
+        assert!(app.notice().is_some_and(|notice| notice.is_error));
     }
 
     #[test]

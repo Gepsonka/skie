@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::kube_worker::KubeQuery;
+use crate::kube_worker::{KubeObject, KubeQuery};
 use crate::settings::Settings;
 
 /// A request the app carries out on the spot.
@@ -70,6 +70,15 @@ pub enum EditFor {
     PlayKube {
         /// Start them too.
         start: bool,
+    },
+    /// Replace a Kubernetes object with it.
+    Object {
+        /// The cluster, and the list to show again afterwards.
+        refresh: KubeQuery,
+        /// The object.
+        object: KubeObject,
+        /// The text to start with.
+        yaml: String,
     },
     /// Apply it to a cluster.
     Apply {
