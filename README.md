@@ -108,7 +108,7 @@ All of these stream through `skie-podman`'s own incremental reader (`stream.rs`)
 ## Pods, volumes and networks
 
 - **Pods** – create (name, port mappings, and optionally move existing containers in: Podman can't re-parent a container, so each is recreated inside the pod with its image, command, env, labels and mounts, then the original is removed — volumes are kept). The pod page lists its containers, shows `inspect`, and generates Kubernetes YAML (optionally with a Service) that you can copy or save. **Play Kube** creates pods from pasted YAML or a file.
-- **Volumes** – create (name, driver, labels), **Measure sizes** (Podman reads every file for it, so only when asked) with sorting by size, details with the containers using the volume, `inspect`, and *Prune unused* (click twice to confirm).
+- **Volumes** – create (name, driver, labels), **Measure sizes** (Podman reads every file for it, so only when asked) with sorting by size, details with the containers using the volume, `inspect`, **Export** to a tar file and **Import** from one (needs Podman 5.6; files with the same names are replaced, after asking), and *Prune unused* (click twice to confirm).
 - **Networks** – create (name, driver, subnet/gateway, DNS, internal, IPv6, labels), details with attached containers, `inspect`, and *Prune unused*.
 
 ## Compose, registries, stats

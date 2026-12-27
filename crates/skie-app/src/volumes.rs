@@ -1,4 +1,4 @@
-//! Volumes: list, create, details (usage + inspect), prune.
+//! Volumes: list, create, details (usage + inspect), export and import, prune.
 
 use crate::ui::Clickable as _;
 use gpui::{ClickEvent, Context, Div, Window, div, prelude::*};
@@ -162,8 +162,26 @@ impl Skie {
         };
         let key = format!("volume:{}", v.name);
         let vname = v.name.clone();
-        let delete = button("vd-delete", "Delete", Kind::Danger, engine.is_busy(&key)).on_click(
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
+        let busy = engine.is_busy(&key);
+        let ename = v.name.clone();
+        let export = button("vd-export", "Export…", Kind::Subtle, busy).on_click(
+            cx.listener(move |_, _: &ClickEvent, _, cx| Self::export_volume(ename.clone(), cx)),
+        );
+        let iname = v.name.clone();
+        let import = button("vd-import", "Import…", Kind::Subtle, busy).on_click(cx.listener(
+            move |_, _: &ClickEvent, window, cx| {
+                let route = Route::Volume(iname.clone());
+                Self::pick_files(false, window, cx, move |this, paths, _, cx| {
+                    // Another volume may be on screen by now.
+                    if this.route == route {
+                        this.res.volume_import = paths.into_iter().next();
+                        cx.notify();
+                    }
+                });
+            },
+        ));
+        let delete = button("vd-delete", "Delete", Kind::Danger, busy).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
                 let n = vname.clone();
                 this.res_op(
                     key.clone(),
@@ -172,8 +190,8 @@ impl Skie {
                     move |c| c.remove_volume(&n, false),
                     |this, (), window, cx| this.go(Route::Page(Page::Volumes), window, cx),
                 );
-            }),
-        );
+            },
+        ));
 
         let tabs = self.res_tabs(
             cx,
@@ -219,13 +237,20 @@ impl Skie {
         page(
             &v.name,
             Some(format!("{} volume", v.driver)),
-            div().flex().gap_2().child(back).child(delete),
+            div()
+                .flex()
+                .gap_2()
+                .child(back)
+                .child(export)
+                .child(import)
+                .child(delete),
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .gap_3()
+                .children(self.volume_import_question(&v.name, busy, cx))
                 .child(tabs)
                 .child(body),
         )

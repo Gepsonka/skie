@@ -2891,6 +2891,45 @@ async fn a_container_is_exported_to_a_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_volume_is_exported_and_imported_after_asking(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let volumes = r#"[{"Name":"db","Driver":"local"}]"#;
+    fake.route("GET", "/libpod/volumes/json", 200, volumes);
+    fake.route("GET", "/libpod/volumes/db/export", 200, "FILES");
+    fake.route("POST", "/libpod/volumes/db/import", 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let dir = test_folder("volume");
+    let archive = dir.join("db.tar");
+    go(&h, &mut vcx, Route::Volume("db".into()));
+    wait_for_element(cx, &mut vcx, "vd-export");
+    click(&mut vcx, "vd-export");
+    let picked = archive.clone();
+    vcx.simulate_new_path_selection(|_| Some(picked));
+    let tasks = finished_tasks(cx, &h);
+    assert_eq!(tasks, [("Export volume db to db.tar".to_owned(), None)]);
+    assert_eq!(std::fs::read_to_string(&archive).unwrap(), "FILES");
+
+    let offer = |vcx: &mut VisualTestContext| {
+        h.skie.update(vcx, |s, cx| {
+            s.res.volume_import = Some(archive.clone());
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    };
+    offer(&mut vcx);
+    click(&mut vcx, "vd-import-cancel");
+    let kept = h.skie.read_with(&vcx, |s, _| s.res.volume_import.clone());
+    assert_eq!(kept, None);
+    assert!(!fake.saw("POST /libpod/volumes/db/import"), "only asked");
+    offer(&mut vcx);
+    click(&mut vcx, "vd-import-go");
+    wait_until(cx, "the import", |_| {
+        fake.body_of("POST /libpod/volumes/db/import").as_deref() == Some("FILES")
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 async fn archives_are_loaded_and_filesystems_imported(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     fake.route(
