@@ -21,7 +21,7 @@ permissions:
 jobs:
   rustdoc:
     name: rustdoc (-D warnings)
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
@@ -39,7 +39,7 @@ jobs:
 
   supply-chain:
     name: cargo-deny (advisories, licenses, bans, sources)
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # Run natively rather than via EmbarkStudios/cargo-deny-action: its container cannot install
@@ -52,7 +52,7 @@ jobs:
 
   unused-dependencies:
     name: cargo-machete
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
@@ -62,14 +62,14 @@ jobs:
 
   spelling:
     name: typos
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: crate-ci/typos@v1
 
   toml:
     name: taplo (TOML format)
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
@@ -80,14 +80,14 @@ jobs:
 
   workflows:
     name: actionlint
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: raven-actions/actionlint@v2
 
   shell:
     name: shellcheck
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: shellcheck -x packaging/lib.sh packaging/linux/*.sh packaging/macos/*.sh
@@ -104,7 +104,7 @@ jobs:
 
   python:
     name: ruff
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/ruff-action@v3
