@@ -22,7 +22,17 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(found, _)| found.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 pub fn request(
@@ -165,7 +175,21 @@ pub fn parse_response(raw: &[u8]) -> Result<Response> {
     } else {
         rest.to_vec()
     };
-    Ok(Response { status, body })
+    let headers = parsed
+        .headers
+        .iter()
+        .filter_map(|h| {
+            Some((
+                h.name.to_owned(),
+                std::str::from_utf8(h.value).ok()?.to_owned(),
+            ))
+        })
+        .collect();
+    Ok(Response {
+        status,
+        headers,
+        body,
+    })
 }
 
 pub fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>> {

@@ -74,6 +74,20 @@ pub enum FormKind {
         /// Its name.
         name: String,
     },
+    /// Copy a file or folder from a container to this computer.
+    CopyOut {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+    },
+    /// Copy a file or folder from this computer into a container.
+    CopyIn {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+    },
     /// Give an image another name.
     Tag {
         /// The image.
@@ -305,21 +319,11 @@ pub fn new_form(kind: &FormKind) -> Form {
                     .with_text(&containers.join(", ")),
             ],
         ),
-        FormKind::Rename { name, .. } => Form::new(
-            &format!("Rename {name}"),
-            "Rename",
-            vec![Field::text("name", "New name", "").with_text(name)],
-        ),
-        FormKind::Commit { name, .. } => Form::new(
-            &format!("Save {name} as an image"),
-            "Save",
-            vec![Field::text("image", "Image name", "localhost/name:tag")],
-        ),
-        FormKind::Export { name, .. } => Form::new(
-            &format!("Export the files of {name}"),
-            "Export",
-            vec![Field::path("path", "Archive", "").with_text(&format!("~/{name}.tar"))],
-        ),
+        FormKind::Rename { .. }
+        | FormKind::Commit { .. }
+        | FormKind::Export { .. }
+        | FormKind::CopyOut { .. }
+        | FormKind::CopyIn { .. } => new_container_form(kind),
         FormKind::Tag { source } => Form::new(
             &format!("Add a name to {source}"),
             "Add",
@@ -394,6 +398,45 @@ pub fn new_form(kind: &FormKind) -> Form {
         | FormKind::Deploy { .. }
         | FormKind::Apply { .. }
         | FormKind::SaveText { .. } => new_file_form(kind),
+    }
+}
+
+/// The forms that are about one container.
+fn new_container_form(kind: &FormKind) -> Form {
+    match kind {
+        FormKind::Rename { name, .. } => Form::new(
+            &format!("Rename {name}"),
+            "Rename",
+            vec![Field::text("name", "New name", "").with_text(name)],
+        ),
+        FormKind::Commit { name, .. } => Form::new(
+            &format!("Save {name} as an image"),
+            "Save",
+            vec![Field::text("image", "Image name", "localhost/name:tag")],
+        ),
+        FormKind::Export { name, .. } => Form::new(
+            &format!("Export the files of {name}"),
+            "Export",
+            vec![Field::path("path", "Archive", "").with_text(&format!("~/{name}.tar"))],
+        ),
+        FormKind::CopyOut { name, .. } => Form::new(
+            &format!("Copy files from {name}"),
+            "Copy",
+            vec![
+                Field::text("from", "From the container", "a file or folder: /etc/nginx"),
+                Field::path("to", "To the folder", "").with_text("~"),
+            ],
+        ),
+        FormKind::CopyIn { name, .. } => Form::new(
+            &format!("Copy files into {name}"),
+            "Copy",
+            vec![
+                Field::path("from", "File or folder", "on this computer"),
+                Field::text("to", "To the folder", "one in the container: /srv"),
+                Field::toggle("replace", "Replace what is there", false),
+            ],
+        ),
+        _ => Form::new("", "", Vec::new()),
     }
 }
 
@@ -792,6 +835,30 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             name,
             ContainerOp::Export(file(form, "path")?),
         )),
+        FormKind::CopyOut { id, name } => {
+            let folder = expand_home(&required(form, "to", "A folder")?);
+            let path = required(form, "from", "A file or folder")?;
+            Ok(container_op(
+                id,
+                name,
+                ContainerOp::CopyOut { path, folder },
+            ))
+        }
+        FormKind::CopyIn { id, name } => {
+            let local = expand_home(&required(form, "from", "A file or folder")?);
+            if !local.exists() {
+                return Err(format!("{} does not exist", local.display()));
+            }
+            Ok(container_op(
+                id,
+                name,
+                ContainerOp::CopyIn {
+                    local,
+                    folder: required(form, "to", "A folder in the container")?,
+                    replace: form.is_on("replace"),
+                },
+            ))
+        }
         FormKind::Tag { source } => Ok(Command::Op(Op::Tag {
             source: source.clone(),
             name: required(form, "name", "A name")?,
@@ -1427,7 +1494,7 @@ mod tests {
     use crate::forms::question;
     use crate::kube_worker::{KubeCommand, KubeQuery};
     use crate::local::{EditFor, Local};
-    use crate::ops::Op;
+    use crate::ops::{ContainerOp, Op};
     use crate::quadlet_worker::QuadletCommand;
     use skie_podman::machine::MachineResources;
 
@@ -1956,6 +2023,50 @@ mod tests {
         fill(&mut form, "path", &archive.display().to_string());
         let command = build(&kind, &form).expect("a command");
         assert!(question(&command).is_some_and(|text| text.contains("Replace it?")));
+    }
+
+    #[test]
+    fn files_are_copied_out_of_and_into_a_container() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let here = folder.path().display().to_string();
+        let (id, name) = ("abc".to_owned(), "web".to_owned());
+        let op = |op| {
+            Ok(Command::Op(Op::Container {
+                op,
+                id: "abc".to_owned(),
+                name: "web".to_owned(),
+            }))
+        };
+        let kind = FormKind::CopyOut {
+            id: id.clone(),
+            name: name.clone(),
+        };
+        let mut form = new_form(&kind);
+        assert!(build(&kind, &form).is_err(), "nothing to copy yet");
+        fill(&mut form, "from", "/etc/hosts");
+        form.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        form.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        fill(&mut form, "to", &here);
+        let copy = ContainerOp::CopyOut {
+            path: "/etc/hosts".to_owned(),
+            folder: folder.path().to_owned(),
+        };
+        assert_eq!(build(&kind, &form), op(copy));
+
+        let kind = FormKind::CopyIn { id, name };
+        let mut form = new_form(&kind);
+        fill(&mut form, "from", &format!("{here}/gone"));
+        fill(&mut form, "to", "/srv");
+        assert!(build(&kind, &form).is_err_and(|error| error.contains("does not exist")));
+        let mut form = new_form(&kind);
+        fill(&mut form, "from", &here);
+        fill(&mut form, "to", "/srv");
+        let copy = ContainerOp::CopyIn {
+            local: folder.path().to_owned(),
+            folder: "/srv".to_owned(),
+            replace: false,
+        };
+        assert_eq!(build(&kind, &form), op(copy), "replaces nothing unasked");
     }
 
     #[test]

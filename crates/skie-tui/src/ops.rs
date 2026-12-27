@@ -42,6 +42,22 @@ pub enum ContainerOp {
     Commit(String),
     /// Write its files to this tar archive.
     Export(PathBuf),
+    /// Copy a file or folder from it to this computer.
+    CopyOut {
+        /// What, in the container.
+        path: String,
+        /// Where to, on this computer.
+        folder: PathBuf,
+    },
+    /// Copy a file or folder from this computer into it.
+    CopyIn {
+        /// What, on this computer.
+        local: PathBuf,
+        /// Where to, in the container.
+        folder: String,
+        /// Replace what is there already.
+        replace: bool,
+    },
     /// Connect it to this network.
     Connect(String),
     /// Disconnect it from this network.
@@ -236,6 +252,10 @@ impl Op {
                 ContainerOp::Rename(to) => format!("Renaming {name} to {to}"),
                 ContainerOp::Commit(image) => format!("Saving {name} as {image}"),
                 ContainerOp::Export(_) => format!("Exporting {name}"),
+                ContainerOp::CopyOut { path, .. } => format!("Copying {path} from {name}"),
+                ContainerOp::CopyIn { local, .. } => {
+                    format!("Copying {} into {name}", local.display())
+                }
                 ContainerOp::Connect(network) => format!("Connecting {name} to {network}"),
                 ContainerOp::Disconnect(network) => {
                     format!("Disconnecting {name} from {network}")
@@ -336,7 +356,13 @@ impl Op {
     pub const fn is_task(&self) -> bool {
         match self {
             Self::Container { op, .. } => {
-                matches!(op, ContainerOp::Commit(_) | ContainerOp::Export(_))
+                matches!(
+                    op,
+                    ContainerOp::Commit(_)
+                        | ContainerOp::Export(_)
+                        | ContainerOp::CopyOut { .. }
+                        | ContainerOp::CopyIn { .. }
+                )
             }
             Self::Run(_)
             | Self::Pull { .. }
@@ -557,6 +583,24 @@ fn container(client: &Client, op: ContainerOp, id: &str, name: &str) -> Result<S
                 .export_container_to(id, &dest)
                 .map(|size| format!("Exported {name} to {} ({})", dest.display(), bytes(size)))
                 .map_err(|error| format!("Could not export {name}: {error}"));
+        }
+        ContainerOp::CopyOut { path, folder } => {
+            return client
+                .copy_out(id, &path, &folder)
+                .map(|copied| copied.to_string())
+                .map_err(|error| format!("Could not copy {path} from {name}: {error}"));
+        }
+        ContainerOp::CopyIn {
+            local,
+            folder,
+            replace,
+        } => {
+            return client
+                .copy_in(id, &local, &folder, replace)
+                .map(|copied| format!("{copied} in {name}"))
+                .map_err(|error| {
+                    format!("Could not copy {} into {name}: {error}", local.display())
+                });
         }
         ContainerOp::Connect(network) => (
             format!("Connected {name} to {network}"),

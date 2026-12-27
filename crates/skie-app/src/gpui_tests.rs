@@ -2891,6 +2891,51 @@ async fn a_container_is_exported_to_a_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn files_are_copied_out_of_a_container(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let archive = format!("/libpod/containers/{WEB}/archive");
+    // An empty archive: Podman's answer for what is neither a file nor a folder.
+    fake.route("GET", &archive, 200, &"\0".repeat(1024));
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let dir = test_folder("copy");
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-copy");
+    click(&mut vcx, "d-copy");
+    vcx.run_until_parked();
+    let last_error = |vcx: &VisualTestContext| {
+        h.engine
+            .read_with(vcx, |e, _| e.last_error.clone().unwrap_or_default())
+    };
+    // Would open the folder chooser, which tests do not have.
+    click(&mut vcx, "copy-out");
+    let error = last_error(&vcx);
+    assert!(error.contains("starting with /"), "{error}");
+
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        let from = s.res.copy_form.as_ref().unwrap().from.clone();
+        from.update(cx, |i, cx| i.set_value("/etc/nginx", window, cx));
+        s.copy_out(dir.clone(), window, cx);
+    });
+    wait_until(cx, "the answer", |_| {
+        last_error(&vcx).contains("not a file or folder")
+    });
+    assert!(fake.saw(&format!("GET {archive}?path=/etc/nginx")));
+    assert!(
+        !h.skie
+            .read_with(&vcx, |s, _| s.res.copy_form.as_ref().unwrap().replace)
+    );
+    click(&mut vcx, "copy-replace");
+    assert!(
+        h.skie
+            .read_with(&vcx, |s, _| s.res.copy_form.as_ref().unwrap().replace)
+    );
+    // Only one of the two questions is open at a time.
+    click(&mut vcx, "d-rename");
+    assert!(h.skie.read_with(&vcx, |s, _| s.res.copy_form.is_none()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 async fn a_volume_is_exported_and_imported_after_asking(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let volumes = r#"[{"Name":"db","Driver":"local"}]"#;
