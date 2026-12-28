@@ -2636,7 +2636,12 @@ async fn creating_a_machine_validates_the_form_then_runs_machine_init(cx: &mut T
     assert!(error.is_some(), "an invalid name is reported in the form");
     assert!(!fake_cli::saw("machine init", "not a valid name"));
 
+    // So is an image Podman would take for a file.
     view.update_in(&mut vcx, |v, window, cx| {
+        v.set_image("machine-os", window, cx);
+        v.fill_and_submit("skie-t-new", 2, 2048, 20, window, cx);
+        assert!(v.form_error().is_some_and(|e| e.contains("registry")));
+        v.set_image("quay.io/podman/machine-os:5.8", window, cx);
         v.fill_and_submit("skie-t-new", 2, 2048, 20, window, cx);
     });
     fake_cli::wait_for_call(cx, "machine init", "skie-t-new");
@@ -2647,7 +2652,8 @@ async fn creating_a_machine_validates_the_form_then_runs_machine_init(cx: &mut T
     assert!(
         init.contains("--cpus=2")
             && init.contains("--memory=2048")
-            && init.contains("--disk-size=20"),
+            && init.contains("--disk-size=20")
+            && init.contains("--image=docker://quay.io/podman/machine-os:5.8"),
         "{init}"
     );
     // The form closes once the operation is under way.
