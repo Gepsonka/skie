@@ -2090,9 +2090,31 @@ mod tests {
         app.handle_key(press(KeyCode::Enter));
         assert_eq!(
             inbox.try_recv(),
-            Ok(Command::Op(Op::Pull {
+            Ok(Command::Load(Load::Tags {
                 reference: "docker.io/library/nginx".to_owned()
             }))
+        );
+        assert!(app.notice().is_some(), "the registry takes a moment");
+        app.handle_msg(Msg::Loaded(Loaded::Tags {
+            repository: "docker.io/library/nginx".to_owned(),
+            result: Ok(vec!["latest".to_owned(), "1.27".to_owned()]),
+        }));
+        assert!(app.notice().is_none());
+        type_in(&mut app, "1.2");
+        app.handle_key(press(KeyCode::Enter));
+        assert_eq!(
+            inbox.try_recv(),
+            Ok(Command::Op(Op::Pull {
+                reference: "docker.io/library/nginx:1.27".to_owned()
+            }))
+        );
+        app.handle_msg(Msg::Loaded(Loaded::Tags {
+            repository: "docker.io/me/x".to_owned(),
+            result: Err("denied".to_owned()),
+        }));
+        assert!(
+            app.notice()
+                .is_some_and(|notice| notice.is_error && notice.text.contains("denied"))
         );
     }
 

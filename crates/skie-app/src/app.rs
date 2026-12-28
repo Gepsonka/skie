@@ -47,6 +47,7 @@ use crate::{
     setup_page::SetupState,
     sort::ListState,
     stats::StatsStore,
+    tags::Tags,
     theme, titlebar,
     transfers::Transfers,
     trouble::TroubleState,
@@ -263,6 +264,7 @@ pub struct Skie {
     /// Pods / volumes / networks pages: forms, detail tabs, loaded text (see resources.rs).
     pub res: Resources,
     pub registries: Entity<Registries>,
+    pub(crate) tags: Entity<Tags>,
     pub stats: Entity<StatsStore>,
     /// The setup screen's checks and messages.
     pub setup: SetupState,
@@ -288,6 +290,7 @@ impl Skie {
         let focus = cx.focus_handle();
         let registries = cx.new(|cx| Registries::new(window, cx));
         let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
+        let tags = cx.new(|cx| Tags::new(window, cx));
         let search_input = registries.read(cx).search.clone();
         let subs = vec![
             // Leaving a page removes whatever had focus on it (a terminal, a log). Without this
@@ -329,6 +332,7 @@ impl Skie {
             ),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
             cx.observe(&registries, |_, _, cx| cx.notify()),
+            cx.observe(&tags, |_, _, cx| cx.notify()),
             cx.observe(&stats, |_, _, cx| cx.notify()),
             cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -406,6 +410,7 @@ impl Skie {
             transfers,
             res: Resources::default(),
             registries,
+            tags,
             stats,
             setup: SetupState::default(),
             trouble: TroubleState::default(),
@@ -593,6 +598,7 @@ impl Skie {
         self.lists.clear_selections();
         self.build_form = None;
         self.ops_form = None;
+        self.tags.update(cx, Tags::close);
         match &route {
             Route::Run(image) => self.run = Some(RunForm::new(image, window, cx)),
             Route::Page(Page::Connections) => self.remotes.update(cx, RemotesView::reload),

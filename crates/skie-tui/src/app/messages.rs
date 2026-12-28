@@ -230,6 +230,7 @@ impl App {
         match loaded {
             Loaded::Registries(entries) => self.registries.apply(entries),
             Loaded::Search { query, result } => self.show_found(&query, result),
+            Loaded::Tags { repository, result } => self.show_tags(&repository, result),
             Loaded::Disk(disk) => {
                 if let Ok(disk) = &disk {
                     let sizes: BTreeMap<String, i64> = disk
@@ -271,13 +272,39 @@ impl App {
                             "official  "
                         };
                         let note = format!("★ {}  {official}{}", image.stars, image.description);
-                        let pull = Command::Op(Op::Pull {
+                        let tags = Command::Load(Load::Tags {
                             reference: image.name.clone(),
                         });
-                        Item::new(image.name, note, Choice::Run(pull))
+                        Item::new(image.name, note, Choice::Run(tags))
                     })
                     .collect();
                 self.picker = Some(Picker::new(format!("Pull an image for {query}"), items));
+            }
+        }
+    }
+
+    /// Offer the tags of an image to pull, unless the user has moved on to something else.
+    fn show_tags(&mut self, repository: &str, result: Result<Vec<String>, String>) {
+        let tags = match result {
+            Ok(tags) if tags.is_empty() => Err(format!("{repository} has no tags")),
+            Ok(tags) => Ok(tags),
+            Err(error) => Err(format!("Could not list the tags of {repository}: {error}")),
+        };
+        match tags {
+            Err(error) => self.notice = Some(Err(error).into()),
+            Ok(_) if self.form.is_some() || self.picker.is_some() || self.question.is_some() => {}
+            Ok(tags) => {
+                self.notice = None;
+                let items = tags
+                    .into_iter()
+                    .map(|tag| {
+                        let pull = Command::Op(Op::Pull {
+                            reference: format!("{repository}:{tag}"),
+                        });
+                        Item::new(tag, "", Choice::Run(pull))
+                    })
+                    .collect();
+                self.picker = Some(Picker::new(format!("Pull a tag of {repository}"), items));
             }
         }
     }

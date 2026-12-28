@@ -882,6 +882,14 @@ impl Skie {
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.pull_image(window, cx)),
                 ),
+            )
+            .child(
+                button("pull-tags", "Choose tag…", Kind::Subtle, false).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        let reference = this.pull.read(cx).value();
+                        this.show_tags(&reference, window, cx);
+                    },
+                )),
             );
         self.gated(
             engine,
@@ -1019,6 +1027,7 @@ impl Skie {
                     .min_h_0()
                     .gap_3()
                     .child(pull_bar)
+                    .children(self.tags_card(cx))
                     .children(self.pull_card(cx))
                     .child(if s.images.is_empty() {
                         empty("No images", "Pull an image above to get started.")

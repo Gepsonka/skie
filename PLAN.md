@@ -129,6 +129,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Custom title bar (drag, minimise, maximise/restore, close) on Windows/Linux; macOS keeps its traffic lights
 - [x] Strict linting: clippy all/pedantic/nursery/cargo + restriction lints, rustdoc, cargo-deny, machete, typos, taplo, ruff, actionlint, shellcheck, PSScriptAnalyzer (see README)
 - [x] Real icon artwork (`packaging/assets/gen_icon.py`: container cube + sparkle)
+- [x] Choose a tag to pull from the ones the image has in its registry, newest versions first, in both apps
 - [x] Registry logins from extensions are listed, used for pull/push/search, and can be made with a registry provider, in both apps
 - [x] Terminal UI on par with the desktop app (`skie-tui`): every page (dashboard, containers, pods, images, volumes, networks, Kubernetes, machines, Quadlets, Compose, secrets, registries, Docker, troubleshooting, tasks, extensions, settings), an action menu, a command palette and a key reference made from one table of keys, so everything can be done from the keyboard; settings, registry logins and extensions are shared with the desktop app
 - [ ] Real signing identity/secrets, first tagged dry run of the release workflow (enable the Windows job with `SKIE_BUILD_WINDOWS=true` once a dry run gives a good MSI)

@@ -852,6 +852,10 @@ impl App {
             self.notice = Some(Err(format!("Wait until this is done: {}", task.title)).into());
             return;
         }
+        if let Command::Load(Load::Tags { reference }) = &command {
+            // The answer opens a list, but a registry takes a second or two.
+            self.notice = Some(Ok(format!("Asking for the tags of {reference}…")).into());
+        }
         match command {
             Command::SelectConnection(name) => {
                 let label = name.clone();
