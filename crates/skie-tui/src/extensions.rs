@@ -708,7 +708,7 @@ fn settings(extension: &ExtensionInfo) -> Vec<Item> {
 #[cfg(test)]
 pub(crate) fn sample() -> ExtensionInfo {
     use skie_extensions::{
-        Account, CommandInfo, ConnectionInfo, MenuInfo, RegistrySuggestion, Wanted,
+        Account, CommandInfo, ConnectionInfo, ImageChecker, MenuInfo, RegistrySuggestion, Wanted,
     };
 
     let field = |key: &str, kind, value: Value| ConfigField {
@@ -770,6 +770,10 @@ pub(crate) fn sample() -> ExtensionInfo {
         }],
         registry_logins: vec![("ghcr.io".to_owned(), "ada".to_owned())],
         registry_providers: vec!["Vault".to_owned()],
+        image_checkers: vec![ImageChecker {
+            id: "demo-1".to_owned(),
+            label: "Demo Checks".to_owned(),
+        }],
         sign_ins: vec![SignIn {
             provider: "acme.auth".to_owned(),
             label: "Acme".to_owned(),

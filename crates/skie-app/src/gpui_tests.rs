@@ -2843,6 +2843,41 @@ async fn an_image_opens_from_the_list_and_shows_its_history(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn an_extension_checks_the_image_being_viewed(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let user = |name: &str| format!(r#"{{"Id":"img1","Config":{{"User":"{name}"}}}}"#);
+    fake.route("GET", "/libpod/images/img1/json", 200, &user(""));
+    let (h, mut vcx) = open_skie(cx, &fake);
+    wait_until(cx, "the extension to load", |cx| {
+        cx.read(|cx| {
+            let extensions = h.skie.read(cx).extensions.read(cx);
+            !skie_extensions::image_checkers(&extensions.list).is_empty()
+        })
+    });
+    go(&h, &mut vcx, Route::ImageDetail("img1".into()));
+    wait_for_element(cx, &mut vcx, "res-tab-Checks");
+    click(&mut vcx, "res-tab-Checks");
+    let worst = |cx: &TestAppContext| {
+        h.skie.read_with(cx, |s, _| {
+            let reports = s.res.checks.as_ref()?;
+            assert_eq!(reports[0].checker, "Hello Checks");
+            Some(reports[0].result.as_ref().unwrap()[0].clone())
+        })
+    };
+    wait_until(cx, "the checks", |cx| worst(cx).is_some());
+    let found = worst(cx).unwrap();
+    assert_eq!((found.name.as_str(), found.passed), ("Runs as root", false));
+
+    // The image is looked at again when asked, not from memory.
+    fake.route("GET", "/libpod/images/img1/json", 200, &user("web"));
+    wait_for_element(cx, &mut vcx, "img-check-again");
+    click(&mut vcx, "img-check-again");
+    wait_until(cx, "the new checks", |cx| {
+        worst(cx).is_some_and(|check| check.passed)
+    });
+}
+
+#[gpui::test]
 async fn saving_an_image_writes_the_file_the_user_picked(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     fake.route("GET", "/libpod/images/export", 200, "ARCHIVE");

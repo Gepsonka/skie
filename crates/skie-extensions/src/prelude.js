@@ -35,6 +35,7 @@
   const configEvents = new EventEmitter();
   const authenticationProviders = new Map();
   const registryProviders = new Map();
+  const imageCheckers = new Map();
   const pendingRequests = new Map();
   const authenticationEvents = new EventEmitter();
   const registryRegisterEvents = new EventEmitter();
@@ -117,6 +118,7 @@
       stopContainer: engine('stopContainer'),
       restartContainer: engine('restartContainer'),
       deleteContainer: engine('deleteContainer'),
+      getImageInspect: engine('getImageInspect'),
       pullImage: (_provider, reference) => Promise.resolve(call('pullImage', { reference })),
     },
     env: {
@@ -149,6 +151,19 @@
           changed.dispose();
           authenticationProviders.delete(id);
           call('unregisterAuthenticationProvider', { id });
+        });
+      },
+    },
+    imageChecker: {
+      registerImageCheckerProvider(provider, metadata) {
+        if (!provider || typeof provider.check !== 'function') {
+          throw new Error('image checker needs a check function');
+        }
+        const id = call('registerImageChecker', { label: String((metadata && metadata.label) || '') });
+        imageCheckers.set(id, provider);
+        return new Disposable(() => {
+          imageCheckers.delete(id);
+          call('unregisterImageChecker', { id });
         });
       },
     },
@@ -269,6 +284,7 @@
         pendingRequests.clear();
         authenticationProviders.clear();
         registryProviders.clear();
+        imageCheckers.clear();
         ctx.subscriptions.forEach((d) => d && d.dispose && d.dispose());
         ctx.subscriptions.length = 0;
       }
@@ -339,6 +355,16 @@
         return;
       }
       completeProvider(id, providerId, () => provider.create(JSON.parse(optionsJson)), 'completeRegistryRequest');
+    },
+    imageCheck(id, providerId, imageJson) {
+      const checker = imageCheckers.get(providerId);
+      if (!checker) {
+        call('completeImageCheck', { id, providerId, error: 'image checker is not registered' });
+        return;
+      }
+      // Skie does not cancel a check, but a checker may ask whether it did.
+      const token = { isCancellationRequested: false, onCancellationRequested: () => new Disposable(() => {}) };
+      completeProvider(id, providerId, () => checker.check(JSON.parse(imageJson), token), 'completeImageCheck');
     },
     authenticationChanged(payloadJson) { authenticationEvents.fire(JSON.parse(payloadJson)); },
     registryChanged(payloadJson) {

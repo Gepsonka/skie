@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+use skie_extensions::ExtensionHost;
 use skie_podman::Client;
 use skie_podman::models::Container;
 use skie_podman::stats::{StatsTracker, Totals};
@@ -49,7 +50,7 @@ impl Watch {
                     Resource::Container | Resource::Pod | Resource::Network | Resource::Volume
                 ),
                 Tab::Processes => true,
-                Tab::Logs | Tab::Kube | Tab::History | Tab::Inspect => false,
+                Tab::Logs | Tab::Kube | Tab::History | Tab::Checks | Tab::Inspect => false,
             },
         }
     }
@@ -69,6 +70,7 @@ pub fn now_unix() -> i64 {
 pub(crate) fn run(
     watch: &Watch,
     client: &Client,
+    extensions: Option<&ExtensionHost>,
     stop: &Arc<AtomicBool>,
     send: &dyn Fn(Msg) -> bool,
 ) {
@@ -76,6 +78,16 @@ pub(crate) fn run(
     loop {
         let report = match watch {
             Watch::Usage => Msg::Usage(totals(client, &mut usage)),
+            Watch::Tab {
+                session,
+                tab: Tab::Checks,
+                id,
+                ..
+            } => Msg::TabText {
+                session: *session,
+                tab: Tab::Checks,
+                result: checks(client, extensions, id),
+            },
             Watch::Tab {
                 session,
                 tab,
@@ -108,6 +120,16 @@ fn totals(client: &Client, usage: &mut StatsTracker) -> Option<Totals> {
     Some(usage.totals())
 }
 
+fn checks(client: &Client, extensions: Option<&ExtensionHost>, id: &str) -> Result<String, String> {
+    let images = client.images().map_err(|error| error.to_string())?;
+    let image = images
+        .iter()
+        .find(|image| image.id == id)
+        .ok_or("this image no longer exists")?;
+    let reports = extensions.map_or_else(Vec::new, |host| host.check_image(image));
+    Ok(describe::checks(&reports))
+}
+
 fn text(
     client: &Client,
     resource: Resource,
@@ -123,7 +145,7 @@ fn text(
             Tab::Kube => client.generate_kube(id, service)?,
             Tab::History => describe::history(&client.image_history(id)?, now),
             Tab::Summary => return summary(client, resource, id, usage, now),
-            Tab::Logs | Tab::Inspect => String::new(),
+            Tab::Logs | Tab::Checks | Tab::Inspect => String::new(),
         })
     };
     read().map_err(|error| error.to_string())

@@ -238,7 +238,9 @@ impl Skie {
             ],
         );
         let body = match self.res.tab {
-            ResTab::Summary | ResTab::History => Self::pod_summary(pod, engine, cx),
+            ResTab::Summary | ResTab::History | ResTab::Checks => {
+                Self::pod_summary(pod, engine, cx)
+            }
             ResTab::Kube => self.kube_panel(&pod.name, cx),
             ResTab::Inspect => Self::text_panel(
                 cx,

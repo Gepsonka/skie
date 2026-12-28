@@ -2,6 +2,7 @@
 //! view), then the page, then the keys that work everywhere.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use skie_extensions::image_checkers;
 use skie_podman::Prune;
 
 use super::{ActiveForm, App, Pending, Question, Then};
@@ -762,6 +763,9 @@ impl App {
             }
             self.detail = Some(detail);
             return;
+        }
+        if !image_checkers(self.extensions.all()).is_empty() {
+            detail = detail.with_checks();
         }
         self.detail = Some(detail);
         if resource == Resource::Container {

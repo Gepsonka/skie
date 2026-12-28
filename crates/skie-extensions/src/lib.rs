@@ -8,6 +8,7 @@
 //! configuration and provider APIs.
 
 mod bridge;
+mod checks;
 mod host;
 pub mod install;
 mod listing;
@@ -17,16 +18,17 @@ mod state;
 pub mod when;
 
 pub use bridge::{ConnectionInfo, ProviderInfo, RegistrySuggestion};
+pub use checks::{ImageCheck, ImageReport, Severity};
 pub use host::{
     CommandInfo, ConfigField, ConfigKind, EngineProvider, ExtState, ExtensionHost, ExtensionInfo,
     HostEvent, Level, MenuInfo, default_extensions_dir,
 };
 pub use listing::{
-    ProvidedLogin, RegistryProvider, SuggestedRegistry, menu_items, parse_setting, provided_logins,
-    providers, registry_providers, setting_text, suggested_registries,
+    ProvidedLogin, RegistryProvider, SuggestedRegistry, image_checkers, menu_items, parse_setting,
+    provided_logins, providers, registry_providers, setting_text, suggested_registries,
 };
 pub use manifest::{
     CommandContribution, ConfigProperty, ConfigSection, Kind, Manifest, MenuContribution,
 };
-pub use services::{Account, RegistryLogins, SignIn, Wanted};
+pub use services::{Account, ImageChecker, RegistryLogins, SignIn, Wanted};
 pub use state::STATE_FILE;

@@ -29,6 +29,8 @@ pub enum Tab {
     Processes,
     /// How an image was built.
     History,
+    /// What extensions think of an image.
+    Checks,
     /// It as Kubernetes YAML.
     Kube,
     /// The `inspect` JSON.
@@ -63,6 +65,7 @@ impl Tab {
             Self::Logs => "Logs",
             Self::Processes => "Processes",
             Self::History => "History",
+            Self::Checks => "Checks",
             Self::Kube => "Kube",
             Self::Inspect => "Inspect",
         }
@@ -114,6 +117,8 @@ pub struct Detail {
     name: String,
     tab: Tab,
     session: u64,
+    /// Whether an extension checks images.
+    checks: bool,
     logs: VecDeque<String>,
     /// Output received after the last newline.
     partial: String,
@@ -151,6 +156,7 @@ impl Detail {
             name,
             tab,
             session,
+            checks: false,
             logs: VecDeque::new(),
             partial: String::new(),
             log_state: LogState::Streaming,
@@ -169,6 +175,24 @@ impl Detail {
     pub const fn with_label(mut self, label: &'static str) -> Self {
         self.inspect_label = label;
         self
+    }
+
+    /// The same view, with a tab for what extensions think of an image.
+    #[must_use]
+    pub const fn with_checks(mut self) -> Self {
+        self.checks = true;
+        self
+    }
+
+    /// The tabs of this view, in display order.
+    #[must_use]
+    pub const fn tabs(&self) -> &'static [Tab] {
+        match self.resource {
+            Resource::Image if self.checks => {
+                &[Tab::Summary, Tab::History, Tab::Checks, Tab::Inspect]
+            }
+            resource => Tab::of(resource),
+        }
     }
 
     /// What a tab of this view is called.
@@ -316,7 +340,9 @@ impl Detail {
             Tab::Logs => format!("{name}.log"),
             Tab::Inspect if self.resource != Resource::Kube => format!("{name}.json"),
             Tab::Inspect if self.inspect_label == "YAML" => format!("{name}.yaml"),
-            Tab::Summary | Tab::Processes | Tab::History | Tab::Inspect => format!("{name}.txt"),
+            Tab::Summary | Tab::Processes | Tab::History | Tab::Checks | Tab::Inspect => {
+                format!("{name}.txt")
+            }
         }
     }
 
@@ -471,7 +497,7 @@ impl Detail {
     }
 
     fn show(&mut self, tab: Tab) -> DetailKey {
-        if tab == self.tab || !Tab::of(self.resource).contains(&tab) {
+        if tab == self.tab || !self.tabs().contains(&tab) {
             return DetailKey::Handled;
         }
         self.tab = tab;
@@ -480,7 +506,7 @@ impl Detail {
     }
 
     fn show_neighbour(&mut self, forward: bool) -> DetailKey {
-        let tabs = Tab::of(self.resource);
+        let tabs = self.tabs();
         let at = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
         let next = if forward {
             tabs.get(at.saturating_add(1)).or_else(|| tabs.first())
@@ -536,6 +562,7 @@ impl Detail {
             KeyCode::Char('l') => return self.show(Tab::Logs),
             KeyCode::Char('u') => return self.show(Tab::Processes),
             KeyCode::Char('h') => return self.show(Tab::History),
+            KeyCode::Char('x') => return self.show(Tab::Checks),
             KeyCode::Char('y') => return self.show(Tab::Kube),
             KeyCode::Char('i') => return self.show(Tab::Inspect),
             KeyCode::Char('S') if self.tab == Tab::Kube => {
@@ -819,6 +846,29 @@ mod tests {
             0,
         );
         assert_eq!(opened.tab(), Tab::Summary, "volumes have no logs");
+    }
+
+    #[test]
+    fn images_have_checks_only_if_an_extension_makes_them() {
+        let image = || {
+            let name = "web".to_owned();
+            Detail::new(Resource::Image, "i".to_owned(), name, Tab::History, 0)
+        };
+        let mut without = image();
+        assert_eq!(
+            without.handle_key(key(KeyCode::Char('x'))),
+            DetailKey::Handled
+        );
+        without.handle_key(key(KeyCode::Tab));
+        assert_eq!(without.tab(), Tab::Inspect);
+
+        let mut with = image().with_checks();
+        with.handle_key(key(KeyCode::Tab));
+        assert_eq!(with.tab(), Tab::Checks);
+        with.handle_key(key(KeyCode::Tab));
+        assert_eq!(with.tab(), Tab::Inspect);
+        assert_eq!(with.handle_key(key(KeyCode::Char('x'))), DetailKey::Changed);
+        assert_eq!(with.tab(), Tab::Checks);
     }
 
     #[test]

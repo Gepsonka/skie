@@ -9,7 +9,8 @@ use gpui::{
     Stateful, Task, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputState};
-use skie_podman::{Client, DiskUsage, HistoryEntry, PlatformImage};
+use skie_extensions::ImageReport;
+use skie_podman::{Client, DiskUsage, HistoryEntry, PlatformImage, models::Image};
 
 use crate::{
     app::{Route, Skie},
@@ -30,6 +31,8 @@ pub enum ResTab {
     Kube,
     /// How an image was built.
     History,
+    /// What extensions think of an image.
+    Checks,
     Inspect,
 }
 
@@ -88,6 +91,8 @@ pub struct Resources {
     pub platforms: Option<Result<Vec<PlatformImage>, String>>,
     /// The long history step that is shown in full, by row.
     pub history_open: Option<usize>,
+    /// What each extension that checks images found; `None` until all have answered.
+    pub checks: Option<Vec<ImageReport>>,
     pub kube: Option<Result<String, String>>,
     /// Include a Service object when generating Kubernetes YAML.
     pub kube_service: bool,
@@ -100,6 +105,13 @@ pub struct Resources {
     /// The list whose prune question is open (see `prune.rs`).
     pub prune: Option<List>,
     tasks: Vec<Task<()>>,
+}
+
+/// The image `key` stands for: an id, or a name as Podman lists it.
+pub fn find_image<'a>(images: &'a [Image], key: &str) -> Option<&'a Image> {
+    images
+        .iter()
+        .find(|image| image.id == key || image.repo_tags.iter().any(|tag| tag == key))
 }
 
 pub fn input(
@@ -399,6 +411,34 @@ impl Skie {
         if tab == ResTab::Kube && self.res.kube.is_none() {
             self.load_kube(cx);
         }
+        if tab == ResTab::Checks && self.res.checks.is_none() {
+            self.check_image(cx);
+        }
+        cx.notify();
+    }
+
+    /// Has the extensions look at the image being viewed.
+    pub fn check_image(&mut self, cx: &mut Context<'_, Self>) {
+        let Route::ImageDetail(key) = &self.route else {
+            return;
+        };
+        let Some(image) = find_image(&self.engine.read(cx).snapshot.images, key).cloned() else {
+            return;
+        };
+        self.res.checks = None;
+        let host = self.extensions.read(cx).host();
+        let task = cx.spawn(async move |this, cx| {
+            let reports = cx
+                .background_executor()
+                .spawn(async move { host.check_image(&image) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.res.checks = Some(reports);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.res.tasks.push(task);
         cx.notify();
     }
 

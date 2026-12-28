@@ -71,8 +71,8 @@ The pages, with the keys that are not obvious from the bottom line:
 | Settings        | Shared with the desktop app, except the update check                       |
 
 `Enter` opens a row. A detail view has tabs (`Tab`): a summary that keeps itself current, logs,
-processes, history, Kubernetes YAML and `inspect`, depending on what it is about. `/` finds text in
-it, `c` copies it, `w` saves it to a file and `f` follows a log. Copying uses the system's own
+processes, history, what extensions that check images found, Kubernetes YAML and `inspect`, depending
+on what it is about. `/` finds text in it, `c` copies it, `w` saves it to a file and `f` follows a log. Copying uses the system's own
 clipboard program, or asks the terminal (OSC 52) when there is none and over SSH.
 
 In a form, `Tab` or the arrows move between fields, `Space` flips a toggle, `→` at the end of a path

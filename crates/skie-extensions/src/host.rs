@@ -11,16 +11,17 @@ use std::{
 
 use rquickjs::{Context, Ctx, Function, Runtime};
 use serde_json::Value;
-use skie_podman::{Client, registry::RegistryAuth};
+use skie_podman::{Client, models::Image, registry::RegistryAuth};
 use skie_wasm::{WasmExtension, WasmRuntime};
 
 use crate::{
     bridge::{Bridge, ProviderInfo, RegistrySuggestion, Shared, WasmBridge, lock},
+    checks::{self, ImageReport},
     install,
     manifest::{Kind, Manifest},
     services::{
-        ProviderKind, ProviderRegistration, RegistryLogins, RequestCaller, RequestKind,
-        ServiceRequest, Services, SignIn, Work,
+        ImageChecker, ProviderKind, ProviderRegistration, RegistryLogins, RequestCaller,
+        RequestKind, ServiceRequest, Services, SignIn, Work,
     },
     state::Store,
     when::{Context as WhenContext, When},
@@ -188,6 +189,8 @@ pub struct ExtensionInfo {
     pub registry_providers: Vec<String>,
     /// What the extension signs in to, and who is signed in.
     pub sign_ins: Vec<SignIn>,
+    /// What the extension checks images with.
+    pub image_checkers: Vec<ImageChecker>,
     pub configuration: Vec<ConfigField>,
 }
 
@@ -245,6 +248,11 @@ enum Request {
         provider: String,
         session: String,
         reply: Sender<Result<bool, String>>,
+    },
+    CheckImage {
+        checker: String,
+        image: Value,
+        reply: Sender<Result<Value, String>>,
     },
 }
 
@@ -352,6 +360,13 @@ impl ExtensionHost {
                         } => {
                             let kind = RequestKind::SignOut { session };
                             let _ = reply.send(state.account_request(&provider, kind));
+                        }
+                        Request::CheckImage {
+                            checker,
+                            image,
+                            reply,
+                        } => {
+                            let _ = reply.send(state.check_image(&checker, image));
                         }
                     }
                 }
@@ -562,6 +577,26 @@ impl ExtensionHost {
             session: session.to_owned(),
             reply,
         })
+    }
+
+    /// Has every image checker look at `image`, one after the other, and returns what each found.
+    /// Empty if no running extension checks images.
+    #[must_use]
+    pub fn check_image(&self, image: &Image) -> Vec<ImageReport> {
+        let info = checks::image_info(image);
+        crate::image_checkers(&self.list())
+            .into_iter()
+            .map(|checker| ImageReport {
+                result: self
+                    .ask_result(|reply| Request::CheckImage {
+                        checker: checker.id,
+                        image: info.clone(),
+                        reply,
+                    })
+                    .and_then(|found| checks::parse(&found)),
+                checker: checker.label,
+            })
+            .collect()
     }
 
     /// The registry logins that extensions provide, for pulling and pushing.
@@ -1041,6 +1076,7 @@ impl HostState {
                 serde_json::to_string(scopes).map_err(|e| e.to_string())?,
             ),
             RequestKind::SignOut { session } => ("authenticationRemoveSession", session.clone()),
+            RequestKind::CheckImage { image } => ("imageCheck", image.to_string()),
         };
         match &ext.code {
             Code::Js(context) => context.with(|ctx| {
@@ -1065,6 +1101,9 @@ impl HostState {
                     .map_err(|error| error.to_string()),
                 RequestKind::SignOut { .. } => {
                     Err(format!("{} cannot sign out", request.provider.label))
+                }
+                RequestKind::CheckImage { .. } => {
+                    Err(format!("{} cannot check images", request.provider.owner))
                 }
                 RequestKind::CreateRegistry { .. } => {
                     let result = wasm
@@ -1163,6 +1202,9 @@ impl HostState {
                     });
                     self.native_results.insert(request.id, result);
                 }
+                RequestKind::CheckImage { .. } => {
+                    self.native_results.insert(request.id, result);
+                }
                 RequestKind::ReadAccounts => {
                     if lock(&self.services).set_accounts(&request.provider, result) {
                         self.changed();
@@ -1254,11 +1296,22 @@ impl HostState {
 
     fn create_registry(&mut self, provider: &str, options: Value) -> Result<Value, String> {
         let id = lock(&self.services).create_registry(provider, options)?;
+        self.answer(id, "the registry provider")
+    }
+
+    fn check_image(&mut self, checker: &str, image: Value) -> Result<Value, String> {
+        let id = lock(&self.services).request_image_check(checker, image)?;
+        self.answer(id, "the image checker")
+    }
+
+    /// What `who` answers to a request of the user. One that still waits for something once
+    /// nothing is left to do here is given up.
+    fn answer(&mut self, id: u64, who: &str) -> Result<Value, String> {
         self.pump();
         if let Some(result) = self.native_results.remove(&id) {
             return result;
         }
-        let error = "registry provider did not settle before the host pump limit".to_owned();
+        let error = format!("{who} did not finish");
         lock(&self.services).cancel_request(id);
         if let Some(request) = self.pending_requests.remove(&id) {
             self.finish_request(request, Err(error.clone()));
@@ -1450,7 +1503,13 @@ impl HostState {
                 let registry_logins = services.logins_of(&l.id());
                 let registry_providers = services.registry_providers_of(&l.id());
                 let mut sign_ins = services.sign_ins_of(&l.id());
+                let mut image_checkers = services.image_checkers_of(&l.id());
                 drop(services);
+                for checker in &mut image_checkers {
+                    if checker.label.is_empty() {
+                        l.manifest.title().clone_into(&mut checker.label);
+                    }
+                }
                 for wanted in sign_ins.iter_mut().flat_map(|sign_in| &mut sign_in.wanted) {
                     if let Ok(caller) = self.find(&wanted.extension) {
                         caller.manifest.title().clone_into(&mut wanted.extension);
@@ -1471,6 +1530,7 @@ impl HostState {
                     registry_logins,
                     registry_providers,
                     sign_ins,
+                    image_checkers,
                     configuration,
                 }
             })

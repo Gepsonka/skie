@@ -2,6 +2,7 @@
 //! image history. Pure, so it is tested without an engine.
 
 use serde_json::Value;
+use skie_extensions::{ImageReport, Severity};
 use skie_podman::models::{Container, PortMapping, parse_rfc3339};
 use skie_podman::stats::History;
 use skie_podman::{
@@ -459,6 +460,72 @@ pub fn history(steps: &[HistoryEntry], now: i64) -> String {
     text.finish()
 }
 
+/// How wide the prose of an extension gets.
+const WRAP: usize = 72;
+
+/// The words of `text` in lines of at most `width` characters, but for longer words.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for paragraph in text.lines().filter(|line| !line.trim().is_empty()) {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let longer = line
+                .chars()
+                .count()
+                .saturating_add(word.chars().count())
+                .saturating_add(1);
+            if !line.is_empty() && longer > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// Starts the line of something that is fine.
+pub const PASSED: &str = "✓";
+/// Starts the line of something that is not.
+pub const FAILED: &str = "✗";
+
+/// What the extensions that check images think of one, the worst first.
+#[must_use]
+pub fn checks(reports: &[ImageReport]) -> String {
+    let mut text = Text::default();
+    for report in reports {
+        text.heading(&report.checker);
+        let checks = match &report.result {
+            Ok(checks) => checks,
+            Err(error) => {
+                text.line(&format!("{FAILED} Could not check this image"));
+                for line in wrap(error, WRAP) {
+                    text.line(&format!("  {line}"));
+                }
+                continue;
+            }
+        };
+        if checks.is_empty() {
+            text.line("  Nothing to say about this image");
+        }
+        for check in checks {
+            let mark = if check.passed { PASSED } else { FAILED };
+            let severity = check.severity.map_or("", Severity::label);
+            text.line(&format!("{mark} {severity:<8}  {}", check.name));
+            for line in wrap(&check.description, WRAP) {
+                text.line(&format!("{:12}{line}", ""));
+            }
+        }
+    }
+    if reports.is_empty() {
+        text.line("No extension that checks images is running");
+    }
+    text.finish()
+}
+
 /// What runs in a container, as columns.
 #[must_use]
 pub fn processes(found: &Processes) -> String {
@@ -497,10 +564,11 @@ pub fn processes(found: &Processes) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use skie_extensions::{ImageCheck, ImageReport, Severity};
     use skie_podman::models::Container;
     use skie_podman::{HistoryEntry, PlatformImage, Processes};
 
-    use super::{container, history, image, network, pod, processes, volume};
+    use super::{checks, container, history, image, network, pod, processes, volume};
 
     const NOW: i64 = 1_767_607_200;
 
@@ -510,6 +578,58 @@ mod tests {
             state: "running".to_owned(),
             ..Container::default()
         }
+    }
+
+    #[test]
+    fn checks_say_what_is_wrong_and_who_says_so() {
+        let check = |name: &str, passed, severity, description: &str| ImageCheck {
+            name: name.to_owned(),
+            passed,
+            severity,
+            description: description.to_owned(),
+        };
+        let report = |checker: &str, result| ImageReport {
+            checker: checker.to_owned(),
+            result,
+        };
+        let text = checks(&[
+            report(
+                "Scanner",
+                Ok(vec![
+                    check(
+                        "Old libssl",
+                        false,
+                        Some(Severity::Critical),
+                        &format!("Update it.\n\n{}", "word ".repeat(20)),
+                    ),
+                    check("Unrated", false, None, ""),
+                    check("Small", true, None, ""),
+                ]),
+            ),
+            report("Broken", Err("no database".to_owned())),
+            report("Silent", Ok(Vec::new())),
+        ]);
+        let words = |count| vec!["word"; count].join(" ");
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "Scanner",
+                "✗ critical  Old libssl",
+                "            Update it.",
+                &format!("            {}", words(14)),
+                &format!("            {}", words(6)),
+                "✗           Unrated",
+                "✓           Small",
+                "",
+                "Broken",
+                "✗ Could not check this image",
+                "  no database",
+                "",
+                "Silent",
+                "  Nothing to say about this image",
+            ]
+        );
+        assert!(checks(&[]).contains("No extension"));
     }
 
     #[test]

@@ -85,10 +85,18 @@ pub struct SignIn {
     pub problem: Option<String>,
 }
 
+/// Something of an extension that looks for problems in images.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageChecker {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
     Authentication,
     Registry,
+    ImageChecker,
 }
 
 #[derive(Clone)]
@@ -172,6 +180,10 @@ pub enum RequestKind {
     SignOut {
         session: String,
     },
+    /// The user wants to know what is wrong with an image.
+    CheckImage {
+        image: Value,
+    },
 }
 
 pub struct ServiceRequest {
@@ -223,6 +235,7 @@ struct WantedRecord {
 pub struct Services {
     auth_providers: HashMap<String, ProviderRegistration>,
     registry_providers: HashMap<String, ProviderRegistration>,
+    image_checkers: HashMap<String, ProviderRegistration>,
     registries: Vec<RegistryRecord>,
     /// Who is signed in, by authentication provider, or why that is not known.
     accounts: HashMap<String, Result<Vec<Account>, String>>,
@@ -456,6 +469,80 @@ impl Services {
         }
     }
 
+    /// Notes that `owner` checks images, and returns what the checker is known by. `label` is
+    /// empty for one that goes by its extension's name.
+    pub(crate) fn register_image_checker(&mut self, owner: &str, label: String) -> String {
+        let generation = self.id();
+        let id = format!("{owner}-{generation}");
+        self.image_checkers.insert(
+            id.clone(),
+            ProviderRegistration {
+                owner: owner.to_owned(),
+                id: id.clone(),
+                label,
+                kind: ProviderKind::ImageChecker,
+                generation,
+                can_sign_out: false,
+            },
+        );
+        id
+    }
+
+    pub(crate) fn unregister_image_checker(&mut self, owner: &str, id: &str) {
+        if self
+            .image_checkers
+            .get(id)
+            .is_some_and(|provider| provider.owner == owner)
+        {
+            self.image_checkers.remove(id);
+        }
+    }
+
+    /// The image checkers of `owner`, in the order it registered them.
+    pub(crate) fn image_checkers_of(&self, owner: &str) -> Vec<ImageChecker> {
+        let mut found: Vec<&ProviderRegistration> = self
+            .image_checkers
+            .values()
+            .filter(|provider| provider.owner == owner)
+            .collect();
+        found.sort_by_key(|provider| provider.generation);
+        found
+            .into_iter()
+            .map(|provider| ImageChecker {
+                id: provider.id.clone(),
+                label: provider.label.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn request_image_check(
+        &mut self,
+        checker: &str,
+        image: Value,
+    ) -> Result<u64, String> {
+        let provider = self
+            .image_checkers
+            .get(checker)
+            .cloned()
+            .ok_or_else(|| format!("image checker {checker} is not registered"))?;
+        let id = self.id();
+        self.work.push_back(Work::Call(ServiceRequest {
+            id,
+            caller: RequestCaller::Native,
+            provider,
+            kind: RequestKind::CheckImage { image },
+        }));
+        Ok(id)
+    }
+
+    const fn providers(&self, kind: ProviderKind) -> &HashMap<String, ProviderRegistration> {
+        match kind {
+            ProviderKind::Authentication => &self.auth_providers,
+            ProviderKind::Registry => &self.registry_providers,
+            ProviderKind::ImageChecker => &self.image_checkers,
+        }
+    }
+
     pub(crate) fn request_session(
         &mut self,
         caller: String,
@@ -507,11 +594,7 @@ impl Services {
         kind: ProviderKind,
         result: Result<Value, String>,
     ) {
-        let providers = match kind {
-            ProviderKind::Authentication => &self.auth_providers,
-            ProviderKind::Registry => &self.registry_providers,
-        };
-        let Some(provider) = providers.get(provider_id).cloned() else {
+        let Some(provider) = self.providers(kind).get(provider_id).cloned() else {
             return;
         };
         if provider.owner == owner {
@@ -595,6 +678,8 @@ impl Services {
             .retain(|record| record.caller != owner && providers.contains_key(&record.provider));
         self.registry_providers
             .retain(|_, provider| provider.owner != owner);
+        self.image_checkers
+            .retain(|_, provider| provider.owner != owner);
         let mut index = 0;
         while index < self.registries.len() {
             if self
@@ -637,13 +722,11 @@ impl Services {
     }
 
     pub(crate) fn provider_is_current(&self, provider: &ProviderRegistration) -> bool {
-        let providers = match provider.kind {
-            ProviderKind::Authentication => &self.auth_providers,
-            ProviderKind::Registry => &self.registry_providers,
-        };
-        providers.get(&provider.id).is_some_and(|current| {
-            current.owner == provider.owner && current.generation == provider.generation
-        })
+        self.providers(provider.kind)
+            .get(&provider.id)
+            .is_some_and(|current| {
+                current.owner == provider.owner && current.generation == provider.generation
+            })
     }
 }
 
