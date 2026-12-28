@@ -70,6 +70,7 @@ enum Fix {
     Setup,
     Settings,
     Machines,
+    Connections,
     Start(String),
     Restart(String),
     Reconnect,
@@ -81,6 +82,7 @@ impl Fix {
             Self::Setup => "Open setup",
             Self::Settings => "Open Settings",
             Self::Machines => "Open Podman Machines",
+            Self::Connections => "Open Connections",
             Self::Start(_) => "Start machine",
             Self::Restart(_) => "Restart machine…",
             Self::Reconnect => "Reconnect",
@@ -92,6 +94,7 @@ impl Fix {
             Self::Setup => "trouble-setup",
             Self::Settings => "trouble-settings",
             Self::Machines => "trouble-machines",
+            Self::Connections => "trouble-connections",
             Self::Start(_) => "trouble-start",
             Self::Restart(_) => "trouble-restart",
             Self::Reconnect => "trouble-reconnect",
@@ -192,6 +195,31 @@ fn advise(connection: &Connection, d: &Diagnosis, custom_socket: bool) -> Advice
             "The Podman service is not answering",
             "Skie talks to Podman through a socket that a system service provides. Setup can turn it on.",
             vec![Fix::Setup, Fix::Reconnect],
+        ),
+    }
+}
+
+/// The same for an SSH engine, which the checks of this computer say nothing about.
+fn advise_remote(connection: &Connection, name: &str) -> Advice {
+    let fixes = vec![Fix::Connections, Fix::Reconnect];
+    match connection {
+        Connection::Running => Advice {
+            fine: true,
+            title: "Podman is working".to_owned(),
+            text: format!(
+                "Skie uses the SSH engine {name}. The checks below are about this computer."
+            ),
+            fixes: Vec::new(),
+        },
+        Connection::Ssh(why) => problem(
+            format!("Skie is not connected to {name}"),
+            why.to_string(),
+            fixes,
+        ),
+        _ => problem(
+            format!("Connecting to {name}"),
+            "Logging in to the server can take a moment.",
+            fixes,
         ),
     }
 }
@@ -387,6 +415,7 @@ impl Skie {
             Fix::Setup => self.go(Route::Setup, window, cx),
             Fix::Settings => self.go(Route::Page(Page::Settings), window, cx),
             Fix::Machines => self.go(Route::Page(Page::Machines), window, cx),
+            Fix::Connections => self.go(Route::Page(Page::Connections), window, cx),
             Fix::Start(name) => self
                 .engine
                 .update(cx, |e, cx| e.set_machine_running(name, true, cx)),
@@ -443,7 +472,10 @@ impl Skie {
 
     fn advice_card(&self, found: &Found, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let custom = settings::get(cx).socket_override().is_some();
-        let advice = advise(&engine.connection, &found.diagnosis, custom);
+        let advice = engine.remote().map_or_else(
+            || advise(&engine.connection, &found.diagnosis, custom),
+            |remote| advise_remote(&engine.connection, &remote.name),
+        );
         let (icon, color) = if advice.fine {
             (IconName::CircleCheck, theme::green())
         } else {

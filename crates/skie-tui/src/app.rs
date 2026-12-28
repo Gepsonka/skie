@@ -668,11 +668,14 @@ mod tests {
 
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
     use skie_extensions::HostEvent;
+    use skie_podman::SshProblem;
     use skie_podman::models::Container;
 
     use super::{App, Pending};
     use crate::detail::Tab;
-    use crate::engine::{Command, Connection, ContainerAction, Msg, Resource, Snapshot};
+    use crate::engine::{
+        Command, Connection, ContainerAction, Msg, RemoteAnswer, Resource, Snapshot,
+    };
     use crate::ext_worker::ExtCommand;
     use crate::form::Form;
     use crate::load::{Load, Loaded};
@@ -2134,5 +2137,75 @@ mod tests {
             inbox.try_iter().last(),
             Some(Command::UseSocket(Some("/tmp/other.sock".into())))
         );
+    }
+
+    fn ssh_state(problem: SshProblem, attempt: u64) -> Msg {
+        Msg::State {
+            connection: Connection::Ssh {
+                name: "box".to_owned(),
+                problem,
+                attempt,
+            },
+            snapshot: None,
+        }
+    }
+
+    #[test]
+    fn an_ssh_engine_asks_for_its_password_and_again_when_it_is_wrong() {
+        let (commands, inbox) = mpsc::channel();
+        let mut app = App::new(commands);
+        inbox.try_iter().for_each(drop);
+        app.handle_msg(ssh_state(SshProblem::PasswordNeeded, 1));
+        type_in(&mut app, "hunter 2");
+        app.handle_key(press(KeyCode::Enter));
+        let sent = inbox.try_iter().collect::<Vec<_>>();
+        assert!(
+            sent.iter().any(|command| matches!(
+                command,
+                Command::AnswerRemote(RemoteAnswer::Secret { secret, remember: false })
+                    if secret.0 == "hunter 2"
+            )),
+            "{sent:?}"
+        );
+        assert!(
+            !format!("{sent:?}").contains("hunter"),
+            "it is never printed"
+        );
+        assert!(app.form().is_none());
+
+        app.handle_msg(ssh_state(SshProblem::PasswordRejected, 2));
+        let form = app.form().expect("asks again");
+        assert!(form.error().is_some_and(|error| error.contains("password")));
+        app.handle_key(press(KeyCode::Esc));
+        app.handle_msg(ssh_state(SshProblem::PasswordRejected, 2));
+        assert!(app.form().is_none(), "the same news does not ask again");
+        app.handle_msg(ssh_state(SshProblem::PasswordRejected, 3));
+        assert!(app.form().is_some(), "another try does");
+    }
+
+    #[test]
+    fn a_new_ssh_server_is_not_trusted_by_just_pressing_enter() {
+        let unknown = SshProblem::UnknownHost {
+            host: "box.test".to_owned(),
+            fingerprint: "SHA256:abc".to_owned(),
+        };
+        let (commands, inbox) = mpsc::channel();
+        let mut app = App::new(commands);
+        app.handle_msg(ssh_state(unknown.clone(), 1));
+        inbox.try_iter().for_each(drop);
+        app.handle_key(press(KeyCode::Enter));
+        assert!(
+            !inbox
+                .try_iter()
+                .any(|command| matches!(command, Command::AnswerRemote(_)))
+        );
+
+        app.handle_msg(ssh_state(unknown, 2));
+        app.handle_key(press(KeyCode::Down));
+        app.handle_key(press(KeyCode::Enter));
+        assert!(inbox.try_iter().any(|command| matches!(
+            command,
+            Command::AnswerRemote(RemoteAnswer::Trust { fingerprint }) if fingerprint == "SHA256:abc"
+        )));
     }
 }

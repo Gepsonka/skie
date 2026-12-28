@@ -8,7 +8,10 @@ use skie_podman::registry::SearchResult;
 
 use super::{App, MAX_HISTORY, Pending};
 use crate::detail::{Detail, Tab};
-use crate::engine::{Command, Connection, Msg, Resource, Snapshot};
+use skie_podman::SshProblem;
+
+use crate::engine::{Command, Connection, Msg, RemoteAnswer, Resource, Snapshot};
+use crate::forms::FormKind;
 use crate::load::{Load, Loaded};
 use crate::local::{EditFor, Local};
 use crate::ops::{Op, Progress};
@@ -139,7 +142,9 @@ impl App {
             // What is watched ends with the connection, so ask again on the new one.
             self.watching = None;
             self.usage = None;
+            self.ask_for_engine(&connection);
         }
+        self.containers.set_engine(snapshot.remote.clone());
         let came_back = self.connection != Connection::Running && connection == Connection::Running;
         let volumes = |snapshot: &Snapshot| snapshot.volumes.len();
         let other_volumes = volumes(&self.snapshot) != volumes(&snapshot);
@@ -153,6 +158,43 @@ impl App {
             self.send(Command::Load(Load::Disk));
         }
         self.follow_screen();
+    }
+
+    /// Ask for what an SSH engine needs before it can be used, unless something else is open.
+    fn ask_for_engine(&mut self, connection: &Connection) {
+        let Connection::Ssh { name, problem, .. } = connection else {
+            return;
+        };
+        if self.form.is_some() || self.picker.is_some() || self.question.is_some() {
+            return;
+        }
+        if let Some(label) = problem.wanted_secret() {
+            self.open_form(FormKind::RemoteSecret {
+                engine: name.clone(),
+                label,
+            });
+            if matches!(
+                problem,
+                SshProblem::PasswordRejected | SshProblem::PassphraseRejected
+            ) && let Some(open) = &mut self.form
+            {
+                open.form.set_error(problem.to_string());
+            }
+        } else if let SshProblem::UnknownHost { host, fingerprint } = problem {
+            let trust = Command::AnswerRemote(RemoteAnswer::Trust {
+                fingerprint: fingerprint.clone(),
+            });
+            let items = vec![
+                Item::new("Do not connect", "", Choice::Nothing),
+                Item::new("Trust this server", fingerprint.clone(), Choice::Run(trust)),
+            ];
+            self.picker = Some(Picker::new(
+                format!("New server {host}: is this its key?"),
+                items,
+            ));
+        } else {
+            self.notice = Some(Err(connection.describe()).into());
+        }
     }
 
     fn apply_task(&mut self, number: u64, event: TaskEvent) {

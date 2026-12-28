@@ -84,11 +84,6 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached, the request or response headers
     /// fail, or Podman answers with a non-2xx status (e.g. no such container).
     pub fn stream_logs(&self, id: &str, opts: &LogOptions) -> Result<LogStream> {
-        if self.is_remote() {
-            return Err(Error::Protocol(
-                "live log streaming is unavailable over SSH; snapshots remain read-only".into(),
-            ));
-        }
         let target = format!("{API_PREFIX}/libpod/containers/{id}/logs?{}", opts.query());
         let (stream, mut head) = stream::open(
             self.socket(),
@@ -133,11 +128,6 @@ impl Client {
     /// reading and writing, or Podman answers with neither a 2xx status nor `101 Switching
     /// Protocols`.
     pub fn exec_start(&self, exec_id: &str, cols: u16, rows: u16) -> Result<ExecConn> {
-        if self.is_remote() {
-            return Err(Error::Protocol(
-                "interactive exec is unavailable over SSH; snapshots remain read-only".into(),
-            ));
-        }
         let body = serde_json::to_vec(&json!({
             "Detach": false,
             "Tty": true,
@@ -271,35 +261,6 @@ mod tests {
             "stdout=true&stderr=true&tail=500&since=1700000000&follow=true"
         );
         assert_eq!(LogOptions::default().query(), "stdout=true&stderr=true");
-    }
-
-    #[test]
-    fn ssh_engines_refuse_writes_and_live_streams_before_connecting() {
-        let client = Client::over_ssh(crate::SshConnection {
-            name: "test".into(),
-            host: "host.invalid".into(),
-            user: "root".into(),
-            port: 22,
-            identity_file: None,
-        })
-        .unwrap();
-        let write = client
-            .send("POST", "/libpod/containers/create", None)
-            .expect_err("SSH writes must be refused")
-            .to_string();
-        assert!(write.contains("read-only"), "{write}");
-        let logs = client
-            .stream_logs("web", &LogOptions::default())
-            .map(|_| ())
-            .expect_err("SSH log streams must be refused")
-            .to_string();
-        assert!(logs.contains("unavailable over SSH"), "{logs}");
-        let exec = client
-            .exec_start("exec", 80, 24)
-            .map(|_| ())
-            .expect_err("SSH exec must be refused")
-            .to_string();
-        assert!(exec.contains("unavailable over SSH"), "{exec}");
     }
 
     #[test]

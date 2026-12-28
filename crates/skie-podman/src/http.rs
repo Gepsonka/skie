@@ -104,7 +104,7 @@ fn request_full(
     parse_response(&raw)
 }
 
-pub fn request_head(
+fn request_head(
     method: &str,
     target: &str,
     headers: &[(&str, &str)],

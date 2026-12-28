@@ -3,11 +3,12 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState};
+use ratatui::style::{Modifier, Style, Styled};
+use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 
 use super::popup;
 use crate::list::{ListState, Mode, Row as ListRow};
+use crate::theme;
 
 /// What differs between pages: the words, the columns, and how a row becomes cells.
 pub(super) struct Spec<'a, T> {
@@ -92,7 +93,7 @@ fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, data: &Data<
         title = format!("{title}by {column} {arrow} ");
     }
     title.push_str(&filter);
-    let block = Block::bordered().title(title);
+    let block = theme::panel().title(title);
 
     if data.rows.is_empty() {
         let text = if data.total == 0 {
@@ -114,15 +115,23 @@ fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, data: &Data<
                 .into_iter()
                 .chain(spec.header.iter().copied()),
         )
-        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::DIM));
+        .style(theme::quiet().add_modifier(Modifier::BOLD));
         let body = data.rows.iter().map(|row| {
             let (mark, style) = if (data.is_marked)(row) {
-                let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+                let style = Style::new().fg(theme::peach()).add_modifier(Modifier::BOLD);
                 ("✓", style)
             } else {
                 ("", Style::new())
             };
-            let mut cells = (spec.cells)(row);
+            let mut cells: Vec<Cell<'static>> = (spec.cells)(row)
+                .into_iter()
+                .zip(spec.header)
+                .map(|(cell, heading)| {
+                    // What a cell says about itself, such as a state, goes first.
+                    let own = Styled::style(&cell);
+                    cell.style(theme::column(heading).patch(own))
+                })
+                .collect();
             if marks > 0 {
                 cells.insert(0, Cell::from(mark));
             }
@@ -135,20 +144,25 @@ fn render<T>(frame: &mut Frame<'_>, area: Rect, spec: &Spec<'_, T>, data: &Data<
             .header(header)
             .block(block)
             .highlight_symbol("▶ ")
-            .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            .row_highlight_style(theme::selected());
         let mut state = TableState::default().with_selected(data.selected);
         frame.render_stateful_widget(table, area, &mut state);
     }
 
     match data.mode {
-        Mode::ConfirmPrune => popup(frame, area, spec.prune.to_owned(), Color::Red),
-        Mode::ConfirmRemove { name, .. } => popup(frame, area, (spec.confirm)(name), Color::Red),
+        Mode::ConfirmPrune => popup(frame, area, spec.prune.to_owned(), theme::red()),
+        Mode::ConfirmRemove { name, .. } => popup(frame, area, (spec.confirm)(name), theme::red()),
         Mode::Prompting(text) => {
-            popup(frame, area, format!("{} {text}█", spec.prompt), Color::Cyan);
+            popup(
+                frame,
+                area,
+                format!("{} {text}█", spec.prompt),
+                theme::accent_text(),
+            );
         }
         Mode::ConfirmRemoveMarked(rows) => {
             let question = format!("Remove {} {}? (y/N)", rows.len(), spec.noun);
-            popup(frame, area, question, Color::Red);
+            popup(frame, area, question, theme::red());
         }
         Mode::Browsing | Mode::Filtering => {}
     }

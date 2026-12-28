@@ -2,9 +2,9 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
+use ratatui::widgets::{Cell, Paragraph, Wrap};
 use skie_kube::objects::Object;
 use skie_kube::resources::{Deployment, Health, Namespace, Node, Pod, Service, age};
 use skie_kube::{KubeContext, ResourceKind};
@@ -15,6 +15,7 @@ use crate::kube::{Config, KINDS, Loadable, Session};
 use crate::kube_worker::KubeItems;
 use crate::list::ListState;
 use crate::local_cluster::{Confirm, LocalCluster};
+use crate::theme;
 use crate::watch::now_unix;
 use skie_kube::cluster::State;
 
@@ -22,7 +23,7 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let state = app.kube();
     match state.config() {
         Config::NotLoaded | Config::Loading => {
-            message(frame, area, "Reading the kubeconfig…", Color::Reset);
+            message(frame, area, "Reading the kubeconfig…", theme::text());
         }
         Config::Loaded {
             contexts,
@@ -48,13 +49,13 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
             frame.render_widget(
                 Paragraph::new(card)
                     .wrap(Wrap { trim: true })
-                    .block(Block::bordered().title(" Local Kubernetes cluster ")),
+                    .block(theme::panel().title(" Local Kubernetes cluster ")),
                 cluster,
             );
             if !notes.is_empty() {
                 frame.render_widget(
                     Paragraph::new(notes)
-                        .style(Style::new().fg(Color::Yellow))
+                        .style(Style::new().fg(theme::amber()))
                         .wrap(Wrap { trim: true }),
                     banner,
                 );
@@ -67,13 +68,13 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
 /// What the cluster card says: its state, then the keys, the running step or the question.
 fn local_card(local: &LocalCluster, contexts: &[KubeContext]) -> Vec<Line<'static>> {
     let (dot, status, color) = match (local.step(), local.state()) {
-        (Some(step), _) => ("●", step.to_owned(), Color::Yellow),
-        (None, Some(Ok(State::Running))) => ("●", "Running".to_owned(), Color::Green),
-        (None, Some(Ok(State::Starting))) => ("●", "Starting…".to_owned(), Color::Yellow),
-        (None, Some(Ok(State::Stopped))) => ("○", "Stopped".to_owned(), Color::DarkGray),
-        (None, Some(Ok(State::Missing))) => ("○", "Not enabled".to_owned(), Color::DarkGray),
-        (None, Some(Err(error))) => ("!", error.clone(), Color::Red),
-        (None, None) => ("○", "Checking…".to_owned(), Color::DarkGray),
+        (Some(step), _) => ("●", step.to_owned(), theme::amber()),
+        (None, Some(Ok(State::Running))) => ("●", "Running".to_owned(), theme::green()),
+        (None, Some(Ok(State::Starting))) => ("●", "Starting…".to_owned(), theme::amber()),
+        (None, Some(Ok(State::Stopped))) => ("○", "Stopped".to_owned(), theme::gray()),
+        (None, Some(Ok(State::Missing))) => ("○", "Not enabled".to_owned(), theme::gray()),
+        (None, Some(Err(error))) => ("!", error.clone(), theme::red()),
+        (None, None) => ("○", "Checking…".to_owned(), theme::gray()),
     };
     let mut head = vec![Span::styled(
         format!(" {dot} {status}"),
@@ -89,21 +90,21 @@ fn local_card(local: &LocalCluster, contexts: &[KubeContext]) -> Vec<Line<'stati
                 "   context {} · 127.0.0.1:6443",
                 skie_kube::cluster::CONTEXT
             ),
-            Style::new().fg(Color::Cyan),
+            Style::new().fg(theme::accent_text()),
         ));
     }
     let hint = match (local.confirm(), local.step(), local.state()) {
         (Some(Confirm::Restart), ..) => Line::styled(
             " The Podman machine's cgroup settings must change and the machine restart; running containers stop.  y: continue   any other key: cancel",
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(theme::amber()),
         ),
         (Some(Confirm::Delete), ..) => Line::styled(
             " Delete the cluster, everything in it, its data and the skie context?  y: delete   any other key: cancel",
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(theme::amber()),
         ),
         (None, Some(_), _) => Line::styled(
             " Working… this can take minutes the first time.",
-            Style::new().add_modifier(Modifier::DIM),
+            theme::quiet(),
         ),
         (None, None, Some(Ok(State::Missing))) => {
             dim(" e: create a single-node k3s cluster in the Podman machine (127.0.0.1:6443)")
@@ -119,14 +120,14 @@ fn local_card(local: &LocalCluster, contexts: &[KubeContext]) -> Vec<Line<'stati
     if let Some(error) = local.error() {
         lines.push(Line::styled(
             format!(" ! {error}"),
-            Style::new().fg(Color::Red),
+            Style::new().fg(theme::red()),
         ));
     }
     lines
 }
 
 fn dim(text: &str) -> Line<'static> {
-    Line::styled(text.to_owned(), Style::new().add_modifier(Modifier::DIM))
+    Line::styled(text.to_owned(), theme::quiet())
 }
 
 /// Warnings worth showing above the context list.
@@ -191,16 +192,16 @@ fn render_session(session: &Session, frame: &mut Frame<'_>, area: Rect) {
             frame.render_widget(
                 Paragraph::new("Loading…")
                     .alignment(Alignment::Center)
-                    .block(Block::bordered().title(format!(" {title} "))),
+                    .block(theme::panel().title(format!(" {title} "))),
                 area,
             );
         }
         Loadable::Failed(error) => {
             frame.render_widget(
                 Paragraph::new(format!("{error}\n\nb: back to the contexts   R: try again"))
-                    .style(Style::new().fg(Color::Red))
+                    .style(Style::new().fg(theme::red()))
                     .wrap(Wrap { trim: true })
-                    .block(Block::bordered().title(format!(" {title} "))),
+                    .block(theme::panel().title(format!(" {title} "))),
                 area,
             );
         }
@@ -246,12 +247,12 @@ fn title(session: &Session, width: u16) -> String {
     )
 }
 
-const fn health_style(health: Health) -> Style {
+fn health_style(health: Health) -> Style {
     match health {
-        Health::Ok => Style::new().fg(Color::Green),
-        Health::Warn => Style::new().fg(Color::Yellow),
-        Health::Bad => Style::new().fg(Color::Red),
-        Health::Unknown => Style::new().fg(Color::DarkGray),
+        Health::Ok => Style::new().fg(theme::green()),
+        Health::Warn => Style::new().fg(theme::amber()),
+        Health::Bad => Style::new().fg(theme::red()),
+        Health::Unknown => Style::new().fg(theme::gray()),
     }
 }
 
@@ -279,7 +280,7 @@ fn message(frame: &mut Frame<'_>, area: Rect, text: &str, color: Color) {
         Paragraph::new(text.to_owned())
             .style(Style::new().fg(color))
             .alignment(Alignment::Center)
-            .block(Block::bordered().title(" Kubernetes ")),
+            .block(theme::panel().title(" Kubernetes ")),
         area,
     );
 }

@@ -10,9 +10,14 @@ use skie_tui::connections::RemoteConnections;
 use skie_tui::engine::Engine;
 use skie_tui::event::{self, AppEvent};
 use skie_tui::settings::Settings;
+use skie_tui::theme;
 use skie_tui::update;
 
 fn main() -> color_eyre::Result<ExitCode> {
+    // OpenSSH starts this program to ask for the password of an SSH engine.
+    if let Some(code) = skie_podman::run_askpass() {
+        return Ok(ExitCode::from(code));
+    }
     // A previous self-update on Windows leaves the replaced executable behind.
     update::install::remove_old_executable();
     let invocation = match cli::parse(std::env::args().skip(1)) {
@@ -43,6 +48,8 @@ fn run_tui() -> color_eyre::Result<()> {
     let path = Settings::path();
     let settings = path.as_deref().map(Settings::load).unwrap_or_default();
     settings.apply();
+    theme::set_depth(theme::detect_depth());
+    theme::set_palette(theme::for_appearance(&settings.appearance));
     let check_updates = update::Settings::load().check_updates;
     // Never replace an unreadable or newer-version shared file with an empty collection.
     let connections = RemoteConnections::load()

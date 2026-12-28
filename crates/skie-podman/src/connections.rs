@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Client, client::url_encode, error::Result, models::PortMapping};
+use crate::{Client, client::url_encode, error::Result, models::PortMapping, ssh::SshConnection};
 
 /// One network a container is in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +110,13 @@ impl PortMapping {
     /// and for those that are not TCP.
     #[must_use]
     pub fn url(&self) -> Option<String> {
+        self.url_on(None)
+    }
+
+    /// Like [`Self::url`], for a container on this SSH engine. `None` as well when the port is only
+    /// open to the server itself.
+    #[must_use]
+    pub fn url_on(&self, engine: Option<&SshConnection>) -> Option<String> {
         let tcp = self.protocol.is_empty() || self.protocol == "tcp";
         if self.host_port == 0 || !tcp {
             return None;
@@ -120,11 +127,25 @@ impl PortMapping {
             "http"
         };
         let host = match self.host_ip.as_str() {
-            "" | "0.0.0.0" | "::" => "localhost".to_owned(),
+            "" | "0.0.0.0" | "::" => {
+                engine.map_or_else(|| "localhost".to_owned(), |engine| bracketed(&engine.host))
+            }
+            local if engine.is_some() && (local.starts_with("127.") || local == "::1") => {
+                return None;
+            }
             v6 if v6.contains(':') => format!("[{v6}]"),
             other => other.to_owned(),
         };
         Some(format!("{scheme}://{host}:{}", self.host_port))
+    }
+}
+
+/// An IPv6 address needs brackets in a link.
+fn bracketed(host: &str) -> String {
+    if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
     }
 }
 
@@ -284,5 +305,26 @@ mod tests {
             requests[1]
         );
         assert!(requests[2].starts_with("GET /v5.0.0/libpod/containers/abc/healthcheck "));
+    }
+
+    #[test]
+    fn a_port_on_an_ssh_engine_opens_at_the_server() {
+        let mut engine = crate::ssh::tests::connection();
+        let port = |ip: &str| PortMapping {
+            host_ip: ip.into(),
+            host_port: 8080,
+            container_port: 80,
+            range: 1,
+            protocol: "tcp".into(),
+        };
+        let open = |engine: &SshConnection, ip| port(ip).url_on(Some(engine));
+        assert_eq!(
+            open(&engine, "0.0.0.0").as_deref(),
+            Some("http://builder.example:8080")
+        );
+        assert_eq!(open(&engine, "127.0.0.1"), None, "only the server can");
+        assert_eq!(port("").url().as_deref(), Some("http://localhost:8080"));
+        engine.host = "fd00::7".into();
+        assert_eq!(open(&engine, "").as_deref(), Some("http://[fd00::7]:8080"));
     }
 }

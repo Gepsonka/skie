@@ -1,4 +1,7 @@
-use crate::{Client, Error as PodmanError, SshConnection};
+use crate::registry::{KeyringService, SecretStore};
+use crate::ssh::{Programs, SshConnection, SshProblem};
+use crate::tunnel::{Login, Tunnel};
+use crate::{Client, Error as PodmanError};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write as _};
@@ -155,6 +158,33 @@ impl RemoteEngines {
         Ok(())
     }
 
+    /// Save an endpoint that was called `previous` before, or is new. It stays the startup default
+    /// if it was.
+    ///
+    /// # Errors
+    /// Returns an error if another endpoint has the name, or a field is not valid.
+    pub fn replace(&mut self, previous: Option<&str>, connection: SshConnection) -> io::Result<()> {
+        let invalid =
+            |error: PodmanError| io::Error::new(io::ErrorKind::InvalidInput, error.to_string());
+        let name = connection.name.clone();
+        let renamed = previous != Some(name.as_str());
+        if renamed && self.connections.contains_key(&name) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("an engine named '{name}' already exists"),
+            ));
+        }
+        self.upsert(connection).map_err(invalid)?;
+        if let Some(previous) = previous.filter(|_| renamed) {
+            let was_default = self.default.as_deref() == Some(previous);
+            self.remove(previous);
+            if was_default {
+                self.default = Some(name);
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, name: &str) -> Option<SshConnection> {
         let removed = self.connections.remove(name);
         if self.default.as_deref() == Some(name) {
@@ -178,12 +208,119 @@ impl RemoteEngines {
         self.default = name.map(str::to_owned);
         Ok(())
     }
+}
 
-    pub fn client(&self, name: &str) -> Option<Arc<Client>> {
-        self.get(name)
-            .cloned()
-            .and_then(|connection| Client::over_ssh(connection).ok())
-            .map(Arc::new)
+/// The system keychain's entries for SSH passwords and key passphrases.
+#[must_use]
+pub const fn ssh_secrets() -> KeyringService {
+    KeyringService("skie-ssh")
+}
+
+/// The SSH engine in use: connects, and remembers what the user has to do before it tries again.
+pub struct Remote {
+    connection: SshConnection,
+    store: Arc<dyn SecretStore>,
+    programs: Programs,
+    login: Login,
+    /// Write the secret to the keychain once it has worked.
+    remember: bool,
+    /// Read the keychain on the next try. Off once the user has typed a secret.
+    look_up: bool,
+    blocked: Option<SshProblem>,
+}
+
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Remote")
+            .field("connection", &self.connection)
+            .field("login", &self.login)
+            .field("blocked", &self.blocked)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Remote {
+    #[must_use]
+    pub fn new(connection: SshConnection, store: Arc<dyn SecretStore>, programs: Programs) -> Self {
+        Self {
+            connection,
+            store,
+            programs,
+            login: Login::default(),
+            remember: false,
+            look_up: true,
+            blocked: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn connection(&self) -> &SshConnection {
+        &self.connection
+    }
+
+    /// Connects, blocking for as long as that takes. After a problem only the user can solve, this
+    /// returns the same problem without contacting the server, until [`Self::answer`],
+    /// [`Self::trust`] or [`Self::retry`]: more tries with a wrong password could lock the account.
+    ///
+    /// # Errors
+    /// Returns [`PodmanError::Ssh`] with what is wrong.
+    pub fn connect(&mut self) -> Result<Client, PodmanError> {
+        if let Some(problem) = &self.blocked {
+            return Err(self.error(problem.clone()));
+        }
+        let account = self.connection.keychain_account();
+        if std::mem::take(&mut self.look_up) && self.login.secret.is_none() {
+            // Without a readable keychain the user is asked, as if nothing were saved.
+            self.login.secret = self.store.get(&account).ok().flatten();
+        }
+        match Tunnel::open(
+            self.connection.clone(),
+            self.login.clone(),
+            self.programs.clone(),
+        ) {
+            Ok(tunnel) => {
+                if std::mem::take(&mut self.remember)
+                    && let Some(secret) = &self.login.secret
+                {
+                    // Not being able to save it only means being asked again.
+                    drop(self.store.set(&account, secret));
+                }
+                Ok(Client::through(tunnel))
+            }
+            Err(problem) => {
+                if problem.needs_user() {
+                    self.blocked = Some(problem.clone());
+                }
+                Err(self.error(problem))
+            }
+        }
+    }
+
+    /// Uses this password or passphrase from now on. `remember` saves it in the system keychain
+    /// after it has worked.
+    pub fn answer(&mut self, secret: String, remember: bool) {
+        self.login.secret = Some(secret);
+        self.remember = remember;
+        self.look_up = false;
+        self.blocked = None;
+    }
+
+    /// Agrees to the server key with this fingerprint. OpenSSH adds it to `known_hosts`.
+    pub fn trust(&mut self, fingerprint: String) {
+        self.login.trusted = Some(fingerprint);
+        self.blocked = None;
+    }
+
+    /// Lets the next [`Self::connect`] contact the server again.
+    pub fn retry(&mut self) {
+        self.blocked = None;
+    }
+
+    fn error(&self, problem: SshProblem) -> PodmanError {
+        PodmanError::Ssh {
+            name: self.connection.name.clone(),
+            problem,
+        }
     }
 }
 
@@ -246,7 +383,9 @@ mod tests {
             host: format!("{name}.example.test"),
             user: "podman".into(),
             port: 2222,
+            auth: crate::SshAuth::Key,
             identity_file: Some("keys/id_ed25519".into()),
+            read_only: true,
         }
     }
 
@@ -340,5 +479,56 @@ mod tests {
         assert_eq!(RemoteEngines::load(&path).unwrap().connections().len(), 8);
         fs::remove_file(path.as_path()).unwrap();
         fs::remove_file(lock_path).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_problem_for_the_user_is_not_tried_again_until_they_act() {
+        use crate::registry::{MemoryStore, SecretStore as _};
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh");
+        fs::write(
+            &ssh,
+            "#!/bin/sh\necho x >> \"$0.tries\"\necho 'Permission denied (publickey).' >&2\nexit 255\n",
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        let tries = || {
+            fs::read_to_string(dir.path().join("ssh.tries"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        let store = Arc::new(MemoryStore::default());
+        let mut remote = Remote::new(
+            connection("box"),
+            Arc::<MemoryStore>::clone(&store),
+            Programs {
+                ssh: ssh.clone(),
+                askpass: ssh,
+            },
+        );
+        for _ in 0..3 {
+            assert!(matches!(
+                remote.connect(),
+                Err(PodmanError::Ssh {
+                    problem: SshProblem::KeyRejected(_),
+                    ..
+                })
+            ));
+        }
+        assert_eq!(tries(), 1);
+        remote.answer("hunter2".into(), true);
+        assert!(remote.connect().is_err());
+        assert_eq!(tries(), 2);
+        let account = remote.connection().keychain_account();
+        assert_eq!(
+            store.get(&account).unwrap(),
+            None,
+            "a secret that did not work is not saved"
+        );
+        assert!(!format!("{remote:?}").contains("hunter2"));
     }
 }

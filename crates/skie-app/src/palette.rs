@@ -48,6 +48,7 @@ actions_eq!(
         GoToPage14,
         GoToPage15,
         GoToPage16,
+        GoToPage17,
     ]
 );
 
@@ -68,7 +69,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-7", GoToPage7, None),
         KeyBinding::new("secondary-8", GoToPage8, None),
         KeyBinding::new("secondary-9", GoToPage9, None),
-        // Past the ninth: ⌘0 is the tenth, ⌘⇧1…⌘⇧6 the eleventh to sixteenth.
+        // Past the ninth: ⌘0 is the tenth, ⌘⇧1…⌘⇧7 the eleventh to seventeenth.
         KeyBinding::new("secondary-0", GoToPage10, None),
         KeyBinding::new("secondary-shift-1", GoToPage11, None),
         KeyBinding::new("secondary-shift-2", GoToPage12, None),
@@ -76,6 +77,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-4", GoToPage14, None),
         KeyBinding::new("secondary-shift-5", GoToPage15, None),
         KeyBinding::new("secondary-shift-6", GoToPage16, None),
+        KeyBinding::new("secondary-shift-7", GoToPage17, None),
     ]);
 }
 
@@ -98,6 +100,7 @@ pub fn page_actions() -> [Box<dyn Action>; Page::ALL.len()] {
         Box::new(GoToPage14),
         Box::new(GoToPage15),
         Box::new(GoToPage16),
+        Box::new(GoToPage17),
     ]
 }
 
@@ -107,7 +110,7 @@ pub fn page_shortcut(page: Page) -> Option<String> {
     shortcut_for_position(n)
 }
 
-/// The label for the n-th (1-based) sidebar page: `⌘1`…`⌘9`, `⌘0`, then `⌘⇧1`…`⌘⇧6`.
+/// The label for the n-th (1-based) sidebar page: `⌘1`…`⌘9`, `⌘0`, then `⌘⇧1`…`⌘⇧7`.
 fn shortcut_for_position(n: usize) -> Option<String> {
     let m = modifier_glyph();
     let shift = if cfg!(target_os = "macos") {
@@ -118,7 +121,7 @@ fn shortcut_for_position(n: usize) -> Option<String> {
     match n {
         1..=9 => Some(format!("{m}{n}")),
         10 => Some(format!("{m}0")),
-        11..=16 => Some(format!("{m}{shift}{}", n - 10)),
+        11..=17 => Some(format!("{m}{shift}{}", n - 10)),
         _ => None,
     }
 }
@@ -962,6 +965,6 @@ mod tests {
         assert!(labels[10].ends_with('1') && labels[10].contains('⇧') == cfg!(target_os = "macos"));
         let unique: std::collections::HashSet<_> = labels.iter().collect();
         assert_eq!(unique.len(), labels.len(), "labels must be unique");
-        assert_eq!(shortcut_for_position(17), None);
+        assert_eq!(shortcut_for_position(18), None);
     }
 }

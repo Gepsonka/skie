@@ -337,6 +337,12 @@ impl Detail {
         self.lines().skip(self.top()).take(rows).collect()
     }
 
+    /// The line above the ones showing, unless they start at the top.
+    #[must_use]
+    pub fn line_above(&self) -> Option<&str> {
+        self.lines().nth(self.top().checked_sub(1)?)
+    }
+
     /// Append streamed output, splitting it into lines.
     pub fn push_logs(&mut self, text: &str) {
         self.partial.push_str(text);

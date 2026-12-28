@@ -7,6 +7,9 @@ use skie_podman::Prune;
 use super::{ActiveForm, App, Pending, Question, Then};
 use crate::cluster_worker::ClusterCommand;
 use crate::detail::{Detail, DetailKey, Tab};
+use crate::theme;
+use skie_podman::SshConnection;
+
 use crate::engine::{Command, Connection, MachineCommand, Resource};
 use crate::form::FormKey;
 use crate::forms::{self, FormKind};
@@ -300,6 +303,7 @@ impl App {
                 });
             }
             Choice::Form(kind) => self.open_form(kind),
+            Choice::Nothing => {}
             Choice::More(picker) => self.picker = Some(*picker),
             Choice::Open {
                 resource,
@@ -395,6 +399,10 @@ impl App {
                 self.send(Command::Machine(MachineCommand::Start { name }));
             }
             (KeyCode::Char('n'), Connection::NoMachine) => self.open_form(FormKind::Machine),
+            (KeyCode::Char('R') | KeyCode::F(5), Connection::Ssh { name, .. }) => {
+                let name = name.clone();
+                self.send(Command::SelectConnection(Some(name)));
+            }
             (KeyCode::Char('R') | KeyCode::F(5), _) => self.send(Command::Refresh),
             _ => return false,
         }
@@ -642,7 +650,7 @@ impl App {
 
     // ---- forms --------------------------------------------------------------------------------
 
-    fn open_form(&mut self, kind: FormKind) {
+    pub(super) fn open_form(&mut self, kind: FormKind) {
         let form = forms::new_form(&kind);
         let asks_context = matches!(kind, FormKind::Deploy { .. });
         self.form = Some(ActiveForm { kind, form });
@@ -837,30 +845,6 @@ impl App {
             self.notice = Some(Err(format!("Wait until this is done: {}", task.title)).into());
             return;
         }
-        if self.connections.active().is_some()
-            && matches!(
-                &command,
-                Command::Container { .. }
-                    | Command::Pod { .. }
-                    | Command::CreateVolume(_)
-                    | Command::CreateNetwork(_)
-                    | Command::Op(_)
-                    | Command::RemoveVolume { .. }
-                    | Command::RemoveNetwork { .. }
-                    | Command::RemoveImage { .. }
-                    | Command::FollowLogs { .. }
-                    | Command::Local(Local::Terminal { .. })
-            )
-        {
-            self.notice = Some(
-                Err(
-                    "SSH engines are read-only; live streams and changes are unavailable"
-                        .to_owned(),
-                )
-                .into(),
-            );
-            return;
-        }
         match command {
             Command::SelectConnection(name) => {
                 let label = name.clone();
@@ -871,7 +855,7 @@ impl App {
                             self.forward(engine);
                             label.map_or_else(
                                 || "Using local Podman discovery".to_owned(),
-                                |name| format!("Using SSH engine {name}; browsing is read-only"),
+                                |name| format!("Connecting to SSH engine {name}…"),
                             )
                         })
                         .into(),
@@ -882,17 +866,22 @@ impl App {
                 previous,
             } => {
                 let name = connection.name.clone();
+                let before = previous
+                    .as_deref()
+                    .and_then(|previous| self.connections.get(previous).cloned());
                 self.notice = Some(
                     self.connections
                         .save(connection, previous.as_deref())
                         .map(|engine| {
                             self.forward(engine);
-                            format!("Saved and selected SSH engine {name}; browsing is read-only")
+                            format!("Saved SSH engine {name}; connecting…")
                         })
                         .into(),
                 );
+                self.forget_secret_of(before);
             }
             Command::RemoveConnection(name) => {
+                let before = self.connections.get(&name).cloned();
                 self.notice = Some(
                     self.connections
                         .remove(&name)
@@ -902,6 +891,7 @@ impl App {
                         })
                         .into(),
                 );
+                self.forget_secret_of(before);
             }
             Command::DefaultConnection(name) => {
                 self.notice = Some(
@@ -938,6 +928,14 @@ impl App {
                 self.forward(command);
             }
             other => self.forward(other),
+        }
+    }
+
+    /// Delete the saved password of an engine that is gone or logs in another way now.
+    fn forget_secret_of(&mut self, before: Option<SshConnection>) {
+        let account = before.map(|before| before.keychain_account());
+        if let Some(account) = account.filter(|account| !self.connections.uses_secret(account)) {
+            self.forward(Command::ForgetSecret(account));
         }
     }
 
@@ -1012,6 +1010,9 @@ impl App {
             return;
         }
         new.apply();
+        if old.appearance != new.appearance {
+            theme::set_palette(theme::for_appearance(&new.appearance));
+        }
         let reconnect = old.socket_path != new.socket_path || old.podman_path != new.podman_path;
         let socket = new.socket();
         if reconnect {

@@ -6,8 +6,8 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use skie_podman::Prune;
 use skie_podman::models::{Container, ContainerState, Network, PortMapping};
+use skie_podman::{Prune, SshConnection};
 
 use crate::detail::Tab;
 use crate::engine::{Command, ContainerAction, Resource};
@@ -51,6 +51,7 @@ impl Row for Container {
 #[derive(Debug, Default)]
 pub struct ContainersView {
     list: ListState,
+    engine: Option<SshConnection>,
 }
 
 impl ContainersView {
@@ -95,6 +96,11 @@ impl ContainersView {
         &mut self.list
     }
 
+    /// The SSH engine the containers are on, or `None` for a local one.
+    pub fn set_engine(&mut self, engine: Option<SshConnection>) {
+        self.engine = engine;
+    }
+
     /// Handle one key press against the current container list; `networks` are the ones a
     /// container can be connected to.
     pub fn handle_key(
@@ -112,6 +118,11 @@ impl ContainersView {
             return self
                 .selected(all)
                 .map_or(KeyResult::Handled, |container| connect(container, networks));
+        }
+        if key.code == KeyCode::Char('b') && *self.list.mode() == Mode::Browsing {
+            return self.selected(all).map_or(KeyResult::Handled, |container| {
+                browse(container, self.engine.as_ref())
+            });
         }
         dispatch(
             &mut self.list,
@@ -172,7 +183,6 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult 
         KeyCode::Char('t') if container.is_running() => {
             KeyResult::Command(Command::Local(Local::Terminal { id, name }))
         }
-        KeyCode::Char('b') => browse(container),
         KeyCode::Char('H') if container.is_running() => {
             KeyResult::Command(op(container, ContainerOp::CheckHealth))
         }
@@ -332,18 +342,18 @@ fn disconnect(container: &Container) -> KeyResult {
 }
 
 /// Open a published port in the browser, asking which when there are several.
-fn browse(container: &Container) -> KeyResult {
+fn browse(container: &Container, engine: Option<&SshConnection>) -> KeyResult {
     let name = container.name();
     let mut urls: Vec<String> = container
         .ports
         .iter()
-        .filter_map(PortMapping::url)
+        .filter_map(|port| port.url_on(engine))
         .collect();
     urls.sort();
     urls.dedup();
     let open = |url: &String| Command::Local(Local::OpenUrl(url.clone()));
     match urls.as_slice() {
-        [] => KeyResult::Refused(format!("{name} publishes no port")),
+        [] => KeyResult::Refused(format!("{name} publishes no port that can be opened here")),
         _ if !container.is_running() => KeyResult::Refused(format!("{name} is not running")),
         [url] => KeyResult::Command(open(url)),
         urls => KeyResult::Pick(Picker::new(

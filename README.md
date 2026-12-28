@@ -113,7 +113,7 @@ All of these stream through `skie-podman`'s own incremental reader (`stream.rs`)
 
 - **Compose** page: containers are grouped by their `com.docker.compose.project` / `io.podman.compose.project` label. Start, stop, restart and remove use the API; Up and Down run `podman compose` (needs `docker-compose` or `podman-compose` installed).
 - **Registries** page: search Docker Hub / Quay and pull from the results; save registry credentials in the system keychain (only the registry/username index lives in `~/.skie/registries.json`). Stored credentials are sent as `X-Registry-Auth` on pulls. On Linux the keychain backend is the kernel keyutils store for now.
-- **SSH connections** (terminal UI): browse saved remote Podman engines through the system's OpenSSH client. The shared `~/.skie/connections.json` stores endpoints and optional identity-file paths, never passwords or key contents. This first increment is read-only: mutations, interactive exec and live log following are refused, and snapshots use a 30-second fallback poll.
+- **SSH engines**: use Podman on another machine through the system's OpenSSH client, from the **Connections** page of either app. Log in with a key (a file, with or without a passphrase, or the SSH agent) or a password. Everything works as it does locally: lists, live logs, events, shells, builds and Compose. A new server is trusted by its fingerprint, and an engine is read-only until you allow changes. `~/.skie/connections.json` stores where the engines are and which key file they use, never a password or key; passwords and passphrases can be remembered in the system keychain. The [terminal app's README](crates/skie-tui/README.md) has the details.
 - **Stats**: CPU, memory and network charts on a running container's Summary tab, and engine-wide usage on the Dashboard. Sampled every 2 s from `/libpod/containers/stats?stream=false` while those pages are open.
 
 Live tests against a real Podman (create `skie-live-*` throwaway resources and remove them): `cargo test -p skie-podman --test live -- --ignored --test-threads=1`.
@@ -183,12 +183,12 @@ Two things are different on Linux:
 
 ## Settings, themes and shortcuts
 
-Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page, background mode) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light* or *Dark*; every color goes through `theme.rs` tokens, which resolve against the active palette.
+Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page, background mode) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light*, *Dark* or *Pastel neon*, and the terminal UI follows it too; every color goes through `theme.rs` tokens, which resolve against the active palette.
 
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |
 | ⌘K / ⌘⇧P | Command palette: fuzzy search over pages, container/image actions, appearance, and extension commands (↑/↓, Enter, Esc) |
-| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧6 | Go to the 1st–9th, 10th and 11th–16th sidebar page |
+| ⌘1 … ⌘9, ⌘0, ⌘⇧1 … ⌘⇧7 | Go to the 1st–9th, 10th and 11th–17th sidebar page |
 | ⌘, | Settings |
 | ⌘F | Focus the list search box |
 | ⌘R | Refresh now |

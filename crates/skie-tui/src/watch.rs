@@ -146,7 +146,7 @@ fn summary(
                 usage.update(&report);
             }
             let history = if running { usage.get(id) } else { None };
-            describe::container(&inspect, history, now)
+            describe::container(&inspect, client.remote(), history, now)
         }
         Resource::Pod => describe::pod(&parse(client.inspect_pod(id)?)?, now),
         Resource::Volume => describe::volume(

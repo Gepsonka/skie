@@ -7,6 +7,7 @@ mod help;
 mod images;
 mod kube;
 mod lists;
+mod paint;
 mod picker;
 mod table;
 
@@ -14,14 +15,15 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use crate::app::{App, UpdateStatus};
 use crate::engine::{Connection, Resource};
-use crate::help::{DETAIL, hints, is_list, keys_now};
+use crate::help::{DETAIL, NAMES, hints, is_list, keys_now};
 use crate::info::{Lines, Look, Scroll};
 use crate::list::Mode;
 use crate::page::Page;
+use crate::theme;
 
 /// Width of the list of pages on the left.
 const SIDEBAR: u16 = 22;
@@ -32,6 +34,9 @@ const SIDEBAR_FROM: (u16, u16) = (110, 22);
 pub fn render(app: &App, frame: &mut Frame<'_>) {
     let area = frame.area();
     let (width, height) = SIDEBAR_FROM;
+    frame
+        .buffer_mut()
+        .set_style(area, Style::new().fg(theme::text()).bg(theme::bg()));
     let [main_area, status_area, help_area] = Layout::vertical([
         Constraint::Min(0),
         Constraint::Length(status_height(app, area)),
@@ -55,19 +60,24 @@ pub fn render(app: &App, frame: &mut Frame<'_>) {
         picker::render(open, frame, body_area);
     }
     if let Some(question) = app.question() {
-        popup(frame, body_area, format!("{question} (y/N)"), Color::Red);
+        popup(frame, body_area, format!("{question} (y/N)"), theme::red());
     }
+    frame
+        .buffer_mut()
+        .set_style(status_area, Style::new().bg(theme::sidebar()));
     render_status(app, frame, status_area);
+    let hints = help(app, usize::from(help_area.width));
     frame.render_widget(
-        Paragraph::new(help(app, usize::from(help_area.width)))
-            .style(Style::new().add_modifier(Modifier::DIM)),
+        Paragraph::new(hint_line(&hints)).style(Style::new().bg(theme::sidebar())),
         help_area,
     );
 }
 
 /// The pages from top to bottom, with their digit and how many things they have.
 fn sidebar(app: &App, frame: &mut Frame<'_>, area: Rect) {
-    let block = Block::bordered().title(" skie ");
+    let block = theme::panel()
+        .title(" skie ")
+        .style(Style::new().fg(theme::text()).bg(theme::sidebar()));
     let inner = usize::from(block.inner(area).width);
     let snapshot = app.snapshot();
     let lines: Vec<Line<'static>> = Page::ALL
@@ -94,23 +104,22 @@ fn sidebar(app: &App, frame: &mut Frame<'_>, area: Rect) {
             let room = inner
                 .saturating_sub(page.title().chars().count())
                 .saturating_sub(4);
-            let line = Line::from(vec![
-                Span::styled(format!(" {digit} "), Style::new().fg(Color::DarkGray)),
-                Span::raw(page.title()),
-                Span::styled(
-                    format!("{number:>room$} "),
-                    Style::new().fg(Color::DarkGray),
-                ),
-            ]);
             if page == app.page() {
-                line.style(
-                    Style::new()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-                )
-            } else {
-                line
+                return Line::styled(
+                    format!(" {digit} {}{number:>room$} ", page.title()),
+                    theme::current(),
+                );
             }
+            let counted = if page == Page::Tasks {
+                theme::amber()
+            } else {
+                theme::info()
+            };
+            Line::from(vec![
+                Span::styled(format!(" {digit} "), Style::new().fg(theme::accent_text())),
+                Span::styled(page.title(), Style::new().fg(theme::text_dim())),
+                Span::styled(format!("{number:>room$} "), Style::new().fg(counted)),
+            ])
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -155,11 +164,9 @@ fn tab_bar(current: Page, width: u16) -> Line<'static> {
     let mut spans = vec![Span::raw(if from > 0 { "‹" } else { " " })];
     for page in Page::ALL.get(from..=to).unwrap_or_default() {
         let style = if *page == current {
-            Style::new()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            theme::current()
         } else {
-            Style::new()
+            theme::quiet()
         };
         spans.push(Span::styled(title(*page), style));
     }
@@ -207,27 +214,27 @@ fn render_body(app: &App, frame: &mut Frame<'_>, area: Rect) {
 
 /// A page that is text, broken to fit and scrolled.
 fn text_page(page: Page, lines: &Lines, scroll: &Scroll, frame: &mut Frame<'_>, area: Rect) {
-    let block = Block::bordered()
+    let block = theme::panel()
         .title(format!(" {} ", page.title()))
         .padding(ratatui::widgets::Padding::horizontal(1));
     let inner = block.inner(area);
     let rows = lines.wrapped(usize::from(inner.width));
     let height = usize::from(inner.height);
     let first = scroll.first_row(rows.len(), height);
-    let shown: Vec<Line<'static>> = rows
-        .into_iter()
+    let shown: Vec<Line<'_>> = rows
+        .iter()
         .skip(first)
         .take(height)
         .map(|line| {
             let style = match line.look {
-                Look::Plain => Style::new(),
-                Look::Heading => Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                Look::Good => Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-                Look::Bad => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-                Look::Dim => Style::new().add_modifier(Modifier::DIM),
-                Look::Command => Style::new().fg(Color::Yellow),
+                Look::Plain => return paint::labelled(&line.text),
+                Look::Heading => theme::heading(),
+                Look::Good => Style::new().fg(theme::green()).add_modifier(Modifier::BOLD),
+                Look::Bad => Style::new().fg(theme::red()).add_modifier(Modifier::BOLD),
+                Look::Dim => theme::quiet(),
+                Look::Command => Style::new().fg(theme::amber()),
             };
-            Line::styled(line.text, style)
+            Line::styled(line.text.as_str(), style)
         })
         .collect();
     frame.render_widget(Paragraph::new(shown).block(block), area);
@@ -251,7 +258,7 @@ fn update_badge(status: &UpdateStatus) -> Option<Line<'static>> {
         }
         UpdateStatus::Installed(version) => format!(" {version} installed · restart to use it "),
     };
-    Some(Line::styled(text, Style::new().fg(Color::Yellow)).right_aligned())
+    Some(Line::styled(text, Style::new().fg(theme::amber())).right_aligned())
 }
 
 /// The notice if there is one, else what is going on, else the connection state; and on the right
@@ -295,9 +302,9 @@ fn status_height(app: &App, area: Rect) -> u16 {
 fn status_line(app: &App, width: u16) -> Paragraph<'static> {
     if let Some(notice) = app.notice() {
         let color = if notice.is_error {
-            Color::Red
+            theme::red()
         } else {
-            Color::Green
+            theme::green()
         };
         let lines: Vec<Line<'static>> = notice_rows(&notice.text, width)
             .into_iter()
@@ -313,19 +320,76 @@ fn status_line(app: &App, width: u16) -> Paragraph<'static> {
         };
         return Paragraph::new(Span::styled(
             format!(" ⧗ {latest}{more}"),
-            Style::new().fg(Color::Yellow),
+            Style::new().fg(theme::amber()),
         ));
     }
-    let info = &app.snapshot().info;
-    let text = if *app.connection() == Connection::Running {
-        format!(
-            " ● Podman {} on {}",
-            info.version.version, info.host.hostname
-        )
-    } else {
-        format!(" ○ {}", app.connection().describe())
+    Paragraph::new(engine_line(app))
+}
+
+/// Which engine is in use, or why there is none.
+fn engine_line(app: &App) -> Line<'static> {
+    let dot = |sign: &'static str, color| Span::styled(sign, Style::new().fg(color));
+    match app.connection() {
+        Connection::Running => {
+            let info = &app.snapshot().info;
+            let mut spans = vec![
+                dot(" ● ", theme::green()),
+                Span::raw(format!("Podman {}", info.version.version)),
+                Span::styled(format!(" on {}", info.host.hostname), theme::quiet()),
+            ];
+            if let Some(engine) = &app.snapshot().remote {
+                spans.push(Span::styled(
+                    format!("  ssh {}", engine.name),
+                    Style::new().fg(theme::info()),
+                ));
+                if engine.read_only {
+                    spans.push(Span::styled("  read-only", Style::new().fg(theme::amber())));
+                }
+            }
+            Line::from(spans)
+        }
+        other => {
+            let color = match other {
+                Connection::Connecting | Connection::MachineStarting(_) => theme::amber(),
+                Connection::MachineStopped(_) | Connection::NoMachine => theme::gray(),
+                _ => theme::red(),
+            };
+            Line::from(vec![dot(" ○ ", color), Span::raw(other.describe())])
+        }
+    }
+}
+
+/// The key hints with their keys in the accent: `s start  x stop` or `y: yes   other: no`.
+fn hint_line(hints: &str) -> Line<'static> {
+    let parts = || {
+        hints
+            .split("  ")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
     };
-    Paragraph::new(text)
+    let named = parts().any(|part| {
+        part.split_once(": ")
+            .is_some_and(|(key, _)| !key.is_empty())
+    });
+    let (between, after) = if named { (": ", "   ") } else { (" ", "  ") };
+    let mut spans = vec![Span::raw(" ")];
+    for part in parts() {
+        let pair = if named {
+            part.split_once(": ")
+        } else {
+            part.split_once(NAMES).or_else(|| part.split_once(' '))
+        };
+        if let Some((key, what)) = pair {
+            spans.push(Span::styled(key.to_owned(), theme::heading()));
+            spans.push(Span::styled(
+                format!("{between}{what}{after}"),
+                theme::quiet(),
+            ));
+        } else {
+            spans.push(Span::styled(format!("{part}{after}"), theme::quiet()));
+        }
+    }
+    Line::from(spans)
 }
 
 /// The key hints for the current screen.
@@ -393,7 +457,7 @@ fn popup(frame: &mut Frame<'_>, area: Rect, text: String, color: Color) {
         Paragraph::new(text)
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true })
-            .block(Block::bordered().border_style(Style::new().fg(color))),
+            .block(theme::outlined(color)),
         popup,
     );
 }
@@ -574,7 +638,7 @@ mod tests {
             .buffer()
             .content()
             .iter()
-            .filter(|cell| cell.bg == ratatui::style::Color::Yellow)
+            .filter(|cell| cell.bg == crate::theme::amber())
             .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert_eq!(marked, "Twotwo", "both, whatever the case");

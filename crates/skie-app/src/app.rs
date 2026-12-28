@@ -35,10 +35,12 @@ use crate::{
     palette::{
         self, FocusSearch, GoToPage1, GoToPage2, GoToPage3, GoToPage4, GoToPage5, GoToPage6,
         GoToPage7, GoToPage8, GoToPage9, GoToPage10, GoToPage11, GoToPage12, GoToPage13,
-        GoToPage14, GoToPage15, GoToPage16, OpenPalette, OpenSettings, Palette, Refresh,
+        GoToPage14, GoToPage15, GoToPage16, GoToPage17, OpenPalette, OpenSettings, Palette,
+        Refresh,
     },
     quadlets::QuadletsView,
     registries::Registries,
+    remotes::{LoginView, RemotesView},
     resources::Resources,
     selection::{SelectableText, Selection},
     settings::{self, SettingsEvent, SettingsView},
@@ -61,6 +63,7 @@ pub enum Page {
     Networks,
     Secrets,
     Machines,
+    Connections,
     Kubernetes,
     Docker,
     Tasks,
@@ -72,7 +75,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Dashboard,
         Self::Containers,
         Self::Images,
@@ -83,6 +86,7 @@ impl Page {
         Self::Compose,
         Self::Registries,
         Self::Machines,
+        Self::Connections,
         Self::Kubernetes,
         Self::Quadlets,
         Self::Docker,
@@ -101,6 +105,7 @@ impl Page {
             Self::Networks => "Networks",
             Self::Secrets => "Secrets",
             Self::Machines => "Podman Machines",
+            Self::Connections => "Connections",
             Self::Kubernetes => "Kubernetes",
             Self::Docker => "Docker Compatibility",
             Self::Tasks => "Tasks",
@@ -123,6 +128,7 @@ impl Page {
             Self::Networks => "networks",
             Self::Secrets => "secrets",
             Self::Machines => "machines",
+            Self::Connections => "connections",
             Self::Kubernetes => "kubernetes",
             Self::Docker => "docker",
             Self::Tasks => "tasks",
@@ -224,6 +230,8 @@ pub struct Skie {
     pub(crate) quadlets: Entity<QuadletsView>,
     docker: Entity<DockerView>,
     pub machines_view: Entity<MachinesView>,
+    pub(crate) login: Entity<LoginView>,
+    pub(crate) remotes: Entity<RemotesView>,
     pub ext_ui: ExtUi,
     pub route: Route,
     pub filter: Entity<InputState>,
@@ -268,6 +276,8 @@ impl Skie {
         let pull = cx
             .new(|cx| InputState::new(window, cx).placeholder("Image to pull, e.g. nginx:alpine"));
         let machines_view = cx.new(|cx| MachinesView::new(engine.clone(), window, cx));
+        let login = cx.new(|cx| LoginView::new(engine.clone(), window, cx));
+        let remotes = cx.new(|cx| RemotesView::new(engine.clone(), login.clone(), window, cx));
         let settings_view = cx.new(|cx| SettingsView::new(engine.clone(), window, cx));
         let focus = cx.focus_handle();
         let registries = cx.new(|cx| Registries::new(window, cx));
@@ -355,6 +365,8 @@ impl Skie {
             quadlets,
             docker,
             machines_view,
+            login,
+            remotes,
             ext_ui,
             route: Route::Page(page),
             filter,
@@ -573,6 +585,7 @@ impl Skie {
         self.ops_form = None;
         match &route {
             Route::Run(image) => self.run = Some(RunForm::new(image, window, cx)),
+            Route::Page(Page::Connections) => self.remotes.update(cx, RemotesView::reload),
             Route::Build => self.build_form = Some(BuildForm::new(window, cx)),
             Route::Image(source) => self.ops_form = Some(OpsForm::new(source, window, cx)),
             _ => {}
@@ -1137,7 +1150,20 @@ fn neon_status_card(engine: &Engine) -> Div {
         Connection::Running => (
             theme::green(),
             true,
-            format!("{} · running", default_machine()),
+            format!(
+                "{} · running",
+                engine
+                    .remote()
+                    .map_or_else(default_machine, |remote| remote.name.clone())
+            ),
+        ),
+        Connection::Ssh(_) => (
+            theme::amber(),
+            false,
+            format!(
+                "{} · not connected",
+                engine.remote().map_or("SSH", |remote| &remote.name)
+            ),
         ),
         Connection::Connecting => (theme::amber(), false, "Podman · connecting…".to_owned()),
         Connection::NoPodman => (theme::red(), false, "Podman not installed".to_owned()),
@@ -1164,6 +1190,19 @@ fn neon_status_card(engine: &Engine) -> Div {
 
 fn connection_status(engine: &Engine) -> (gpui::Rgba, String) {
     match &engine.connection {
+        Connection::Running if let Some(remote) = engine.remote() => (
+            theme::green(),
+            format!(
+                "{} · SSH{}",
+                remote.name,
+                if remote.read_only {
+                    " · read-only"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        Connection::Ssh(_) => (theme::amber(), "SSH engine not connected".into()),
         Connection::Running if engine.events_live => {
             (theme::green(), "Podman running · live".into())
         }
@@ -1247,6 +1286,7 @@ impl Render for Skie {
             Route::Page(Page::Secrets) => self.secrets(engine, cx),
             Route::SecretCreate(replacing) => self.secret_create(replacing.as_deref(), cx),
             Route::Page(Page::Machines) => self.machines(engine, cx),
+            Route::Page(Page::Connections) => div().size_full().child(self.remotes.clone()),
             Route::Page(Page::Kubernetes) => div().size_full().child(self.kube.clone()),
             Route::Page(Page::Quadlets) => div().size_full().child(self.quadlets.clone()),
             Route::Page(Page::Docker) => div().size_full().child(self.docker.clone()),
@@ -1317,6 +1357,7 @@ impl Render for Skie {
             .on_action(cx.listener(|this, _: &GoToPage14, w, cx| this.go_to_nth(13, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage15, w, cx| this.go_to_nth(14, w, cx)))
             .on_action(cx.listener(|this, _: &GoToPage16, w, cx| this.go_to_nth(15, w, cx)))
+            .on_action(cx.listener(|this, _: &GoToPage17, w, cx| this.go_to_nth(16, w, cx)))
             .relative()
             .flex()
             .flex_col()

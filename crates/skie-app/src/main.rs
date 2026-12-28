@@ -44,6 +44,7 @@ mod pods;
 mod prune;
 mod quadlets;
 mod registries;
+mod remotes;
 mod resources;
 mod run_options;
 mod secrets;
@@ -65,7 +66,7 @@ mod trouble;
 mod ui;
 mod volumes;
 
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{cell::Cell, path::Path, process::ExitCode, rc::Rc};
 
 use gpui::{
     App, Application, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, point,
@@ -117,7 +118,16 @@ pub(crate) fn open_main_window(cx: &mut App) {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
+    // OpenSSH starts Skie to ask for the password of an SSH engine. Nothing else may run then.
+    if let Some(code) = skie_podman::run_askpass() {
+        return ExitCode::from(code);
+    }
+    start();
+    ExitCode::SUCCESS
+}
+
+fn start() {
     // Panics are always logged locally (~/.skie/crashes); nothing is uploaded.
     skie_release::crash::install(env!("CARGO_PKG_VERSION"));
     let args: Vec<String> = std::env::args().collect();

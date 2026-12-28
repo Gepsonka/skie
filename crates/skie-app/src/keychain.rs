@@ -26,6 +26,18 @@ impl SecretStore for Store {
     }
 }
 
+/// Where SSH passwords and key passphrases are remembered. Under test, in memory.
+pub fn ssh_secrets() -> Arc<dyn SecretStore> {
+    #[cfg(test)]
+    {
+        static STORE: std::sync::OnceLock<Store> = std::sync::OnceLock::new();
+        let store = || Store(Arc::new(skie_podman::registry::MemoryStore::default()));
+        Arc::new(STORE.get_or_init(store).clone())
+    }
+    #[cfg(not(test))]
+    Arc::new(skie_podman::ssh_secrets())
+}
+
 /// The credentials every part of the app uses (Registries page, pulls, pushes).
 pub fn credentials() -> Credentials<Store> {
     #[cfg(test)]

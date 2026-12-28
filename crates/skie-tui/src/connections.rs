@@ -82,6 +82,20 @@ impl RemoteConnections {
         self.engines.connections()
     }
 
+    /// The saved engine with this name.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&SshConnection> {
+        self.engines.get(name)
+    }
+
+    /// Whether a saved engine logs in with the secret saved under this name.
+    #[must_use]
+    pub fn uses_secret(&self, account: &str) -> bool {
+        self.entries()
+            .iter()
+            .any(|engine| engine.keychain_account() == account)
+    }
+
     /// The active saved engine, or `None` for local discovery.
     #[must_use]
     pub fn active(&self) -> Option<&str> {
@@ -135,33 +149,7 @@ impl RemoteConnections {
         connection: SshConnection,
         previous: Option<&str>,
     ) -> Result<Command, String> {
-        self.update(|engines| {
-            let replacing = previous != Some(connection.name.as_str());
-            if replacing && engines.get(&connection.name).is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("an engine named '{}' already exists", connection.name),
-                ));
-            }
-            let transfer_default =
-                previous.is_some_and(|previous| engines.default_name() == Some(previous));
-            engines
-                .upsert(connection.clone())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-            if let Some(previous) = previous
-                && previous != connection.name
-            {
-                engines.remove(previous);
-                if transfer_default {
-                    engines
-                        .set_default(Some(&connection.name))
-                        .map_err(|error| {
-                            io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
-                        })?;
-                }
-            }
-            Ok(())
-        })?;
+        self.update(|engines| engines.replace(previous, connection.clone()))?;
         self.active = Some(connection.name.clone());
         self.list.select_id(&connection.name);
         Ok(Command::UseRemote(Some(connection)))
@@ -253,6 +241,8 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[SshConnection]) -> PageKe
 
 #[cfg(test)]
 mod tests {
+    use skie_podman::SshAuth;
+
     use super::*;
 
     fn connection(name: &str) -> SshConnection {
@@ -261,7 +251,9 @@ mod tests {
             host: format!("{name}.example.test"),
             user: "podman".into(),
             port: 22,
+            auth: SshAuth::Key,
             identity_file: None,
+            read_only: true,
         }
     }
 

@@ -2,19 +2,20 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::help::sections;
 use crate::info::{Lines, Look, Scroll};
 use crate::page::Page;
+use crate::theme;
 
 /// Width of the key column.
 const KEY_WIDTH: usize = 26;
 
 pub(super) fn render(page: Page, scroll: &Scroll, frame: &mut Frame<'_>, area: Rect) {
-    let block = Block::bordered().title(format!(" Keys · {} ", page.title()));
+    let block = theme::panel().title(format!(" Keys · {} ", page.title()));
     let inner = block.inner(area);
     let width = usize::from(inner.width);
     let room = width.saturating_sub(KEY_WIDTH.saturating_add(3));
@@ -23,10 +24,7 @@ pub(super) fn render(page: Page, scroll: &Scroll, frame: &mut Frame<'_>, area: R
         if !lines.is_empty() {
             lines.push(Line::raw(""));
         }
-        lines.push(Line::styled(
-            heading,
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-        ));
+        lines.push(Line::styled(heading, theme::heading()));
         for entry in entries {
             let mut what = Lines::default();
             what.push(Look::Plain, entry.what);
