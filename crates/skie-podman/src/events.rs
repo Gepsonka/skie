@@ -156,6 +156,11 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached, the request cannot be written, the
     /// response headers are malformed or cut short, or Podman answers with a non-2xx status.
     pub fn events(&self) -> Result<EventStream> {
+        if self.is_remote() {
+            return Err(Error::Protocol(
+                "event streams are unavailable for read-only SSH engines".into(),
+            ));
+        }
         EventStream::open(
             self.socket(),
             &format!("{API_PREFIX}/libpod/events?stream=true"),
@@ -441,6 +446,11 @@ pub fn watch(
             sleep_unless_stopped(MIN_BACKOFF, stop);
             continue;
         };
+        if client.is_remote() {
+            // SSH snapshots use the worker's ordinary polling timer, not a local-only stream.
+            sleep_unless_stopped(MIN_BACKOFF, stop);
+            continue;
+        }
         match client.events() {
             Ok(mut stream) => {
                 on_update(Update::Connected);

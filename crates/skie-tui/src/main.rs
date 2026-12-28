@@ -6,6 +6,7 @@ use std::sync::mpsc;
 
 use skie_tui::app::App;
 use skie_tui::cli::{self, Invocation};
+use skie_tui::connections::RemoteConnections;
 use skie_tui::engine::Engine;
 use skie_tui::event::{self, AppEvent};
 use skie_tui::settings::Settings;
@@ -43,6 +44,9 @@ fn run_tui() -> color_eyre::Result<()> {
     let settings = path.as_deref().map(Settings::load).unwrap_or_default();
     settings.apply();
     let check_updates = update::Settings::load().check_updates;
+    // Never replace an unreadable or newer-version shared file with an empty collection.
+    let connections = RemoteConnections::load()
+        .map_err(|error| color_eyre::eyre::eyre!("Could not load saved SSH engines: {error}"))?;
     let engine = Engine::spawn(
         settings.socket(),
         Some(skie_extensions::default_extensions_dir()),
@@ -52,7 +56,8 @@ fn run_tui() -> color_eyre::Result<()> {
     let mut app = App::new(engine.commands())
         .with_reader(reader)
         .with_updates(updates)
-        .with_settings(settings, path, check_updates, update::Settings::path());
+        .with_settings(settings, path, check_updates, update::Settings::path())
+        .with_connections(connections);
     if check_updates {
         app.check_for_updates_quietly();
     }

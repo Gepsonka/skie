@@ -17,6 +17,7 @@ use skie_podman::diagnostics::Diagnosis;
 use skie_podman::docker_compat::Compat;
 use skie_podman::stats::Totals;
 
+use crate::connections::RemoteConnections;
 use crate::containers::ContainersView;
 use crate::detail::Detail;
 use crate::editor;
@@ -145,6 +146,7 @@ pub struct App {
     volumes: ListState,
     networks: ListState,
     compose: ListState,
+    connections: RemoteConnections,
     secrets: ListState,
     kube: KubeState,
     machines: MachinesState,
@@ -202,6 +204,7 @@ impl App {
             volumes: ListState::default(),
             networks: ListState::default(),
             compose: ListState::default(),
+            connections: RemoteConnections::default(),
             secrets: ListState::default(),
             kube: KubeState::default(),
             machines: MachinesState::default(),
@@ -268,6 +271,15 @@ impl App {
             self.show_page(page);
             self.follow_screen();
         }
+        self
+    }
+
+    /// Use these saved SSH engines and connect to the startup default, if one exists.
+    #[must_use]
+    pub fn with_connections(mut self, connections: RemoteConnections) -> Self {
+        self.connections = connections;
+        let initial = self.connections.initial_command();
+        let _ = self.commands.send(initial);
         self
     }
 
@@ -356,6 +368,12 @@ impl App {
         &self.compose
     }
 
+    /// Saved SSH engines and the current selection.
+    #[must_use]
+    pub const fn connections(&self) -> &RemoteConnections {
+        &self.connections
+    }
+
     /// The Secrets page state.
     pub const fn secrets(&self) -> &ListState {
         &self.secrets
@@ -434,6 +452,7 @@ impl App {
             Page::Volumes => &self.volumes,
             Page::Networks => &self.networks,
             Page::Compose => &self.compose,
+            Page::Connections => self.connections.list(),
             Page::Secrets => &self.secrets,
             Page::Extensions => self.extensions.list(),
             Page::Kubernetes => self

@@ -355,6 +355,7 @@ impl App {
             Page::Pods => id(&self.pods, &snapshot.pods),
             Page::Volumes => id(&self.volumes, &snapshot.volumes),
             Page::Networks => id(&self.networks, &snapshot.networks),
+            Page::Connections => id(self.connections.list(), &self.connections.entries()),
             _ => None,
         }
     }
@@ -369,6 +370,7 @@ impl App {
             Page::Volumes => &mut self.volumes,
             Page::Networks => &mut self.networks,
             Page::Compose => &mut self.compose,
+            Page::Connections => self.connections.list_mut(),
             Page::Secrets => &mut self.secrets,
             Page::Extensions => self.extensions.list_mut(),
             Page::Kubernetes => self.kube.list_mut(),
@@ -419,6 +421,7 @@ impl App {
             Page::Registries => self
                 .registries
                 .handle_key(key, &self.extensions.registries()),
+            Page::Connections => self.connections.handle_key(key),
             Page::Extensions => self.extensions.handle_key(key),
             Page::Tasks => self.tasks.handle_key(key),
             Page::Dashboard | Page::Docker | Page::Troubleshooting | Page::Settings => {
@@ -834,7 +837,80 @@ impl App {
             self.notice = Some(Err(format!("Wait until this is done: {}", task.title)).into());
             return;
         }
+        if self.connections.active().is_some()
+            && matches!(
+                &command,
+                Command::Container { .. }
+                    | Command::Pod { .. }
+                    | Command::CreateVolume(_)
+                    | Command::CreateNetwork(_)
+                    | Command::Op(_)
+                    | Command::RemoveVolume { .. }
+                    | Command::RemoveNetwork { .. }
+                    | Command::RemoveImage { .. }
+                    | Command::FollowLogs { .. }
+                    | Command::Local(Local::Terminal { .. })
+            )
+        {
+            self.notice = Some(
+                Err(
+                    "SSH engines are read-only; live streams and changes are unavailable"
+                        .to_owned(),
+                )
+                .into(),
+            );
+            return;
+        }
         match command {
+            Command::SelectConnection(name) => {
+                let label = name.clone();
+                self.notice = Some(
+                    self.connections
+                        .select(name.as_deref())
+                        .map(|engine| {
+                            self.forward(engine);
+                            label.map_or_else(
+                                || "Using local Podman discovery".to_owned(),
+                                |name| format!("Using SSH engine {name}; browsing is read-only"),
+                            )
+                        })
+                        .into(),
+                );
+            }
+            Command::SaveConnection {
+                connection,
+                previous,
+            } => {
+                let name = connection.name.clone();
+                self.notice = Some(
+                    self.connections
+                        .save(connection, previous.as_deref())
+                        .map(|engine| {
+                            self.forward(engine);
+                            format!("Saved and selected SSH engine {name}; browsing is read-only")
+                        })
+                        .into(),
+                );
+            }
+            Command::RemoveConnection(name) => {
+                self.notice = Some(
+                    self.connections
+                        .remove(&name)
+                        .map(|engine| {
+                            self.forward(engine);
+                            format!("Removed SSH engine {name}")
+                        })
+                        .into(),
+                );
+            }
+            Command::DefaultConnection(name) => {
+                self.notice = Some(
+                    self.connections
+                        .set_default(&name)
+                        .map(|()| format!("{name} is the startup SSH engine"))
+                        .into(),
+                );
+            }
             Command::Local(local) => self.do_here(local),
             // Loading an image into Kubernetes first checks that there is a cluster to load it
             // into, and marks the cluster busy while it runs.
@@ -939,6 +1015,8 @@ impl App {
         let reconnect = old.socket_path != new.socket_path || old.podman_path != new.podman_path;
         let socket = new.socket();
         if reconnect {
+            // A local socket replaces the selected SSH engine as well.
+            let _ = self.connections.select(None);
             self.send(Command::UseSocket(socket));
         }
     }

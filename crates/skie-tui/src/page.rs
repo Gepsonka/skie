@@ -24,6 +24,8 @@ pub enum Page {
     Quadlets,
     /// Compose projects.
     Compose,
+    /// Saved SSH Podman engines.
+    Connections,
     /// Podman secrets.
     Secrets,
     /// Registries with a saved login.
@@ -42,7 +44,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in display order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Dashboard,
         Self::Containers,
         Self::Pods,
@@ -53,6 +55,7 @@ impl Page {
         Self::Machines,
         Self::Quadlets,
         Self::Compose,
+        Self::Connections,
         Self::Secrets,
         Self::Registries,
         Self::Docker,
@@ -76,6 +79,7 @@ impl Page {
             Self::Machines => "Machines",
             Self::Quadlets => "Quadlets",
             Self::Compose => "Compose",
+            Self::Connections => "Connections",
             Self::Secrets => "Secrets",
             Self::Registries => "Registries",
             Self::Docker => "Docker",

@@ -61,6 +61,7 @@ The pages, with the keys that are not obvious from the bottom line:
 | Machines        | See [Machines](#machines)                                                  |
 | Quadlets        | See [Quadlets](#quadlets)                                                  |
 | Compose         | Projects among the containers: start, stop, up (`u`), down (`D`)           |
+| Connections     | Saved SSH Podman engines: use (`Enter`), local (`L`), add/edit/remove (`n`/`e`/`d`), startup default (`D`) |
 | Registries      | Logins, kept in the system's keychain and shared with the desktop app      |
 | Docker          | Who answers `docker` commands, and how to make it Podman                   |
 | Troubleshooting | Why Podman cannot be reached, and a report to copy or save                 |
@@ -80,6 +81,13 @@ Lists are comma-separated (`8080:80, 9090:90`, `KEY=value, OTHER=value`, `/host:
 What takes a while runs in the background and is listed on the Tasks page, so you can go on. Removing
 asks first and says what goes with it. The lists follow Podman's events, with a refresh every 30 s in
 case one is missed.
+
+The Connections page browses another Podman server through the system's OpenSSH client. It uses
+`podman system dial-stdio` on the server, your SSH agent or an optional identity file, and
+never saves passwords or private-key contents. Endpoints are shared with the desktop app in
+`~/.skie/connections.json`. SSH engines are read-only in this increment: snapshots and inspect work,
+while mutations, interactive exec and live log following are refused; local Podman remains the
+default unless you choose a startup engine with `D`.
 
 ## Extensions
 
@@ -102,7 +110,7 @@ An extension installed in one app shows up in the other after a reload (`R`) or 
 | `engine`     | Background threads that talk to Podman; the UI only sees messages.         |
 | `ops`, `load`, `watch` | What takes a while, what a page reads, and what is read again and again while it shows. |
 | `list`       | Selection, marks, sorting, filter and prompts shared by every list page.   |
-| `containers`, `images`, `pods`, `volumes`, `networks`, `compose`, `secrets`, `registries`, `tasks`, `machines`, `quadlets`, `kube`, `extensions` | Each page's rows and keys (pure, no terminal needed). |
+| `containers`, `images`, `pods`, `volumes`, `networks`, `compose`, `connections`, `secrets`, `registries`, `tasks`, `machines`, `quadlets`, `kube`, `extensions` | Each page's rows and keys (pure, no terminal needed). |
 | `info`, `trouble` | The pages that are text.                                              |
 | `detail`, `describe` | Detail views, and the text of their tabs.                          |
 | `help`       | What every key does; the help, the menu, the palette and the hints come from it. |

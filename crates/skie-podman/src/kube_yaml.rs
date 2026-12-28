@@ -1,10 +1,6 @@
 //! `GET /libpod/generate/kube`: Kubernetes YAML for a pod or container, used to deploy to a cluster.
 
-use crate::{
-    client::{API_PREFIX, Client},
-    error::{Error, Result},
-    http::{self, DEFAULT_TIMEOUT},
-};
+use crate::{client::Client, error::Result};
 
 impl Client {
     /// Kubernetes YAML for the pod or container `name` (name or id). With `service`, a matching
@@ -12,27 +8,15 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an error if the Podman socket cannot be reached, or [`Error::Api`] with Podman's
+    /// Returns an error if the Podman socket cannot be reached, or [`crate::Error::Api`] with Podman's
     /// message if it answers with a non-2xx status (e.g. no such pod or container).
     pub fn generate_kube_yaml(&self, name: &str, service: bool) -> Result<String> {
         let target = format!(
-            "{API_PREFIX}/libpod/generate/kube?names={}&service={service}",
+            "/libpod/generate/kube?names={}&service={service}",
             encode(name)
         );
-        let resp = http::request(self.socket(), "GET", &target, None, DEFAULT_TIMEOUT)?;
-        if (200..300).contains(&resp.status) {
-            Ok(String::from_utf8_lossy(&resp.body).into_owned())
-        } else {
-            let body = String::from_utf8_lossy(&resp.body);
-            let message = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_owned))
-                .unwrap_or_else(|| body.trim().to_owned());
-            Err(Error::Api {
-                status: resp.status,
-                message,
-            })
-        }
+        let resp = self.send("GET", &target, None)?;
+        Ok(String::from_utf8_lossy(&resp.body).into_owned())
     }
 }
 
@@ -49,6 +33,7 @@ fn encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::Error;
     use std::{
         io::{Read as _, Write as _},
         thread,

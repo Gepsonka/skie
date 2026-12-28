@@ -216,6 +216,16 @@ const SECRETS: &[Entry] = &[
     act('d', "d", "remove", "remove"),
 ];
 
+const CONNECTIONS: &[Entry] = &[
+    enter("use", "browse this SSH engine read-only"),
+    act('L', "L", "local", "return to local Podman discovery"),
+    act('n', "n", "new", "save an SSH engine"),
+    act('e', "e", "edit", "edit the selected engine"),
+    act('d', "d", "remove", "remove the saved engine"),
+    act('D', "D", "default", "use this engine at startup"),
+    note("read-only", "remote changes and live streams are disabled"),
+];
+
 const REGISTRIES: &[Entry] = &[
     act('n', "n", "log in", "save a login"),
     act('e', "e", "change", "save another login for it"),
@@ -374,6 +384,7 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
         Page::Compose => COMPOSE,
         Page::Secrets => SECRETS,
         Page::Registries => REGISTRIES,
+        Page::Connections => CONNECTIONS,
         Page::Docker => DOCKER,
         Page::Troubleshooting => TROUBLESHOOTING,
         Page::Tasks => TASKS,

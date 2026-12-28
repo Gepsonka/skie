@@ -19,9 +19,9 @@ use crate::pods::is_running;
 use crate::quadlet_worker::unit_of;
 use crate::tasks::{Task, TaskState};
 use crate::watch::now_unix;
-use skie_podman::Secret;
 use skie_podman::compose::{ComposeProject, ProjectStatus};
 use skie_podman::registry::RegistryEntry;
+use skie_podman::{Secret, SshConnection};
 use skie_quadlet::{Kind, Quadlet};
 
 /// How long ago a Podman RFC 3339 timestamp was, or empty when it cannot be read.
@@ -194,6 +194,59 @@ pub(super) fn secrets(app: &App, frame: &mut Frame<'_>, area: Rect) {
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.secrets(), &app.snapshot().secrets);
+}
+
+pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.connections();
+    let entries = state.entries();
+    let spec = Spec {
+        title: "SSH Connections (read-only)",
+        noun: "SSH engines",
+        empty: "No saved SSH engines. Press n to add one.",
+        header: &[
+            "ACTIVE",
+            "NAME",
+            "DESTINATION",
+            "PORT",
+            "IDENTITY",
+            "DEFAULT",
+        ],
+        widths: &[
+            Constraint::Length(6),
+            Constraint::Fill(1),
+            Constraint::Fill(2),
+            Constraint::Length(6),
+            Constraint::Fill(2),
+            Constraint::Length(7),
+        ],
+        cells: &|connection: &SshConnection| {
+            vec![
+                Cell::from(if state.active() == Some(connection.name.as_str()) {
+                    "*"
+                } else {
+                    ""
+                }),
+                Cell::from(connection.name.clone()),
+                Cell::from(connection.destination()),
+                Cell::from(connection.port.to_string()),
+                Cell::from(
+                    connection
+                        .identity_file
+                        .as_ref()
+                        .map_or_else(|| "SSH agent".to_owned(), |path| path.display().to_string()),
+                ),
+                Cell::from(if state.is_default(&connection.name) {
+                    "yes"
+                } else {
+                    ""
+                }),
+            ]
+        },
+        confirm: &|name| format!("Remove saved SSH engine {name}? (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    table::render_list(frame, area, &spec, state.list(), &entries);
 }
 
 pub(super) fn registries(app: &App, frame: &mut Frame<'_>, area: Rect) {

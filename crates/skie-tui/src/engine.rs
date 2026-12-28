@@ -39,7 +39,7 @@ use skie_podman::machine::MachineResources;
 use skie_podman::machine::{Machine, MachineSpec};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
 use skie_podman::stats::Totals;
-use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
+use skie_podman::{CancelHandle, Client, LogOptions, LogStream, SshConnection, machine};
 use skie_podman::{NetworkSpec, Secret, VolumeSpec};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
@@ -316,6 +316,19 @@ pub enum Command {
     Watch(Option<Watch>),
     /// Use this socket from now on, or look for one again.
     UseSocket(Option<PathBuf>),
+    /// Use this saved SSH engine, or `None` to return to local discovery.
+    UseRemote(Option<SshConnection>),
+    /// Select a saved SSH engine by name, or `None` for local discovery.
+    SelectConnection(Option<String>),
+    /// Add or update a saved SSH engine and connect to it.
+    SaveConnection {
+        connection: SshConnection,
+        previous: Option<String>,
+    },
+    /// Remove a saved SSH engine.
+    RemoveConnection(String),
+    /// Mark a saved SSH engine as the startup default.
+    DefaultConnection(String),
     /// Something the app does itself; it never gets here.
     Local(Local),
     /// Remove a volume (not forced: one in use is refused), then refresh.
@@ -515,6 +528,7 @@ impl Engine {
         });
         let worker = Worker {
             socket_override,
+            remote: None,
             client: Arc::clone(&shared),
             kube: kube_worker::spawn(Arc::clone(&send), Arc::clone(&forwards)),
             extensions,
@@ -579,6 +593,7 @@ pub(crate) type Reporter = dyn Fn(Msg) -> bool + Send + Sync;
 /// The state the worker thread owns.
 struct Worker {
     socket_override: Option<PathBuf>,
+    remote: Option<SshConnection>,
     /// Shared with the events thread, which needs the current client to open its stream.
     client: Arc<Mutex<Option<Client>>>,
     /// Shared with the log thread, which reports on its own.
@@ -678,10 +693,22 @@ impl Worker {
                     self.watch(watch);
                     true
                 }
-                Command::Local(_) => true,
+                Command::Local(_)
+                | Command::SelectConnection(_)
+                | Command::SaveConnection { .. }
+                | Command::RemoveConnection(_)
+                | Command::DefaultConnection(_) => true,
                 Command::UseSocket(socket) => {
-                    if self.socket_override != socket {
+                    if self.socket_override != socket || self.remote.is_some() {
                         self.socket_override = socket;
+                        self.remote = None;
+                        self.set_client(None);
+                    }
+                    self.refresh()
+                }
+                Command::UseRemote(remote) => {
+                    if self.remote != remote {
+                        self.remote = remote;
                         self.set_client(None);
                     }
                     self.refresh()
@@ -981,8 +1008,11 @@ impl Worker {
 
     /// Re-discover if needed, fetch a snapshot, and report. `false` means the UI is gone.
     fn refresh(&self) -> bool {
-        let (connection, snapshot, client) =
-            discover(self.current_client(), self.socket_override.as_deref());
+        let (connection, snapshot, client) = discover(
+            self.current_client(),
+            self.socket_override.as_deref(),
+            self.remote.as_ref(),
+        );
         self.set_client(client);
         (self.send)(Msg::State {
             connection,
@@ -995,12 +1025,33 @@ impl Worker {
 fn discover(
     previous: Option<Client>,
     socket_override: Option<&Path>,
+    remote: Option<&SshConnection>,
 ) -> (Connection, Option<Snapshot>, Option<Client>) {
     if let Some(client) = previous
         && client.ping().is_ok()
         && let Ok(snapshot) = fetch(&client)
     {
         return (Connection::Running, Some(snapshot), Some(client));
+    }
+
+    if let Some(connection) = remote {
+        let client = match Client::over_ssh(connection.clone()) {
+            Ok(client) => client,
+            Err(error) => {
+                return (Connection::Unreachable(error.to_string()), None, None);
+            }
+        };
+        return match client.ping().and_then(|()| fetch(&client)) {
+            Ok(mut snapshot) => {
+                snapshot.socket = Some(connection.display_url().into());
+                (Connection::Running, Some(snapshot), Some(client))
+            }
+            Err(error) => (
+                Connection::Unreachable(format!("SSH engine {}: {error}", connection.name)),
+                None,
+                None,
+            ),
+        };
     }
 
     // An explicit socket does not need the `podman` binary (e.g. a remote engine).

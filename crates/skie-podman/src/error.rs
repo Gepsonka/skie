@@ -6,6 +6,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     #[error("could not connect to the Podman socket at {}: {source}", path.display())]
     Connect { path: PathBuf, source: io::Error },
+    #[error("SSH connection to {destination} failed: {message}")]
+    Ssh {
+        destination: String,
+        message: String,
+    },
     #[error("i/o error talking to Podman: {0}")]
     Io(#[from] io::Error),
     #[error("malformed HTTP response from Podman: {0}")]
@@ -30,6 +35,6 @@ impl Error {
     /// as opposed to the engine answering with an error.
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
-        matches!(self, Self::Connect { .. })
+        matches!(self, Self::Connect { .. } | Self::Ssh { .. })
     }
 }
