@@ -23,6 +23,7 @@
 use std::{
     fmt::Write as _,
     fs,
+    io::Read as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -241,7 +242,19 @@ pub fn listed_hash(checksums: &str, file: &str) -> Option<String> {
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = fs::File::open(path)?;
-    std::io::copy(&mut file, &mut hasher)?;
+    // sha2 0.11 hashers are not `io::Write`, so `io::copy` cannot feed them.
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = match file.read(&mut buffer) {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else {
+            break;
+        };
+        hasher.update(chunk);
+    }
     Ok(hasher
         .finalize()
         .iter()
@@ -774,6 +787,12 @@ mod tests {
         assert_eq!(
             sha256_file(&file).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // Larger than one read, and not a multiple of it (the FIPS 180 million-'a' vector).
+        fs::write(&file, vec![b'a'; 1_000_000]).unwrap();
+        assert_eq!(
+            sha256_file(&file).unwrap(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
         fs::remove_dir_all(dir).ok();
     }
