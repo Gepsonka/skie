@@ -81,7 +81,7 @@ When Podman cannot be reached, **Troubleshoot** (also in Settings, the Help menu
 
 ## Containers
 
-A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too. **Rename** changes its name, **Save as image** keeps its files and settings (not its volumes) as a new image, **Copy files** copies files and folders out of it and into it (running or not; nothing is replaced unless you ask for it), the **Processes** tab lists what runs in it, and the **Kube** tab has it as Kubernetes YAML to copy or save.
+A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too. **Rename** changes its name, **Save as image** keeps its files and settings (not its volumes) as a new image, **Limits** changes its memory and CPU limits and its restart policy, **Copy files** copies files and folders out of it and into it (running or not; nothing is replaced unless you ask for it), the **Processes** tab lists what runs in it, and the **Kube** tab has it as Kubernetes YAML to copy or save.
 
 A published port is a link that opens it in the browser, in the list and on the container's page. The page also lists the **networks** the container is in, with its address in each; it can be connected to others and disconnected while it runs, unless it uses the engine's own network or shares its pod's. A container with a **health check** shows Healthy, Unhealthy or Starting instead of Running, and its page says what the check runs, what it last printed and how often it failed; **Check now** runs it.
 

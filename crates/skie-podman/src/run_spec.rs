@@ -44,6 +44,19 @@ pub enum RestartPolicy {
     UnlessStopped,
 }
 
+impl RestartPolicy {
+    /// What Podman calls it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Always => "always",
+            Self::OnFailure(_) => "on-failure",
+            Self::UnlessStopped => "unless-stopped",
+        }
+    }
+}
+
 /// A Podman secret the container can read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretUse {
@@ -105,6 +118,15 @@ pub struct RunSpec {
 
 /// CFS period used to express a fractional CPU limit as a quota.
 const CPU_PERIOD: u32 = 100_000;
+
+/// A CPU limit as the kernel takes it: a quota and the period it is for.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a rounded CPU quota; `as` saturates, and no real CPU count comes near i64::MAX"
+)]
+pub fn cpu_quota(cpus: f64) -> (i64, u32) {
+    ((cpus * f64::from(CPU_PERIOD)).round() as i64, CPU_PERIOD)
+}
 
 impl RunSpec {
     #[must_use]
@@ -212,12 +234,8 @@ impl RunSpec {
             limits.insert("memory".into(), json!({"limit": bytes}));
         }
         if let Some(cpus) = self.cpus {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a rounded CPU quota; `as` saturates, and no real CPU count comes near i64::MAX"
-            )]
-            let quota = (cpus * f64::from(CPU_PERIOD)).round() as i64;
-            limits.insert("cpu".into(), json!({"quota": quota, "period": CPU_PERIOD}));
+            let (quota, period) = cpu_quota(cpus);
+            limits.insert("cpu".into(), json!({"quota": quota, "period": period}));
         }
         if !limits.is_empty() {
             m.insert("resource_limits".into(), Value::Object(limits));

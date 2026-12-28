@@ -38,6 +38,7 @@ impl Skie {
                     None
                 } else {
                     this.res.name_form = None;
+                    this.res.limits_form = None;
                     Some(CopyForm {
                         from: input(window, cx, "a file or folder, e.g. /etc/nginx"),
                         into: input(window, cx, "a folder that is there, e.g. /srv"),

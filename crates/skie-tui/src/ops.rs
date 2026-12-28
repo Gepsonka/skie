@@ -9,8 +9,8 @@ use skie_kube::{Kubectl, Target};
 use skie_podman::compose::{self, ComposeAction, ComposeProject};
 use skie_podman::registry::{Credentials, RegistryAuth};
 use skie_podman::{
-    BuildSpec, Client, PodSpec, Prune, Pruned, PushOptions, RunSpec, TransferProgress, machine,
-    split_image_name,
+    BuildSpec, Client, Limits, PodSpec, Prune, Pruned, PushOptions, RunSpec, TransferProgress,
+    machine, split_image_name,
 };
 
 use crate::engine::MachineCommand;
@@ -28,7 +28,7 @@ impl fmt::Debug for Hidden {
 }
 
 /// What to do to one container.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ContainerOp {
     /// Freeze its processes.
     Pause,
@@ -62,6 +62,13 @@ pub enum ContainerOp {
     Connect(String),
     /// Disconnect it from this network.
     Disconnect(String),
+    /// Change what it may use and when it is started again.
+    Limits {
+        /// What applies now.
+        before: Limits,
+        /// What should apply.
+        after: Limits,
+    },
     /// Run its health check now.
     CheckHealth,
 }
@@ -260,6 +267,7 @@ impl Op {
                 ContainerOp::Disconnect(network) => {
                     format!("Disconnecting {name} from {network}")
                 }
+                ContainerOp::Limits { .. } => format!("Changing the limits of {name}"),
                 ContainerOp::CheckHealth => format!("Checking the health of {name}"),
             },
             Self::Run(spec) => format!("Starting {}", spec.image),
@@ -611,6 +619,15 @@ fn container(client: &Client, op: ContainerOp, id: &str, name: &str) -> Result<S
             format!("Disconnected {name} from {network}"),
             format!("disconnect {name} from {network}"),
             client.disconnect_network(&network, id),
+        ),
+        ContainerOp::Limits { before, after } => (
+            if before.is_running() {
+                format!("Changed the limits of {name}")
+            } else {
+                format!("{name} has its new limits when it is started")
+            },
+            format!("change the limits of {name}"),
+            client.set_limits(id, &before, &after),
         ),
         ContainerOp::CheckHealth => {
             return client

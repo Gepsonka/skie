@@ -8,7 +8,7 @@ use skie_podman::registry::SearchResult;
 
 use super::{App, MAX_HISTORY, Pending};
 use crate::detail::{Detail, Tab};
-use skie_podman::SshProblem;
+use skie_podman::{Limits, SshProblem};
 
 use crate::engine::{Command, Connection, Msg, RemoteAnswer, Resource, Snapshot};
 use crate::forms::FormKind;
@@ -276,6 +276,7 @@ impl App {
             Loaded::Registries(entries) => self.registries.apply(entries),
             Loaded::Search { query, result } => self.show_found(&query, result),
             Loaded::Tags { repository, result } => self.show_tags(&repository, result),
+            Loaded::Limits { id, name, result } => self.ask_limits(id, name, result),
             Loaded::Disk(disk) => {
                 if let Ok(disk) = &disk {
                     let sizes: BTreeMap<String, i64> = disk
@@ -325,6 +326,18 @@ impl App {
                     .collect();
                 self.picker = Some(Picker::new(format!("Pull an image for {query}"), items));
             }
+        }
+    }
+
+    /// Ask for new limits, unless the user has moved on to something else.
+    fn ask_limits(&mut self, id: String, name: String, result: Result<Limits, String>) {
+        match result {
+            Err(error) => {
+                let error = format!("Could not read the limits of {name}: {error}");
+                self.notice = Some(Err(error).into());
+            }
+            Ok(_) if self.form.is_some() || self.picker.is_some() || self.question.is_some() => {}
+            Ok(before) => self.open_form(FormKind::Limits { id, name, before }),
         }
     }
 

@@ -2891,6 +2891,93 @@ async fn a_container_is_exported_to_a_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_forms_on_a_container_s_page_fit_a_small_window(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let inspect = r#"{"State":{"Running":false},"HostConfig":{}}"#;
+    fake.route(
+        "GET",
+        &format!("/libpod/containers/{WEB}/json"),
+        200,
+        inspect,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-export");
+    let inside = |vcx: &mut VisualTestContext, selectors: &[&'static str]| {
+        for selector in selectors {
+            let at = vcx.debug_bounds(selector).expect(selector);
+            assert!(at.right() <= gpui::px(900.), "{selector} at {at:?}");
+            assert!(at.bottom() <= gpui::px(600.), "{selector} at {at:?}");
+            assert!(at.size.height >= gpui::px(16.), "{selector} at {at:?}");
+        }
+    };
+    let tools = ["d-rename", "d-commit", "d-limits", "d-copy", "d-export"];
+    inside(&mut vcx, &tools);
+    click(&mut vcx, "d-copy");
+    vcx.run_until_parked();
+    let copy = [
+        "copy-out",
+        "copy-in-file",
+        "copy-in-folder",
+        "copy-replace",
+        "copy-close",
+    ];
+    inside(&mut vcx, &copy);
+    click(&mut vcx, "d-limits");
+    wait_for_element(cx, &mut vcx, "limits-go");
+    let limits = [
+        "limits-restart-no",
+        "limits-restart-unless-stopped",
+        "limits-go",
+        "limits-cancel",
+    ];
+    inside(&mut vcx, &limits);
+}
+
+#[gpui::test]
+async fn a_container_s_limits_can_be_changed(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let inspect = r#"{"State":{"Running":true},"HostConfig":{"Memory":536870912}}"#;
+    fake.route(
+        "GET",
+        &format!("/libpod/containers/{WEB}/json"),
+        200,
+        inspect,
+    );
+    let update = format!("/libpod/containers/{WEB}/update");
+    fake.route("POST", &update, 201, "{}");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "d-limits");
+    click(&mut vcx, "d-limits");
+    wait_for_element(cx, &mut vcx, "limits-go");
+    let type_memory = |vcx: &mut VisualTestContext, text: &'static str| {
+        h.skie.update_in(vcx, |s, window, cx| {
+            let memory = s.res.limits_form.as_ref().unwrap().memory.clone();
+            let shown = memory.read(cx).value().to_string();
+            memory.update(cx, |i, cx| i.set_value(text, window, cx));
+            shown
+        })
+    };
+    assert_eq!(type_memory(&mut vcx, "1m"), "512m");
+    click(&mut vcx, "limits-go");
+    let error = h.engine.read_with(&vcx, |e, _| e.last_error.clone());
+    assert!(error.is_some_and(|e| e.contains("at least 6m")));
+    assert!(!fake.saw(&format!("POST {update}")), "not sent");
+
+    type_memory(&mut vcx, "1g");
+    click(&mut vcx, "limits-restart-always");
+    click(&mut vcx, "limits-go");
+    wait_until(cx, "the question to close", |cx| {
+        h.skie.read_with(cx, |s, _| s.res.limits_form.is_none())
+    });
+    let sent = fake.body_of(&format!("POST {update}?restartPolicy=always"));
+    let memory = r#"{"memory":{"limit":1073741824,"swap":2147483648}}"#;
+    assert_eq!(sent.as_deref(), Some(memory));
+}
+
+#[gpui::test]
 async fn files_are_copied_out_of_a_container(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let archive = format!("/libpod/containers/{WEB}/archive");
