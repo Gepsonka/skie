@@ -33,6 +33,9 @@ use crate::{
 
 /// How long logging in may take, including a security key waiting for a touch.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a folder must be left alone before it can count as one of a Skie that was killed.
+#[cfg(unix)]
+const SETTLED: Duration = Duration::from_secs(60);
 /// How long to wait for the rest of an error message once OpenSSH has ended.
 const STDERR_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(20);
@@ -104,7 +107,7 @@ impl Tunnel {
         let mut builder = tempfile::Builder::new();
         builder.prefix(DIR_PREFIX);
         #[cfg(unix)]
-        sweep(Path::new("/tmp"));
+        sweep(Path::new("/tmp"), SETTLED);
         #[cfg(unix)]
         let dir = {
             use std::os::unix::fs::PermissionsExt as _;
@@ -168,22 +171,26 @@ impl Tunnel {
 }
 
 /// Removes what a Skie that was killed left in `parent`: folders whose socket nobody listens on.
-/// Those of other users cannot be opened, so they stay.
+/// Those of other users cannot be opened, so they stay. So do those changed less than `settled` ago:
+/// a socket that is only being made refuses connections too, for an instant.
 #[cfg(unix)]
-fn sweep(parent: &Path) {
+fn sweep(parent: &Path, settled: Duration) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
         let ours = entry.file_name().to_string_lossy().starts_with(DIR_PREFIX)
             && entry.file_type().is_ok_and(|kind| kind.is_dir());
-        // One that is only being set up has no socket yet, which is another error.
+        let old = || {
+            let changed = entry.metadata().and_then(|folder| folder.modified());
+            changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= settled))
+        };
         let dead = || {
             transport::private_endpoint(&entry.path(), "ask")
                 .and_then(|socket| transport::connect(&socket).map(drop))
                 .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
         };
-        if ours && dead() {
+        if ours && old() && dead() {
             // Not worth more than another try next time.
             drop(std::fs::remove_dir_all(entry.path()));
         }
@@ -435,7 +442,7 @@ impl Inner {
                         drop(io::copy(&mut requests, &mut io::sink()));
                         drop(stdin);
                     } else {
-                        drop(io::copy(&mut requests, &mut stdin));
+                        drop(pass_on(&mut requests, &mut stdin));
                     }
                 })?;
             pass_on(&mut stdout, &mut conn)
@@ -454,7 +461,10 @@ impl Inner {
 }
 
 /// Copies as the bytes arrive, so that a followed log is not held back.
-fn pass_on(from: &mut impl Read, to: &mut Conn) -> io::Result<()> {
+///
+/// Not `io::copy`: from a socket to a pipe, that is `splice` on Linux, which keeps the pipe locked
+/// while it waits for more. OpenSSH could then not read what is in the pipe already.
+fn pass_on(from: &mut impl Read, to: &mut impl io::Write) -> io::Result<()> {
     let mut buffer = vec![0_u8; 32 * 1024];
     loop {
         let count = match from.read(&mut buffer) {
@@ -728,7 +738,14 @@ done
             let socket = transport::private_endpoint(gone, "ask").unwrap();
             drop(std::os::unix::net::UnixListener::bind(socket).unwrap());
         }
-        sweep(parent.path());
+        sweep(parent.path(), Duration::from_secs(3600));
+        assert!(dead.exists(), "it may only just be starting");
+        // A program that another test is starting can hold on to the socket for an instant.
+        let started = Instant::now();
+        while dead.exists() && started.elapsed() < Duration::from_secs(10) {
+            sweep(parent.path(), Duration::ZERO);
+            thread::sleep(POLL);
+        }
         assert!(!dead.exists());
         assert!(alive.exists() && new.exists() && other.exists());
     }
@@ -777,6 +794,8 @@ done
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "only this user may reach the socket");
         let mut conn = transport::connect(tunnel.endpoint()).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         conn.write_all(b"GET /events HTTP/1.1\r\n\r\n").unwrap();
         let mut first = [0_u8; 15];
         conn.read_exact(&mut first).unwrap();
