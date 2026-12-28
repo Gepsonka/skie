@@ -192,15 +192,15 @@ impl Bridge {
                     .authentication_changed(&self.extension, required_string(args, "id")?);
                 Value::Null
             }
-            "completeAuthenticationRequest" | "completeRegistryRequest" => {
+            "completeAuthenticationRequest" | "completeRegistryRequest" | "completeImageCheck" => {
                 let result = args.get("error").and_then(Value::as_str).map_or_else(
                     || Ok(args.get("result").cloned().unwrap_or(Value::Null)),
                     |error| Err(error.to_owned()),
                 );
-                let kind = if name == "completeAuthenticationRequest" {
-                    ProviderKind::Authentication
-                } else {
-                    ProviderKind::Registry
+                let kind = match name {
+                    "completeAuthenticationRequest" => ProviderKind::Authentication,
+                    "completeRegistryRequest" => ProviderKind::Registry,
+                    _ => ProviderKind::ImageChecker,
                 };
                 lock(&self.services).complete_provider(
                     required_u64(args, "id")?,
@@ -222,6 +222,18 @@ impl Bridge {
             "unregisterRegistryProvider" => {
                 lock(&self.services)
                     .unregister_registry_provider(&self.extension, required_string(args, "name")?);
+                self.changed();
+                Value::Null
+            }
+            "registerImageChecker" => {
+                let id = lock(&self.services)
+                    .register_image_checker(&self.extension, text(args, "label"));
+                self.changed();
+                Value::String(id)
+            }
+            "unregisterImageChecker" => {
+                lock(&self.services)
+                    .unregister_image_checker(&self.extension, required_string(args, "id")?);
                 self.changed();
                 Value::Null
             }
@@ -390,6 +402,13 @@ impl Bridge {
                 .map(|v| to_json(&v))
                 .map_err(err),
             "listImages" => self.client()?.images().map(|v| to_json(&v)).map_err(err),
+            "getImageInspect" => {
+                let inspect = self
+                    .client()?
+                    .inspect_image(&text(args, "id"))
+                    .map_err(err)?;
+                serde_json::from_str(&inspect).map_err(|e| e.to_string())
+            }
             "listPods" => self.client()?.pods().map(|v| to_json(&v)).map_err(err),
             "listVolumes" => self.client()?.volumes().map(|v| to_json(&v)).map_err(err),
             "listNetworks" => self.client()?.networks().map(|v| to_json(&v)).map_err(err),

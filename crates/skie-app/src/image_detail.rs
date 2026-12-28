@@ -1,6 +1,7 @@
 //! The page of one local image: its names and users, how it was built, and `podman inspect`.
 
-use gpui::{ClickEvent, Context, Div, div, prelude::*, rems};
+use gpui::{ClickEvent, Context, Div, FontWeight, Rgba, div, prelude::*, px, rems};
+use skie_extensions::{ImageCheck, ImageReport, Severity, image_checkers};
 use skie_podman::{HistoryEntry, models::Image};
 
 use crate::{
@@ -8,7 +9,7 @@ use crate::{
     archives::image_references,
     engine::Engine,
     fmt,
-    resources::ResTab,
+    resources::{ResTab, find_image},
     theme,
     ui::{
         Clickable as _, Kind, MONO, W, button, card, cell, eid, empty, kv, page, table,
@@ -55,17 +56,12 @@ impl Skie {
         )
     }
 
-    /// `key` is an id, or a name as Podman lists it.
+    /// `key` is what [`find_image`] takes.
     pub fn image_detail(&self, key: &str, engine: &Engine, cx: &Context<'_, Self>) -> Div {
         let back = button("back-images", "← Images", Kind::Subtle, false).on_click(cx.listener(
             |this, _: &ClickEvent, window, cx| this.go(Route::Page(Page::Images), window, cx),
         ));
-        let image = engine
-            .snapshot
-            .images
-            .iter()
-            .find(|i| i.id == key || i.repo_tags.iter().any(|t| t == key));
-        let Some(image) = image else {
+        let Some(image) = find_image(&engine.snapshot.images, key) else {
             return page(
                 "Image",
                 None,
@@ -81,6 +77,7 @@ impl Skie {
         let file_stem = crate::archives::file_stem(&name);
         let body = match self.res.tab {
             ResTab::History => self.history_table(cx),
+            ResTab::Checks => self.check_reports(cx),
             ResTab::Inspect => Self::text_panel(
                 cx,
                 "image-inspect",
@@ -92,6 +89,15 @@ impl Skie {
             ),
             ResTab::Summary | ResTab::Kube => self.image_summary(image, engine, cx),
         };
+        let mut tabs = vec![(ResTab::Summary, "Summary")];
+        if !image.is_manifest_list {
+            // Each platform's image has a history of its own.
+            tabs.push((ResTab::History, "History"));
+        }
+        if !image_checkers(&self.extensions.read(cx).list).is_empty() {
+            tabs.push((ResTab::Checks, "Checks"));
+        }
+        tabs.push((ResTab::Inspect, "Inspect"));
         page(
             fmt::short_image(&name),
             Some(format!("{} · {}", image_size(image), image.short_id())),
@@ -106,19 +112,7 @@ impl Skie {
                 .flex_1()
                 .min_h_0()
                 .gap_3()
-                .child(self.res_tabs(
-                    cx,
-                    if image.is_manifest_list {
-                        // Each platform's image has a history of its own.
-                        &[(ResTab::Summary, "Summary"), (ResTab::Inspect, "Inspect")]
-                    } else {
-                        &[
-                            (ResTab::Summary, "Summary"),
-                            (ResTab::History, "History"),
-                            (ResTab::Inspect, "Inspect"),
-                        ]
-                    },
-                ))
+                .child(self.res_tabs(cx, &tabs))
                 .child(body),
         )
     }
@@ -207,6 +201,32 @@ impl Skie {
         }
     }
 
+    fn check_reports(&self, cx: &Context<'_, Self>) -> Div {
+        let Some(reports) = &self.res.checks else {
+            return empty("Checking the image…", "");
+        };
+        let again = button("img-check-again", "Check again", Kind::Subtle, false)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_image(cx)));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(div().flex().flex_none().child(again))
+            .child(
+                div()
+                    .id("image-checks")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_3()
+                    .children(reports.iter().map(check_report)),
+            )
+    }
+
     fn history_table(&self, cx: &Context<'_, Self>) -> Div {
         let steps = match &self.res.history {
             None => return empty("Loading history…", ""),
@@ -267,6 +287,68 @@ impl Skie {
             })
             .collect();
         table("image-history", table_header(&cols), rows)
+    }
+}
+
+/// What one extension found, the worst first.
+fn check_report(report: &ImageReport) -> Div {
+    let card = card().flex_none().child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .child(report.checker.clone()),
+    );
+    let quiet = |text: String| div().text_sm().text_color(theme::text_dim()).child(text);
+    match &report.result {
+        Err(error) => card.child(
+            div()
+                .text_sm()
+                .text_color(theme::red())
+                .child(format!("Couldn't check this image: {error}")),
+        ),
+        Ok(checks) if checks.is_empty() => {
+            card.child(quiet("Nothing to say about this image.".to_owned()))
+        }
+        Ok(checks) => card.children(checks.iter().map(|check| {
+            let (color, verdict) = verdict(check);
+            div()
+                .flex()
+                .gap_4()
+                .child(
+                    div()
+                        .w(px(80.))
+                        .flex_none()
+                        .text_sm()
+                        .text_color(color)
+                        .child(verdict),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().child(check.name.clone()))
+                        .children(
+                            (!check.description.is_empty())
+                                .then(|| quiet(check.description.clone())),
+                        ),
+                )
+        })),
+    }
+}
+
+/// How one check went, in a word and its colour.
+fn verdict(check: &ImageCheck) -> (Rgba, &'static str) {
+    if check.passed {
+        return (theme::green(), "Passed");
+    }
+    match check.severity {
+        Some(Severity::Critical) => (theme::red(), "Critical"),
+        Some(Severity::High) => (theme::red(), "High"),
+        Some(Severity::Medium) => (theme::amber(), "Medium"),
+        Some(Severity::Low) => (theme::amber(), "Low"),
+        None => (theme::red(), "Failed"),
     }
 }
 

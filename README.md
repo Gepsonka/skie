@@ -124,7 +124,7 @@ Live tests against a real Podman (create `skie-live-*` throwaway resources and r
 
 ## Extensions
 
-JavaScript (QuickJS) and WASM (wasmtime component) extensions use a Podman Desktop-style `package.json` and load from `~/.skie/extensions`. Install them from a folder or an OCI image, enable/disable them, edit their settings, and sign in and out of the accounts they keep on the Extensions page. See [docs/extensions.md](docs/extensions.md).
+JavaScript (QuickJS) and WASM (wasmtime component) extensions use a Podman Desktop-style `package.json` and load from `~/.skie/extensions`. Install them from a folder or an OCI image, enable/disable them, edit their settings, and sign in and out of the accounts they keep on the Extensions page. An extension can also check images for problems, shown on the image's page. See [docs/extensions.md](docs/extensions.md).
 
 ## Distribution
 

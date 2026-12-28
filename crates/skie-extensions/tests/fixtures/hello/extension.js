@@ -57,6 +57,28 @@ async function activate(context) {
       );
     }),
   );
+  // Something to say about an image. A real checker would look at what is in it.
+  context.subscriptions.push(
+    extensionApi.imageChecker.registerImageCheckerProvider({
+      async check(image) {
+        const { Config } = await extensionApi.containerEngine.getImageInspect(image.engineId, image.Id);
+        const user = (Config && Config.User) || 'root';
+        const root = ['root', '0'].includes(user.split(':')[0]);
+        const tags = image.RepoTags || [];
+        return {
+          checks: [
+            { name: 'Has a name', status: tags.length > 0 ? 'success' : 'failed', severity: 'low' },
+            {
+              name: root ? 'Runs as root' : 'Runs as an ordinary user',
+              status: root ? 'failed' : 'success',
+              severity: 'high',
+              markdownDescription: root ? 'Add a USER to the Containerfile, so a break-in cannot do as much.' : 'As ' + user + '.',
+            },
+          ],
+        };
+      },
+    }, { label: 'Hello Checks' }),
+  );
   console.log('hello activated');
 }
 

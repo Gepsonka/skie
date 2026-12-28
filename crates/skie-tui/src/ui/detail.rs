@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::paint;
+use crate::describe;
 use crate::detail::{Detail, Inspect, LogState, Tab};
 use crate::engine::Resource;
 use crate::theme;
@@ -62,6 +63,8 @@ fn text(detail: &Detail, rows: usize) -> Vec<Line<'_>> {
                 marked(line, needle)
             }
             Tab::Inspect | Tab::Kube => paint::data(line),
+            Tab::Checks if starts => Line::styled(line, theme::heading()),
+            Tab::Checks => check(line),
             Tab::Summary if starts && !line.contains("  ") => Line::styled(line, theme::heading()),
             Tab::Summary => paint::labelled(line),
             // The names of the columns.
@@ -73,6 +76,26 @@ fn text(detail: &Detail, rows: usize) -> Vec<Line<'_>> {
         before = Some(line);
     }
     painted
+}
+
+/// One thing an extension looked at in an image, in the colour of how it went.
+fn check(line: &str) -> Line<'_> {
+    let Some((mark, rest)) = line.split_once(' ') else {
+        return Line::from(line);
+    };
+    let colour = match (mark, rest.trim_start()) {
+        (describe::PASSED, _) => theme::green(),
+        (describe::FAILED, what) if what.starts_with("low") || what.starts_with("medium") => {
+            theme::amber()
+        }
+        (describe::FAILED, _) => theme::red(),
+        _ => return Line::styled(line, theme::quiet()),
+    };
+    Line::from(vec![
+        Span::styled(mark, Style::new().fg(colour)),
+        Span::raw(" "),
+        Span::raw(rest),
+    ])
 }
 
 /// The line with what is searched for highlighted.
@@ -107,7 +130,7 @@ fn title(detail: &Detail) -> Line<'static> {
         resource => format!("{} ", resource.noun()),
     };
     let mut spans = vec![Span::raw(format!(" {noun}{} ·", detail.name()))];
-    for tab in Tab::of(detail.resource()) {
+    for tab in detail.tabs() {
         let title = detail.tab_title(*tab);
         spans.push(Span::raw(" "));
         spans.push(if *tab == detail.tab() {

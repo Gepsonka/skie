@@ -1083,7 +1083,10 @@ impl Worker {
         };
         let stop = Arc::clone(&self.watching);
         let send = Arc::clone(&self.send);
-        thread::spawn(move || watch::run(&watch, &client, &stop, send.as_ref()));
+        let extensions = self.extensions.clone();
+        thread::spawn(move || {
+            watch::run(&watch, &client, extensions.as_ref(), &stop, send.as_ref());
+        });
     }
 
     /// Run a machine command on its own thread.

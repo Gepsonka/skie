@@ -395,8 +395,8 @@ pub const DETAIL: &[Entry] = &[
         "next / previous tab",
     ),
     note(
-        "v l u h y i",
-        "summary, logs, processes, history, Kube, inspect",
+        "v l u h x y i",
+        "summary, logs, processes, history, checks, Kube, inspect",
     ),
     act('f', "f", "", "follow the log"),
     act(

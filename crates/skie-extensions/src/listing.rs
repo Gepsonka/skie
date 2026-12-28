@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::bridge::ProviderInfo;
 use crate::host::{ConfigKind, ExtensionInfo, MenuInfo};
+use crate::services::ImageChecker;
 use crate::when::Context;
 
 /// A registry suggested by a running extension, and which extension that was.
@@ -56,6 +57,16 @@ pub fn suggested_registries(list: &[ExtensionInfo]) -> Vec<SuggestedRegistry> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// What the running extensions check images with, sorted by name.
+#[must_use]
+pub fn image_checkers(list: &[ExtensionInfo]) -> Vec<ImageChecker> {
+    let mut out: Vec<ImageChecker> = running(list)
+        .flat_map(|extension| extension.image_checkers.iter().cloned())
+        .collect();
+    out.sort_by(|a, b| a.label.cmp(&b.label));
     out
 }
 

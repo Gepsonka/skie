@@ -196,17 +196,46 @@ Credential values are passed to the provider and to registry event subscribers. 
 included in `ExtensionInfo`, extension-list debug output or host-generated log messages. Extensions
 must avoid logging credentials themselves.
 
+### Image checkers
+
+An extension can look for problems in an image. The page of an image then has a **Checks** tab, in
+both apps:
+
+```js
+const checker = api.imageChecker.registerImageCheckerProvider({
+  async check(image, token) {
+    const { Config } = await api.containerEngine.getImageInspect(image.engineId, image.Id);
+    return {
+      checks: [{
+        name: 'Has a user',
+        status: Config.User ? 'success' : 'failed',
+        severity: 'high', // 'low', 'medium', 'high' or 'critical'; only for what failed
+        markdownDescription: 'Add a `USER` to the Containerfile.',
+      }],
+    };
+  },
+}, { label: 'Acme Scanner' }); // without a label it goes by the extension's name
+context.subscriptions.push(checker);
+```
+
+`image` is an entry of `listImages()`, with `engineId`, `engineName`, `engineType` and `isManifest`
+added. Skie calls `check` when the user opens the tab or asks to check again, one checker after the
+other, and shows what failed first. Throw an `Error` if the image cannot be checked. A check must
+finish without waiting for the user; `token` is there for compatibility, as Skie cancels nothing.
+Descriptions are shown as plain text. WASM components cannot check images yet.
+
 ## JavaScript API (subset of `@podman-desktop/api`)
 
 | Namespace | Available |
 | --- | --- |
 | `commands` | `registerCommand`, `executeCommand`, `getCommands` |
 | `window` | `showInformationMessage`, `showWarningMessage`, `showErrorMessage` (toasts), `createStatusBarItem` (`text`, `tooltip`, `command`, `show`, `hide`, `dispose`) |
-| `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage` |
+| `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage`, `getImageInspect` |
 | `provider` | `createProvider({ id, name, status })` returning `{ status, updateStatus, onDidUpdateStatus, registerLifecycle({ start, stop, status? }), registerContainerProviderConnection({ name, status(), endpoint: { socketPath } }), setContainerProviderConnectionFactory, dispose }` |
 | `configuration` | `getConfiguration(section?)` with `get(key, default)`, `has`, `update`; `onDidChangeConfiguration` (events have `affectsConfiguration(section)`) |
 | `registry` | `suggestRegistry({ name, url })`; `registerRegistry`, `unregisterRegistry`, `registerRegistryProvider`; `onDidRegisterRegistry`, `onDidUpdateRegistry`, `onDidUnregisterRegistry` |
 | `authentication` | `getSession`, `createSession`, `registerAuthenticationProvider`, `onDidChangeSessions` |
+| `imageChecker` | `registerImageCheckerProvider` |
 | `tray` | `registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` returning a disposable with `update(patch)` |
 | `env` | `isMac`, `isLinux`, `isWindows`, `openExternal` |
 | top level | `Disposable`, `EventEmitter`, `version` |

@@ -323,7 +323,7 @@ exports.activate = (ctx) => {
     let (host, events) = start(&root);
 
     let error = host.create_registry("slow", options("ada")).unwrap_err();
-    assert!(error.contains("pump limit"), "{error}");
+    assert!(error.contains("did not finish"), "{error}");
     host.execute("acme.provider", "provider.finish").unwrap();
     assert!(messages(&events).is_empty());
     let _ = fs::remove_dir_all(root);
