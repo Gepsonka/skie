@@ -321,6 +321,11 @@ pub struct MachineSpec {
     pub rootful: bool,
     /// Start the machine as soon as it has been created.
     pub start_now: bool,
+    /// What the machine starts from, as [`machine_image`] returns it; `None` for Podman's own.
+    pub image: Option<String>,
+    /// Send its traffic through a program on the host, which helps with some VPNs. Only WSL
+    /// machines have a choice; the others always do.
+    pub user_mode_networking: bool,
 }
 
 impl Default for MachineSpec {
@@ -332,7 +337,48 @@ impl Default for MachineSpec {
             disk_gib: 100,
             rootful: false,
             start_now: true,
+            image: None,
+            user_mode_networking: false,
         }
+    }
+}
+
+/// What to give `podman machine init --image` for what the user typed: the path of a file, a URL,
+/// or an image in a registry. `None` if that was nothing.
+///
+/// # Errors
+///
+/// Returns a user-facing message if the file does not exist, the URL is of a kind Podman does not
+/// know, or the image does not name its registry.
+pub fn machine_image(text: &str) -> std::result::Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if let Some((scheme, rest)) = text.split_once("://") {
+        return if ["http", "https", "docker"].contains(&scheme) && !rest.is_empty() {
+            Ok(Some(text.to_owned()))
+        } else {
+            Err("Image: use a file, an https:// address or an image in a registry".into())
+        };
+    }
+    let path = crate::expand_home(text);
+    if path.is_absolute() || text.starts_with('.') {
+        return match std::path::absolute(&path) {
+            Ok(path) if path.is_file() => Ok(Some(path.display().to_string())),
+            _ => Err(format!("Image: there is no file {}", path.display())),
+        };
+    }
+    // Podman asks no default registry here, and a bare name would be looked for as a file.
+    match text.split_once('/') {
+        Some((registry, name))
+            if !name.is_empty()
+                && !text.contains(char::is_whitespace)
+                && (registry.contains(['.', ':']) || registry == "localhost") =>
+        {
+            Ok(Some(format!("docker://{text}")))
+        }
+        _ => Err("Image: name the registry too, such as quay.io/podman/machine-os:5.8".into()),
     }
 }
 
@@ -368,6 +414,12 @@ impl MachineSpec {
         }
         if self.start_now {
             a.push("--now".into());
+        }
+        if let Some(image) = &self.image {
+            a.push(format!("--image={image}"));
+        }
+        if self.user_mode_networking {
+            a.push("--user-mode-networking".into());
         }
         a.push(self.name.clone());
         a
@@ -563,6 +615,8 @@ mod tests {
             disk_gib: 20,
             rootful: true,
             start_now: true,
+            image: Some("docker://quay.io/podman/machine-os:5.8".into()),
+            user_mode_networking: true,
         };
         assert_eq!(
             spec.init_args(),
@@ -574,6 +628,8 @@ mod tests {
                 "--disk-size=20",
                 "--rootful",
                 "--now",
+                "--image=docker://quay.io/podman/machine-os:5.8",
+                "--user-mode-networking",
                 "skie-test"
             ]
         );
@@ -589,7 +645,38 @@ mod tests {
         let args = spec.init_args();
         assert!(!args.contains(&"--rootful".to_owned()));
         assert!(!args.contains(&"--now".to_owned()));
+        assert!(!args.iter().any(|arg| arg.starts_with("--image")));
+        assert!(!args.contains(&"--user-mode-networking".to_owned()));
         assert_eq!(args.last().unwrap(), "podman-machine-default");
+    }
+
+    #[test]
+    fn a_machine_image_is_a_file_a_url_or_in_a_registry() {
+        let image = |text: &str| machine_image(text).unwrap().unwrap();
+        assert_eq!(machine_image("  "), Ok(None));
+        for url in [
+            "https://example.com/os.raw.zst",
+            "docker://quay.io/podman/machine-os:5.8",
+        ] {
+            assert_eq!(image(url), url);
+        }
+        assert_eq!(
+            image(" quay.io/podman/machine-os:5.8 "),
+            "docker://quay.io/podman/machine-os:5.8"
+        );
+        assert_eq!(image("localhost:5000/os"), "docker://localhost:5000/os");
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("os.raw");
+        let file = file.to_str().unwrap();
+        assert!(machine_image(file).unwrap_err().contains("no file"));
+        std::fs::write(file, "").unwrap();
+        assert_eq!(image(file), file);
+        assert!(machine_image(dir.path().to_str().unwrap()).is_err());
+
+        for wrong in ["machine-os", "podman/machine-os", "ftp://a/b", "https://"] {
+            assert!(machine_image(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
@@ -678,6 +765,7 @@ mod tests {
             disk_gib: 10,
             rootful: false,
             start_now: false,
+            ..MachineSpec::default()
         };
         let result = (|| -> Result<()> {
             create_machine(&spec)?;

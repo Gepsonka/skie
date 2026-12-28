@@ -4,14 +4,14 @@
 //! State lives in its own `MachinesView` entity so the shared `Skie` root only needs one field.
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, FontWeight, IntoElement, Render, Subscription, Window, div,
-    prelude::*, px,
+    ClickEvent, Context, Div, Entity, FontWeight, IntoElement, PathPromptOptions, Render,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
     checkbox::Checkbox,
     input::{Input, InputState},
 };
-use skie_podman::machine::{self, Machine, MachineResources, MachineSpec};
+use skie_podman::machine::{self, Machine, MachineResources, MachineSpec, machine_image};
 
 use crate::{
     engine::{Connection, Engine},
@@ -38,8 +38,10 @@ pub struct MachinesView {
     cpus: Entity<InputState>,
     memory: Entity<InputState>,
     disk: Entity<InputState>,
+    image: Entity<InputState>,
     rootful: bool,
     start_now: bool,
+    user_mode_networking: bool,
     form_error: Option<String>,
     confirm_remove: Option<String>,
     _sub: Subscription,
@@ -57,8 +59,10 @@ impl MachinesView {
             cpus: input(cx, window, "CPUs"),
             memory: input(cx, window, "MiB"),
             disk: input(cx, window, "GiB"),
+            image: input(cx, window, "optional, e.g. quay.io/podman/machine-os:5.8"),
             rootful: defaults.rootful,
             start_now: defaults.start_now,
+            user_mode_networking: defaults.user_mode_networking,
             form: None,
             form_error: None,
             confirm_remove: None,
@@ -110,6 +114,33 @@ impl MachinesView {
         set(&self.disk, disk_gib.to_string(), window, cx);
     }
 
+    pub(crate) fn set_image(&self, image: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let image = image.to_owned();
+        self.image
+            .update(cx, |input, cx| input.set_value(image, window, cx));
+    }
+
+    /// Lets the user pick the file a machine starts from.
+    fn choose_image(window: &Window, cx: &Context<'_, Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await
+                && let Some(path) = paths.first()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    this.set_image(&path.display().to_string(), window, cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Opens the "create machine" form with sensible defaults. Also used by onboarding.
     #[allow(
         clippy::maybe_infinite_iter,
@@ -130,6 +161,8 @@ impl MachinesView {
         self.set_inputs(&name, d.cpus, d.memory_mib, d.disk_gib, window, cx);
         self.rootful = d.rootful;
         self.start_now = d.start_now;
+        self.user_mode_networking = d.user_mode_networking;
+        self.set_image("", window, cx);
         self.form_error = None;
         self.confirm_remove = None;
         self.form = Some(FormKind::Create);
@@ -189,6 +222,8 @@ impl MachinesView {
                         disk_gib,
                         rootful: self.rootful,
                         start_now: self.start_now,
+                        image: machine_image(&Self::read(&self.image, cx))?,
+                        user_mode_networking: self.user_mode_networking,
                     };
                     spec.validate()?;
                     if self
@@ -325,6 +360,28 @@ impl MachinesView {
                 },
                 &self.disk,
             ))
+            .children(creating.then(|| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        Self::field(
+                            "Image",
+                            "A file, a URL or an image in a registry. Empty for the one that goes with your Podman.",
+                            &self.image,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        button("machine-image-choose", "Choose file…", Kind::Subtle, false)
+                            .mt_6()
+                            .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                                Self::choose_image(window, cx);
+                            })),
+                    )
+            }))
             .child(toggle(
                 "machine-rootful",
                 "Rootful (run containers as root inside the VM)",
@@ -337,6 +394,14 @@ impl MachinesView {
                     "Start the machine after creating it",
                     self.start_now,
                     |t, v| t.start_now = v,
+                )
+            }))
+            .children((creating && cfg!(windows)).then(|| {
+                toggle(
+                    "machine-user-mode",
+                    "User-mode networking (helps with some VPNs)",
+                    self.user_mode_networking,
+                    |t, v| t.user_mode_networking = v,
                 )
             }))
             .children(
@@ -623,7 +688,15 @@ impl Render for MachinesView {
             .filter_map(|k| k.strip_prefix(CREATE_KEY).map(str::to_owned))
             .collect();
 
-        let mut body = div().flex().flex_col().gap_3();
+        // The form is about as tall as the window.
+        let mut body = div()
+            .id("machines-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3();
         if let Some(kind) = self.form.clone() {
             body = body.child(self.form_view(&kind, cx));
         }

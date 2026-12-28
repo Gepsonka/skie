@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use skie_extensions::{ConfigKind, parse_setting};
 use skie_kube::KubeContext;
-use skie_podman::machine::{MachineResources, MachineSpec};
+use skie_podman::machine::{MachineResources, MachineSpec, machine_image};
 use skie_podman::models::Network;
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
@@ -304,26 +304,7 @@ pub fn new_form(kind: &FormKind) -> Form {
         ),
         FormKind::Connection { existing } => connection_form(existing.as_ref()),
         FormKind::RemoteSecret { engine, label } => remote_secret_form(engine, label),
-        FormKind::Machine => {
-            let defaults = MachineSpec::default();
-            Form::new(
-                "Create a Podman machine",
-                "Create",
-                vec![
-                    Field::text("name", "Name", "letters, digits, _ . -").with_text(&defaults.name),
-                    Field::text("cpus", "CPUs", "").with_text(&defaults.cpus.to_string()),
-                    Field::text("memory", "Memory (MiB)", "")
-                        .with_text(&defaults.memory_mib.to_string()),
-                    Field::text("disk", "Disk (GiB)", "").with_text(&defaults.disk_gib.to_string()),
-                    Field::toggle(
-                        "rootful",
-                        "Rootful (containers run as root)",
-                        defaults.rootful,
-                    ),
-                    Field::toggle("start", "Start it once created", defaults.start_now),
-                ],
-            )
-        }
+        FormKind::Machine => machine_form(),
         FormKind::Quadlet => Form::new(
             "Create a quadlet",
             "Create",
@@ -1324,6 +1305,40 @@ fn build_run(form: &Form) -> Result<RunSpec, String> {
     })
 }
 
+fn machine_form() -> Form {
+    let defaults = MachineSpec::default();
+    Form::new(
+        "Create a Podman machine",
+        "Create",
+        vec![
+            Field::text("name", "Name", "letters, digits, _ . -").with_text(&defaults.name),
+            Field::text("cpus", "CPUs", "").with_text(&defaults.cpus.to_string()),
+            Field::text("memory", "Memory (MiB)", "").with_text(&defaults.memory_mib.to_string()),
+            Field::text("disk", "Disk (GiB)", "").with_text(&defaults.disk_gib.to_string()),
+            Field::toggle(
+                "rootful",
+                "Rootful (containers run as root)",
+                defaults.rootful,
+            ),
+            Field::toggle("start", "Start it once created", defaults.start_now),
+            Field::path(
+                "image",
+                "Image",
+                "file, URL or quay.io/…; empty for Podman's own",
+            ),
+        ]
+        .into_iter()
+        .chain(cfg!(windows).then(|| {
+            Field::toggle(
+                "user_mode",
+                "User-mode networking (helps with some VPNs)",
+                defaults.user_mode_networking,
+            )
+        }))
+        .collect(),
+    )
+}
+
 fn build_machine(form: &Form) -> Result<MachineSpec, String> {
     let number = |id: &str, label: &str| {
         form.text(id)
@@ -1338,6 +1353,8 @@ fn build_machine(form: &Form) -> Result<MachineSpec, String> {
         disk_gib: number("disk", "Disk")?,
         rootful: form.is_on("rootful"),
         start_now: form.is_on("start"),
+        image: machine_image(form.text("image"))?,
+        user_mode_networking: form.is_on("user_mode"),
     };
     spec.validate()?;
     Ok(spec)
@@ -1996,6 +2013,7 @@ mod tests {
             ("memory", "lots", "Memory"),
             ("disk", "0", "Disk"),
             ("disk", "x", "Disk"),
+            ("image", "machine-os", "Image"),
         ] {
             let mut form = new_form(&FormKind::Machine);
             fill(&mut form, id, "");

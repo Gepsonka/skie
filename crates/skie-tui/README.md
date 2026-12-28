@@ -248,7 +248,8 @@ needs no Podman API, only a running machine.
 On macOS and Windows Podman runs in a VM. The Machines page (`7`) lists them with their state and
 size: `s` / `x` / `r` start, stop and restart one, `n` creates one (CPU, memory and disk are checked
 before anything runs), `e` changes what one may use, `u` makes one the default and `d` deletes one
-with its disk. Machines are managed with `podman machine`, not
+with its disk. A new machine can start from an image of your own: a file, a URL or an image in a
+registry (`quay.io/podman/machine-os:5.8`). Machines are managed with `podman machine`, not
 the API, so the page works exactly when you need it: with Podman down. When the VM is stopped the
 status line says so and points here. Each operation runs on its own thread and the engine
 connection is retried when it finishes, so the other pages come back by themselves.
