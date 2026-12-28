@@ -1792,7 +1792,7 @@ mod tests {
                 .any(|line| line.text.starts_with("Demo Engine: stopped"))
         );
         type_in(&mut app, "x");
-        assert_eq!(app.picker().map(|picker| picker.visible().len()), Some(2));
+        assert_eq!(app.picker().map(|picker| picker.visible().len()), Some(4));
         app.handle_key(press(KeyCode::Esc));
 
         type_in(&mut app, ":regis");

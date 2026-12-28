@@ -167,16 +167,24 @@ impl Bridge {
                 json!(id)
             }
             "registerAuthenticationProvider" => {
+                let can_sign_out = args.get("canSignOut") == Some(&Value::Bool(true));
                 let args = Self::service_args(&self.extension, args)?;
                 let label = text(&args, "label");
                 if label.is_empty() {
                     return Err("authentication provider needs a non-empty label".to_owned());
                 }
-                lock(&self.services).register_auth(&self.extension, text(&args, "id"), label)?;
+                lock(&self.services).register_auth(
+                    &self.extension,
+                    text(&args, "id"),
+                    label,
+                    can_sign_out,
+                )?;
+                self.changed();
                 Value::Null
             }
             "unregisterAuthenticationProvider" => {
                 lock(&self.services).unregister_auth(&self.extension, required_string(args, "id")?);
+                self.changed();
                 Value::Null
             }
             "authenticationChanged" => {

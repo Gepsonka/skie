@@ -139,7 +139,7 @@
           ? provider.onDidChangeSessions(() => call('authenticationChanged', { id }))
           : new Disposable(() => {});
         try {
-          call('registerAuthenticationProvider', { id, label });
+          call('registerAuthenticationProvider', { id, label, canSignOut: typeof provider.removeSession === 'function' });
         } catch (error) {
           changed.dispose();
           throw error;
@@ -313,10 +313,29 @@
       }
       completeProvider(id, providerId, () => provider.createSession(JSON.parse(scopesJson)));
     },
+    // Every session: Podman Desktop passes no scopes for that, but not every provider expects it.
+    authenticationAccounts(id, providerId) {
+      const provider = authenticationProviders.get(providerId);
+      if (!provider) {
+        call('completeAuthenticationRequest', { id, providerId, error: 'provider is not registered' });
+        return;
+      }
+      completeProvider(id, providerId, async () => {
+        try { return await provider.getSessions(); } catch (_) { return provider.getSessions([]); }
+      });
+    },
+    authenticationRemoveSession(id, providerId, session) {
+      const provider = authenticationProviders.get(providerId);
+      if (!provider || typeof provider.removeSession !== 'function') {
+        call('completeAuthenticationRequest', { id, providerId, error: 'provider cannot sign out' });
+        return;
+      }
+      completeProvider(id, providerId, async () => { await provider.removeSession(session); return null; });
+    },
     registryCreate(id, providerId, optionsJson) {
       const provider = registryProviders.get(providerId);
       if (!provider) {
-        call('completeAuthenticationRequest', { id, providerId, error: 'provider is not registered' });
+        call('completeRegistryRequest', { id, providerId, error: 'provider is not registered' });
         return;
       }
       completeProvider(id, providerId, () => provider.create(JSON.parse(optionsJson)), 'completeRegistryRequest');

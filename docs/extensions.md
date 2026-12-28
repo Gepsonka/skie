@@ -152,6 +152,7 @@ const provider = api.authentication.registerAuthenticationProvider(
   {
     async getSessions(scopes) { return [session]; },
     async createSession(scopes) { return session; },
+    async removeSession(id) { /* sign out */ },
   },
 );
 const session = await api.authentication.getSession('acme', ['read'], { createIfNone: true });
@@ -163,6 +164,19 @@ compatibility but has no effect because Skie does not yet have an account-picker
 `createSession(id, scopes)` explicitly creates a session. Providers can fire
 `onDidChangeSessions`; consumers subscribe with `authentication.onDidChangeSessions`. Registrations
 are owned by their extension and are removed on disable, uninstall or reload.
+
+The Extensions page lists every account under the extension that provides it, in both apps. Skie reads
+them with `getSessions()` (without scopes; with `[]` if that throws) when the provider registers and
+whenever it fires `onDidChangeSessions`. An account that has no `account.label` goes by its id.
+
+- **Signing in.** When `getSession` finds no session and is neither `silent` nor told to create one, it
+  returns `undefined` and the page offers to sign in for that extension. That calls `createSession`
+  with the scopes asked for. Fire `onDidChangeSessions` when the session exists, so that the extension
+  that waits can ask again. `createSession` may take as long as it needs.
+- **Signing out** calls `removeSession(id)`. A provider without it, and any WASM component, keeps its
+  sessions: the page then only lists them.
+
+Access tokens never reach the page. Skie keeps the session's id, the account's label and the scopes.
 
 ### Registry credential providers
 

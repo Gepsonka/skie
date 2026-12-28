@@ -8,7 +8,8 @@
   "contributes": {
     "commands": [
       { "command": "hello.say", "title": "Hello: Say hello" },
-      { "command": "hello.count", "title": "Hello: Count containers" }
+      { "command": "hello.count", "title": "Hello: Count containers" },
+      { "command": "hello.whoami", "title": "Hello: Who am I?" }
     ]
   }
 }

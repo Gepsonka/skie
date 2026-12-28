@@ -53,6 +53,21 @@ fn wasm_components_provide_and_consume_credential_services() {
         "{info:#?}"
     );
 
+    // Who is signed in is known, but a component has no way to end a session.
+    let [component] = info.as_slice() else {
+        panic!("{info:#?}");
+    };
+    let [acme] = component.sign_ins.as_slice() else {
+        panic!("{:?}", component.sign_ins);
+    };
+    assert_eq!(
+        (acme.label.as_str(), acme.can_sign_out),
+        ("Acme WASM", false)
+    );
+    assert_eq!(acme.accounts.first().unwrap().label, "Ada");
+    assert_eq!(host.sign_in("acme-auth", &["read".to_owned()]), Ok(true));
+    host.sign_out("acme-auth", "wasm-session").unwrap_err();
+
     let registry = host
         .create_registry(
             "quay",

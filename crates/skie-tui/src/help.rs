@@ -280,7 +280,7 @@ const EXTENSIONS: &[Entry] = &[
         'x',
         "x",
         "run",
-        "run one of its commands, start or stop what it provides",
+        "run one of its commands, start or stop what it provides, sign in or out",
     ),
     act('e', "e", "settings", "change its settings"),
     act('s', "s", "on / off", "enable or disable"),
