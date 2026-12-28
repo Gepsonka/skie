@@ -58,34 +58,15 @@ fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<u64, D::E
 #[derive(Default)]
 struct Overrides {
     podman: Option<PathBuf>,
-    proxy_env: Vec<(String, String)>,
 }
 
-static OVERRIDES: RwLock<Overrides> = RwLock::new(Overrides {
-    podman: None,
-    proxy_env: Vec::new(),
-});
+static OVERRIDES: RwLock<Overrides> = RwLock::new(Overrides { podman: None });
 
 /// Uses this `podman` binary instead of searching `$PATH`. Ignored while it isn't a file.
 pub fn set_podman_path(path: Option<PathBuf>) {
     if let Ok(mut o) = OVERRIDES.write() {
         o.podman = path;
     }
-}
-
-/// Environment variables (`HTTP_PROXY`, …) added to every `podman` command.
-pub fn set_proxy_env(env: Vec<(String, String)>) {
-    if let Ok(mut o) = OVERRIDES.write() {
-        o.proxy_env = env;
-    }
-}
-
-/// What [`set_proxy_env`] was given.
-pub(crate) fn proxy_env() -> Vec<(String, String)> {
-    OVERRIDES
-        .read()
-        .map(|o| o.proxy_env.clone())
-        .unwrap_or_default()
 }
 
 /// Locates the `podman` binary: the configured override if valid, else `$PATH` plus well-known
@@ -140,7 +121,7 @@ fn podman_within<S: AsRef<str>>(args: &[S], limit: Option<Duration>) -> Result<S
     let bin = find_podman().ok_or(Error::PodmanNotInstalled)?;
     let mut cmd = Command::new(bin);
     crate::process::no_console(&mut cmd);
-    cmd.args(&args).envs(proxy_env());
+    crate::proxy::add_to(cmd.args(&args));
     let out = match limit {
         None => cmd.output()?,
         Some(limit) => output_within(&mut cmd, limit)?.ok_or_else(|| Error::Command {

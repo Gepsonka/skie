@@ -7,6 +7,7 @@ mod updates;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, Event};
@@ -132,6 +133,8 @@ enum Pending {
 #[derive(Debug, Default)]
 struct Preferences {
     settings: Settings,
+    /// What is known about the computer's own proxy, once it answered.
+    system_proxy: Arc<OnceLock<String>>,
     check_updates: bool,
     path: Option<PathBuf>,
     updates_path: Option<PathBuf>,
@@ -273,10 +276,12 @@ impl App {
         let startup = settings.startup();
         self.preferences = Preferences {
             settings,
+            system_proxy: Arc::default(),
             check_updates,
             path,
             updates_path: Some(updates_path),
         };
+        self.look_up_proxy();
         if let Some(page) = startup {
             self.show_page(page);
             self.follow_screen();
@@ -532,6 +537,7 @@ impl App {
             }
             Page::Settings => info::settings(
                 &self.preferences.settings,
+                self.preferences.system_proxy.get().map(String::as_str),
                 self.preferences.check_updates,
                 self.preferences.path.as_deref(),
             ),
@@ -2223,9 +2229,13 @@ mod tests {
         app.handle_key(press(KeyCode::Enter));
         app.handle_key(press(KeyCode::Tab));
         app.paste("/tmp/other.sock");
+        app.handle_key(press(KeyCode::Tab));
+        app.handle_key(press(KeyCode::Right));
         app.handle_key(press(KeyCode::Enter));
         assert!(app.form().is_none(), "{:?}", app.form().map(Form::error));
-        assert_eq!(Settings::load(&path).socket_path, "/tmp/other.sock");
+        let saved = Settings::load(&path);
+        assert_eq!(saved.socket_path, "/tmp/other.sock");
+        assert_eq!(saved.proxy_mode, "manual", "the choice after System");
         assert!(updates.exists());
         assert_eq!(
             inbox.try_iter().last(),

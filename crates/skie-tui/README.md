@@ -68,7 +68,7 @@ The pages, with the keys that are not obvious from the bottom line:
 | Troubleshooting | Why Podman cannot be reached, and a report to copy or save                 |
 | Tasks           | Pulls, builds and the like, with their output                              |
 | Extensions      | See [Extensions](#extensions)                                              |
-| Settings        | Shared with the desktop app, except the update check                       |
+| Settings        | Shared with the desktop app, except the update check. Has the proxy too    |
 
 `Enter` opens a row. A detail view has tabs (`Tab`): a summary that keeps itself current, logs,
 processes, history, what extensions that check images found, Kubernetes YAML and `inspect`, depending

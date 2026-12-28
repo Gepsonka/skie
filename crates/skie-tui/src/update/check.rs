@@ -80,20 +80,10 @@ pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError
     newer_release(&output.stdout, current)
 }
 
-/// A `curl` command that never opens a console window on Windows.
+/// A `curl` command that uses the proxy and never opens a console window on Windows.
 pub(super) fn curl() -> Command {
-    #[cfg_attr(
-        not(windows),
-        expect(unused_mut, reason = "only Windows adjusts the command")
-    )]
     let mut curl = Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        /// `CREATE_NO_WINDOW`.
-        const NO_WINDOW: u32 = 0x0800_0000;
-        curl.creation_flags(NO_WINDOW);
-    }
+    skie_podman::proxy::add_to(skie_podman::process::no_console(&mut curl));
     curl
 }
 

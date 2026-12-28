@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use skie_podman::machine;
+use skie_podman::proxy::{self, Proxy, ProxyMode};
 
 use crate::page::Page;
 
@@ -17,7 +18,10 @@ pub struct Settings {
     pub podman_path: String,
     /// Podman's API socket; empty to look for it.
     pub socket_path: String,
-    /// `HTTP_PROXY` for what Podman is asked to do.
+    /// Where the proxy comes from: `system`, `manual` or `off`; empty from before there was a
+    /// choice.
+    pub proxy_mode: String,
+    /// `HTTP_PROXY` for Podman and downloads, when the proxy is `manual`.
     pub http_proxy: String,
     /// `HTTPS_PROXY`.
     pub https_proxy: String,
@@ -30,9 +34,10 @@ pub struct Settings {
 }
 
 /// Where each setting is in the file.
-const KEYS: [&[&str]; 7] = [
+const KEYS: [&[&str]; 8] = [
     &["podman_path"],
     &["socket_path"],
+    &["proxy", "mode"],
     &["proxy", "http"],
     &["proxy", "https"],
     &["proxy", "no_proxy"],
@@ -51,10 +56,11 @@ impl Settings {
         Some(folder.join("settings.json"))
     }
 
-    const fn values_mut(&mut self) -> [&mut String; 7] {
+    const fn values_mut(&mut self) -> [&mut String; 8] {
         [
             &mut self.podman_path,
             &mut self.socket_path,
+            &mut self.proxy_mode,
             &mut self.http_proxy,
             &mut self.https_proxy,
             &mut self.no_proxy,
@@ -132,7 +138,7 @@ impl Settings {
     pub fn apply(&self) {
         let program = Some(&self.podman_path).filter(|path| !path.is_empty());
         machine::set_podman_path(program.map(PathBuf::from));
-        machine::set_proxy_env(self.proxy_env());
+        proxy::set(self.proxy_mode(), self.manual_proxy());
     }
 
     /// The socket to use instead of looking for one.
@@ -148,22 +154,18 @@ impl Settings {
         Page::from_slug(&self.startup_page)
     }
 
-    /// The proxy variables, in both spellings, since programs disagree.
-    fn proxy_env(&self) -> Vec<(String, String)> {
-        [
-            ("HTTP_PROXY", &self.http_proxy),
-            ("HTTPS_PROXY", &self.https_proxy),
-            ("NO_PROXY", &self.no_proxy),
-        ]
-        .into_iter()
-        .filter(|(_, value)| !value.is_empty())
-        .flat_map(|(name, value)| {
-            [
-                (name.to_owned(), value.clone()),
-                (name.to_lowercase(), value.clone()),
-            ]
-        })
-        .collect()
+    /// Where the proxy comes from.
+    #[must_use]
+    pub fn proxy_mode(&self) -> ProxyMode {
+        ProxyMode::from_settings(&self.proxy_mode, &self.manual_proxy())
+    }
+
+    fn manual_proxy(&self) -> Proxy {
+        Proxy {
+            http: self.http_proxy.clone(),
+            https: self.https_proxy.clone(),
+            bypass: self.no_proxy.clone(),
+        }
     }
 }
 
@@ -173,7 +175,7 @@ fn read(path: &Path) -> Option<Map<String, Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{ProxyMode, Settings};
     use crate::page::Page;
 
     #[test]
@@ -216,13 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_is_passed_on_in_both_spellings() {
-        let settings = Settings {
-            no_proxy: "localhost".to_owned(),
-            ..Settings::default()
-        };
-        let names: Vec<String> = settings.proxy_env().into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["NO_PROXY", "no_proxy"]);
+    fn a_proxy_from_before_there_was_a_choice_still_counts() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.proxy_mode(), ProxyMode::System);
         assert_eq!(settings.socket(), None, "not set");
+        "http://p:1".clone_into(&mut settings.http_proxy);
+        assert_eq!(settings.proxy_mode(), ProxyMode::Manual);
+        "off".clone_into(&mut settings.proxy_mode);
+        assert_eq!(settings.proxy_mode(), ProxyMode::Off);
     }
 }

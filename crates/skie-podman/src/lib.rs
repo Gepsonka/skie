@@ -27,6 +27,7 @@ mod networks;
 mod pods;
 pub mod process;
 mod progress;
+pub mod proxy;
 mod prune;
 pub mod registry;
 mod remote;

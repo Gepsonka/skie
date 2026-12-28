@@ -2660,6 +2660,27 @@ async fn creating_a_machine_validates_the_form_then_runs_machine_init(cx: &mut T
     assert!(!view.read_with(&vcx, |v, _| v.form_is_open()));
 }
 
+// ---- Settings ---------------------------------------------------------------------------------
+
+#[gpui::test]
+async fn the_proxy_is_the_computers_typed_or_none(cx: &mut TestAppContext) {
+    use skie_podman::proxy::ProxyMode;
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    // Tall enough to show the whole page.
+    vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(2400.)));
+    go(&h, &mut vcx, Route::Page(Page::Settings));
+    let mode =
+        |vcx: &mut VisualTestContext| vcx.update(|_, cx| crate::settings::get(cx).proxy.mode());
+    assert_eq!(mode(&mut vcx), ProxyMode::System, "without a choice");
+    for wanted in [ProxyMode::Manual, ProxyMode::Off, ProxyMode::System] {
+        let chip = leak(format!("proxy-{}", wanted.slug()));
+        wait_for_element(cx, &mut vcx, chip);
+        click(&mut vcx, chip);
+        assert_eq!(mode(&mut vcx), wanted);
+    }
+}
+
 // ---- Container terminal -----------------------------------------------------------------------
 
 #[gpui::test]

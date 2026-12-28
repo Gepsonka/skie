@@ -5,7 +5,7 @@
 //! avoids bundling a TLS stack just for one request. The result drives a notice in the UI and,
 //! when automatic updates are on, [`crate::autoupdate`], which downloads and installs it.
 
-use std::{cmp::Ordering, process::Command};
+use std::{cmp::Ordering, process::Command, sync::OnceLock};
 
 use serde::Deserialize;
 
@@ -103,18 +103,25 @@ pub fn check_for_update(current: &str) -> Result<Option<UpdateInfo>, UpdateError
     newer_release(&output.stdout, current)
 }
 
-/// A `curl` command that never opens a console window on Windows.
+static PREPARE: OnceLock<fn(&mut Command)> = OnceLock::new();
+
+/// Has every download prepared by `prepare`, which gives it the user's proxy. Only the first call
+/// counts.
+pub fn prepare_downloads(prepare: fn(&mut Command)) {
+    PREPARE.get_or_init(|| prepare);
+}
+
+/// A `curl` command that uses the proxy and never opens a console window on Windows.
 pub(crate) fn curl() -> Command {
-    #[cfg_attr(
-        not(windows),
-        expect(unused_mut, reason = "only Windows adjusts the command")
-    )]
     let mut curl = Command::new("curl");
     #[cfg(windows)]
     {
         // Skie has no console in release builds; do not let curl open one.
         use std::os::windows::process::CommandExt as _;
         curl.creation_flags(0x0800_0000);
+    }
+    if let Some(prepare) = PREPARE.get() {
+        prepare(&mut curl);
     }
     curl
 }

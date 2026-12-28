@@ -43,7 +43,7 @@ pub enum Local {
     /// Keep and use these settings.
     SaveSettings {
         /// The ones shared with the desktop app.
-        settings: Settings,
+        settings: Box<Settings>,
         /// Whether to look for a newer release at every start.
         check_updates: bool,
     },

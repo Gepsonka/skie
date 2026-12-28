@@ -10,6 +10,7 @@ use skie_extensions::{ConfigKind, parse_setting};
 use skie_kube::KubeContext;
 use skie_podman::machine::{MachineResources, MachineSpec, machine_image};
 use skie_podman::models::Network;
+use skie_podman::proxy::ProxyMode;
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
     BuildSpec, Credentials, Limits, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions,
@@ -687,10 +688,12 @@ fn new_settings_form(settings: &Settings, check_updates: bool) -> Form {
                 .with_text(&settings.podman_path),
             Field::path("socket", "Engine socket", "empty to look for it")
                 .with_text(&settings.socket_path),
-            Field::text("http", "HTTP proxy", "http://proxy:3128").with_text(&settings.http_proxy),
-            Field::text("https", "HTTPS proxy", "http://proxy:3128")
+            Field::choice("proxy", "Proxy", PROXY_LABELS).with_text(settings.proxy_mode().label()),
+            Field::text("http", "Manual HTTP proxy", "http://proxy:3128")
+                .with_text(&settings.http_proxy),
+            Field::text("https", "Manual HTTPS proxy", "http://proxy:3128")
                 .with_text(&settings.https_proxy),
-            Field::text("no_proxy", "Without the proxy", "localhost,.example.com")
+            Field::text("no_proxy", "Hosts without it", "localhost,.example.com")
                 .with_text(&settings.no_proxy),
             Field::choice("appearance", "Appearance", APPEARANCE_LABELS).with_text(
                 theme::APPEARANCES
@@ -714,6 +717,13 @@ fn new_settings_form(settings: &Settings, check_updates: bool) -> Form {
         ],
     )
 }
+
+/// The labels of [`ProxyMode`].
+const PROXY_LABELS: &[&str] = &[
+    ProxyMode::System.label(),
+    ProxyMode::Manual.label(),
+    ProxyMode::Off.label(),
+];
 
 /// The labels of [`theme::APPEARANCES`].
 const APPEARANCE_LABELS: &[&str] = &["System", "Light", "Dark", "Pastel neon"];
@@ -939,9 +949,15 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
         FormKind::Settings { settings, .. } => {
             let page = form.text("startup").to_lowercase();
             Ok(Command::Local(Local::SaveSettings {
-                settings: Settings {
+                settings: Box::new(Settings {
                     podman_path: form.text("podman").to_owned(),
                     socket_path: form.text("socket").to_owned(),
+                    proxy_mode: ProxyMode::ALL
+                        .into_iter()
+                        .find(|mode| mode.label() == form.text("proxy"))
+                        .unwrap_or_default()
+                        .slug()
+                        .to_owned(),
                     http_proxy: form.text("http").to_owned(),
                     https_proxy: form.text("https").to_owned(),
                     no_proxy: form.text("no_proxy").to_owned(),
@@ -957,7 +973,7 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
                         // Left as it was: following the system is also what no choice means.
                         .filter(|value| value != "system" || !settings.appearance.is_empty())
                         .unwrap_or_default(),
-                },
+                }),
                 check_updates: form.is_on("updates"),
             }))
         }
