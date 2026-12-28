@@ -18,7 +18,7 @@ use gpui_component::input::{InputEvent, InputState};
 use skie_extensions::Level;
 use skie_podman::{CancelHandle, LogOptions, Processes};
 use skie_release::{Prefs, UpdateInfo, autoupdate};
-use skie_terminal::{Palette as TermPalette, TerminalView};
+use skie_terminal::{Source, TerminalView};
 
 use crate::{
     background::Core,
@@ -181,6 +181,8 @@ pub enum DetailTab {
     Kube,
     Inspect,
     Terminal,
+    /// The main process, for containers with a terminal of their own.
+    Attach,
 }
 
 pub struct Detail {
@@ -196,6 +198,10 @@ pub struct Detail {
     pub inspect_scroll: ScrollHandle,
     /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
     pub terminal: Option<Entity<TerminalView>>,
+    /// The same for the Attach tab.
+    pub attached: Option<Entity<TerminalView>>,
+    /// Whether the main process has a terminal, so that it can be attached to.
+    pub tty: bool,
     pub processes: Option<Result<Processes, String>>,
     /// Set while the Processes tab is shown.
     pub processes_task: Option<Task<()>>,
@@ -381,6 +387,8 @@ impl Skie {
                 read_at: None,
                 inspect_scroll: ScrollHandle::new(),
                 terminal: None,
+                attached: None,
+                tty: false,
                 processes: None,
                 processes_task: None,
                 task: None,
@@ -577,6 +585,8 @@ impl Skie {
         self.detail.seen = None;
         self.detail.read_at = None;
         self.detail.terminal = None;
+        self.detail.attached = None;
+        self.detail.tty = false;
         self.detail.processes_task = None;
         self.run = None;
         self.res = Resources::default();
@@ -613,8 +623,10 @@ impl Skie {
 
     pub fn set_tab(&mut self, tab: DetailTab, cx: &mut Context<'_, Self>) {
         self.detail.tab = tab;
-        if tab == DetailTab::Terminal {
-            self.open_terminal(cx);
+        match tab {
+            DetailTab::Terminal => self.open_terminal(false, cx),
+            DetailTab::Attach => self.open_terminal(true, cx),
+            _ => {}
         }
         self.detail.processes_task = None;
         if tab == DetailTab::Processes {
@@ -627,12 +639,18 @@ impl Skie {
         cx.notify();
     }
 
-    /// Creates the terminal view for the open container if it is running and none exists yet.
-    fn open_terminal(&mut self, cx: &mut Context<'_, Self>) {
+    /// Creates the terminal view for the open container if it is running and none exists yet: its
+    /// main process, or a new shell.
+    fn open_terminal(&mut self, attach: bool, cx: &mut Context<'_, Self>) {
         let Route::Container(id) = &self.route else {
             return;
         };
-        if self.detail.terminal.is_some() {
+        let open = if attach {
+            &self.detail.attached
+        } else {
+            &self.detail.terminal
+        };
+        if open.is_some() {
             return;
         }
         let engine = self.engine.read(cx);
@@ -644,9 +662,17 @@ impl Skie {
         let Some(client) = engine.client().filter(|_| running) else {
             return;
         };
-        let id = id.clone();
-        let palette = TermPalette::themed(0x00e8_e8ec, 0x000e_0e11);
-        self.detail.terminal = Some(cx.new(|cx| TerminalView::new(client, id, palette, cx)));
+        let source = if attach {
+            Source::Main(client, id.clone())
+        } else {
+            Source::Shell(client, id.clone())
+        };
+        let view = Some(cx.new(|cx| TerminalView::new(source, ui::terminal_palette(), cx)));
+        if attach {
+            self.detail.attached = view;
+        } else {
+            self.detail.terminal = view;
+        }
     }
 
     /// Fetches inspect once and follows the container's logs while the page is open.
@@ -677,6 +703,7 @@ impl Skie {
                         .await;
                     inspected = true;
                     let ok = this.update(cx, |this, cx| {
+                        this.detail.tty = inspect.as_deref().is_ok_and(has_tty);
                         this.detail.inspect = Some(inspect.map_err(|e| e.to_string()));
                         cx.notify();
                     });
@@ -1240,6 +1267,12 @@ fn split_container_target(target: &str) -> (&str, Option<&str>) {
         }
         _ => (target, None),
     }
+}
+
+/// Whether the main process of an inspected container has a terminal.
+fn has_tty(inspect: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(inspect)
+        .is_ok_and(|json| json.pointer("/Config/Tty") == Some(&true.into()))
 }
 
 /// The container's logs are the text that can be selected on this view.

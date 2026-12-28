@@ -1,4 +1,5 @@
-//! Live endpoints that don't fit request/response: followed logs and interactive exec.
+//! Live endpoints that don't fit request/response: followed logs, interactive exec, and attaching
+//! to a container's main process.
 
 use std::{fmt::Write as _, io::Read};
 
@@ -68,8 +69,8 @@ pub struct ExecState {
     pub exit_code: i32,
 }
 
-/// A hijacked exec connection: raw bytes both ways (the exec has a TTY, so no framing).
-pub struct ExecConn {
+/// A hijacked connection to a process with a TTY: raw bytes both ways, no framing.
+pub struct TtyConn {
     pub reader: Box<dyn Read + Send + 'static>,
     pub writer: Conn,
     pub cancel: CancelHandle,
@@ -127,19 +128,42 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached, the connection cannot be cloned for
     /// reading and writing, or Podman answers with neither a 2xx status nor `101 Switching
     /// Protocols`.
-    pub fn exec_start(&self, exec_id: &str, cols: u16, rows: u16) -> Result<ExecConn> {
+    pub fn exec_start(&self, exec_id: &str, cols: u16, rows: u16) -> Result<TtyConn> {
         let body = serde_json::to_vec(&json!({
             "Detach": false,
             "Tty": true,
             "h": rows,
             "w": cols,
         }))?;
-        let target = format!("{API_PREFIX}/libpod/exec/{exec_id}/start");
+        self.hijack(&format!("/libpod/exec/{exec_id}/start"), Some(&body))
+    }
+
+    /// Attaches to the main process of a container that has a TTY. Closing the connection leaves
+    /// the process running, and no key does: every one goes to the process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, the connection cannot be cloned for
+    /// reading and writing, or Podman answers with neither a 2xx status nor `101 Switching
+    /// Protocols` (e.g. the container is not running).
+    pub fn attach(&self, container: &str) -> Result<TtyConn> {
+        self.hijack(
+            &format!(
+                "/libpod/containers/{container}/attach\
+                 ?stdin=true&stdout=true&stderr=true&stream=true&detachKeys="
+            ),
+            None,
+        )
+    }
+
+    /// Sends a request that turns the connection into a raw one.
+    fn hijack(&self, path: &str, body: Option<&[u8]>) -> Result<TtyConn> {
+        let target = format!("{API_PREFIX}{path}");
         let (stream, mut head) = stream::open(
             self.socket(),
             "POST",
             &target,
-            Some(&body),
+            body,
             &[
                 ("Accept", "*/*"),
                 ("Connection", "Upgrade"),
@@ -150,11 +174,43 @@ impl Client {
         ensure_success(&mut head, stream.try_clone()?)?;
         let writer = stream.try_clone()?;
         let reader = Box::new(Prefixed::new(std::mem::take(&mut head.leftover), stream));
-        Ok(ExecConn {
+        Ok(TtyConn {
             reader,
             writer,
             cancel,
         })
+    }
+
+    /// Tells the TTY of a container's main process about a new window size.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
+    /// status.
+    pub fn container_resize(&self, container: &str, cols: u16, rows: u16) -> Result<()> {
+        self.send(
+            "POST",
+            &format!("/libpod/containers/{container}/resize?h={rows}&w={cols}"),
+            None,
+        )
+        .map(|_| ())
+    }
+
+    /// How a container's main process ended, or `None` while it runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman answers with a non-2xx
+    /// status, or the response is not the expected JSON.
+    pub fn container_exit_code(&self, container: &str) -> Result<Option<i32>> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Inspect {
+            state: ExecState,
+        }
+        let resp = self.send("GET", &format!("/libpod/containers/{container}/json"), None)?;
+        let Inspect { state } = serde_json::from_slice(&resp.body)?;
+        Ok((!state.running).then_some(state.exit_code))
     }
 
     /// Tells the exec's TTY about a new window size.

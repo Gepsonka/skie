@@ -8,10 +8,11 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use skie_kube::kubectl::shell_args;
 use skie_kube::objects::{Fact, Object};
 use skie_kube::portforward::{Forward, tcp_ports};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
-use skie_kube::{KubeContext, ResourceKind};
+use skie_kube::{KubeContext, ResourceKind, Target};
 
 use crate::engine::Command;
 use crate::forms::FormKind;
@@ -732,6 +733,9 @@ impl KubeState {
             KeyCode::Char('A') => PageKey::Form(FormKind::Apply {
                 target: session.query(),
             }),
+            KeyCode::Char('t') => picked.map_or(PageKey::Handled, |found| {
+                shell(session.context.clone(), found.object)
+            }),
             KeyCode::Char('F') => pick_forward(&self.forwards),
             KeyCode::Char('f') => picked.map_or(PageKey::Handled, |found| {
                 if matches!(
@@ -767,6 +771,20 @@ impl KubeState {
                 }),
             _ => PageKey::Ignored,
         }
+    }
+}
+
+/// Open a shell in a pod.
+fn shell(context: String, object: KubeObject) -> PageKey {
+    if object.kind != ResourceKind::Pod {
+        return PageKey::Refused("Only pods have a shell".to_owned());
+    }
+    match Target::new(context, object.namespace).and_then(|at| shell_args(&at, &object.name)) {
+        Ok(args) => PageKey::Command(Command::Local(Local::PodShell {
+            args,
+            name: object.name,
+        })),
+        Err(error) => PageKey::Refused(error.to_string()),
     }
 }
 
@@ -909,6 +927,7 @@ mod tests {
     use crate::engine::Command;
     use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
     use crate::list::{Mode, PageKey, Row};
+    use crate::local::Local;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -1243,6 +1262,37 @@ mod tests {
                 key: id,
             }),
             "asks for the pod in its own namespace"
+        );
+    }
+
+    #[test]
+    fn t_opens_a_shell_in_a_pod_and_in_nothing_else() {
+        let mut state = connected(KubeItems::Pods(vec![pod("apps", "web-1")]));
+        let PageKey::Command(Command::Local(Local::PodShell { args, name })) =
+            state.handle_key(key(KeyCode::Char('t')))
+        else {
+            panic!("expected a shell");
+        };
+        assert_eq!(name, "web-1", "the pod");
+        assert_eq!(
+            args.get(..3),
+            Some(
+                [
+                    "--context=dev".to_owned(),
+                    "--namespace=apps".to_owned(),
+                    "exec".to_owned()
+                ]
+                .as_slice()
+            ),
+            "in its own place"
+        );
+        let mut state = connected(KubeItems::Namespaces(namespaces(&["apps"])));
+        assert!(
+            matches!(
+                state.handle_key(key(KeyCode::Char('t'))),
+                PageKey::Refused(_)
+            ),
+            "a namespace has none"
         );
     }
 

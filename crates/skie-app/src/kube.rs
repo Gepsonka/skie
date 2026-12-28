@@ -28,6 +28,8 @@ mod manage;
 #[cfg(test)]
 pub use local::ClusterOverride;
 use local::Local;
+#[cfg(all(test, unix))]
+pub use manage::KubectlBinary;
 #[cfg(test)]
 pub use manage::KubectlOverride;
 use manage::{ApplyState, DynRunner, Inspect};

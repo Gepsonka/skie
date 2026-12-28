@@ -4,7 +4,11 @@ use gpui::{
     App, Div, ElementId, FocusHandle, FontWeight, IntoElement, Rgba, SharedString, Stateful,
     Window, div, prelude::*, px, rems,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::{
+    ActiveTheme as _,
+    input::{Copy, Paste},
+};
+use skie_terminal::TerminalView;
 
 use crate::{
     selection::{self, SelectableText, Selection},
@@ -451,6 +455,23 @@ pub fn eid(id: impl Into<SharedString>) -> ElementId {
     ElementId::Name(id.into())
 }
 
+/// A terminal that fills its place. Edit > Copy and Paste are handled here: it takes the keys
+/// itself, but it does not know the menu's actions, which come from gpui-component.
+pub fn terminal(term: &gpui::Entity<TerminalView>) -> Div {
+    let (copy, paste) = (term.clone(), term.clone());
+    div()
+        .flex_1()
+        .min_h_0()
+        .on_action(move |_: &Copy, _, cx| copy.update(cx, |t, cx| t.copy(cx)))
+        .on_action(move |_: &Paste, _, cx| paste.update(cx, TerminalView::paste))
+        .child(term.clone())
+}
+
+/// The colours of every terminal, whatever the theme.
+pub fn terminal_palette() -> skie_terminal::Palette {
+    skie_terminal::Palette::themed(0x00e8_e8ec, 0x000e_0e11)
+}
+
 pub const MONO: &str = skie_terminal::MONO_FONT;
 
 /// Monospace, scrollable block of selectable text (JSON, YAML, build output). Pass a
@@ -532,6 +553,8 @@ impl RenderOnce for CodeBlock {
             .id(id)
             .flex_1()
             .min_h_0()
+            // Long lines wrap instead of widening the page.
+            .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .p_3()

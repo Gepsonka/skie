@@ -5,10 +5,7 @@ use gpui::{
     App, ClickEvent, Context, Div, FontWeight, ScrollWheelEvent, Stateful, Window, div, prelude::*,
     px, rems, uniform_list,
 };
-use gpui_component::{
-    ActiveTheme as _, Icon, IconName,
-    input::{Copy, Input, Paste},
-};
+use gpui_component::{ActiveTheme as _, Icon, IconName, input::Input};
 use skie_podman::{
     Client,
     models::{Container, Image},
@@ -472,22 +469,12 @@ impl Skie {
         )
     }
 
-    /// The Terminal tab. Edit > Copy and Paste are handled here: the terminal takes the keys
-    /// itself, but it does not know the menu's actions, which come from gpui-component.
-    fn terminal_tab(&self) -> Div {
-        let Some(term) = &self.detail.terminal else {
-            return empty(
-                "Terminal unavailable",
-                "Start the container to open a shell inside it.",
-            );
+    /// The Terminal and Attach tabs.
+    fn terminal_tab(term: Option<&gpui::Entity<TerminalView>>, stopped: &'static str) -> Div {
+        let Some(term) = term else {
+            return empty("Terminal unavailable", stopped);
         };
-        let (copy, paste) = (term.clone(), term.clone());
-        div()
-            .flex_1()
-            .min_h_0()
-            .on_action(move |_: &Copy, _, cx| copy.update(cx, |t, cx| t.copy(cx)))
-            .on_action(move |_: &Paste, _, cx| paste.update(cx, TerminalView::paste))
-            .child(term.clone())
+        crate::ui::terminal(term)
     }
 
     /// Start, stop and the like, as far as they apply to the state the container is in.
@@ -594,7 +581,10 @@ impl Skie {
                 DetailTab::Kube,
                 DetailTab::Inspect,
                 DetailTab::Terminal,
+                DetailTab::Attach,
             ]
+            .into_iter()
+            .filter(|tab| *tab != DetailTab::Attach || self.detail.tty)
             .map(|t| {
                 let active = self.detail.tab == t;
                 let name = match t {
@@ -604,6 +594,7 @@ impl Skie {
                     DetailTab::Kube => "Kube",
                     DetailTab::Inspect => "Inspect",
                     DetailTab::Terminal => "Terminal",
+                    DetailTab::Attach => "Attach",
                 };
                 div()
                     .id(eid(format!("tab-{name}")))
@@ -678,7 +669,14 @@ impl Skie {
             }
             DetailTab::Logs => self.container_logs(cx),
             DetailTab::Processes => self.processes_tab(c.is_running()),
-            DetailTab::Terminal => self.terminal_tab(),
+            DetailTab::Terminal => Self::terminal_tab(
+                self.detail.terminal.as_ref(),
+                "Start the container to open a shell inside it.",
+            ),
+            DetailTab::Attach => Self::terminal_tab(
+                self.detail.attached.as_ref(),
+                "Start the container to attach to its main process.",
+            ),
             DetailTab::Kube => self.kube_panel(c.name(), cx),
             DetailTab::Inspect => Self::text_panel(
                 cx,

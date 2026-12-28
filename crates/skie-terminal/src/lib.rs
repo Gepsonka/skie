@@ -1,6 +1,7 @@
 //! Interactive container terminal for Skie.
 //!
-//! - [`session`]: a libpod `exec` session (create, hijacked start, resize) pumped by threads.
+//! - [`session`]: a libpod `exec` session (create, hijacked start, resize) or an attached main
+//!   process, pumped by threads.
 //! - [`emulator`]: VT/xterm emulation (`alacritty_terminal`) producing a grid of coloured cells.
 //! - [`keys`]: GPUI keystrokes → terminal bytes.
 //! - `view`: the GPUI view that ties them together and paints the grid.
@@ -21,4 +22,5 @@ pub const MONO_FONT: &str = if cfg!(target_os = "macos") {
 } else {
     "DejaVu Sans Mono"
 };
-pub use view::TerminalView;
+pub use session::Program;
+pub use view::{Source, TerminalView};

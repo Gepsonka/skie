@@ -53,7 +53,7 @@ The pages, with the keys that are not obvious from the bottom line:
 | Page            | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
 | Dashboard       | What there is, how busy it is and what it takes up; `P` removes what is not in use |
-| Containers      | Start, stop, restart, pause (`z`), kill (`K`), rename (`e`), a shell (`t`), open a port in the browser (`b`), health check (`H`), networks (`N` / `D`), save as an image (`c`), export (`E`), move into a pod (`a`) |
+| Containers      | Start, stop, restart, pause (`z`), kill (`K`), rename (`e`), a shell (`t`), attach to its main process (`T`), open a port in the browser (`b`), health check (`H`), networks (`N` / `D`), save as an image (`c`), export (`E`), move into a pod (`a`) |
 | Pods            | Create, start, stop, play Kubernetes YAML (`Y`), deploy to a cluster (`D`) |
 | Images          | Run, pull, search a registry (`f`), build (`b`), push (`u`), tag (`t`), save and load archives (`w` / `o`), import (`I`), load into the local cluster (`L`) |
 | Volumes, Networks, Secrets | Create, look at, remove                                         |
@@ -215,7 +215,8 @@ Inside a context: `[` / `]` cycle pods, deployments, jobs, cron jobs, services, 
 maps, secrets, volume claims, nodes and namespaces; `Enter` on a namespace selects it, on a pod or
 a job opens its logs, on anything else its description; `i` describes, `y` shows YAML (a secret's
 values are left out; `v` shows them), `N` chooses the namespace, `a` toggles all namespaces, `A`
-applies YAML from a file or your editor, `f` forwards a port to this computer (`F` lists the open
+applies YAML from a file or your editor, `t` opens a shell in a pod (in its default container),
+`f` forwards a port to this computer (`F` lists the open
 ones, which end with skie-tui), `d` (then `y`) deletes (never nodes, `default` or `kube-*`), `+` / `-`
 scale a deployment, `r` rolling-restarts it, `b` goes back to the contexts. Needs `kubectl` on
 `PATH`.

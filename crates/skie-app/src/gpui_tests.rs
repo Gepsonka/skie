@@ -1477,6 +1477,50 @@ fn kube_tab(
     wait_for_element(cx, vcx, wait_for);
 }
 
+// The stand-in kubectl is a shell script.
+#[cfg(unix)]
+#[gpui::test]
+async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::test_support::fake_kube::FakeKubectl;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("kubectl");
+    let script = "#!/bin/sh\necho \"$@\" | cut -c1-70\nread line\necho \"got $line\"\nexit 5\n";
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::new(FakeKubectl::default()));
+    vcx.update(|_, cx| cx.set_global(crate::kube::KubectlBinary(bin)));
+    wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
+    click(&mut vcx, "kube-open-pod-api-0");
+    wait_for_element(cx, &mut vcx, "kube-view-terminal");
+    click(&mut vcx, "kube-view-terminal");
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    let term = view
+        .read_with(&vcx, |v, _| v.pod_shell())
+        .expect("a pod gets a terminal");
+    let shows = |cx: &mut TestAppContext, text: &str| {
+        cx.read_entity(&term, |t, _| t.screen_text().contains(text))
+    };
+    wait_until(cx, "kubectl to start", |cx| {
+        shows(
+            cx,
+            "--context=test-ctx --namespace=web exec -i -t api-0 -- sh",
+        )
+    });
+    vcx.simulate_keystrokes("h i enter");
+    wait_until(cx, "the answer", |cx| shows(cx, "got hi"));
+    wait_until(cx, "the end", |cx| shows(cx, "exit code 5"));
+
+    // It is still there after a look at something else, and gone after leaving the pod.
+    click(&mut vcx, "kube-view-logs");
+    click(&mut vcx, "kube-view-terminal");
+    assert_eq!(view.read_with(&vcx, |v, _| v.pod_shell()), Some(term));
+    click(&mut vcx, "kube-inspect-back");
+    assert!(view.read_with(&vcx, |v, _| v.pod_shell()).is_none());
+}
+
 #[gpui::test]
 async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
@@ -1801,11 +1845,10 @@ async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppConte
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // SAFETY: only this test reads the variable, before it starts any forward.
-    unsafe { std::env::set_var("SKIE_TEST_KUBECTL", &bin) };
 
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
     let (h, mut vcx) = kube_app(cx, kubectl);
+    vcx.update(|_, cx| cx.set_global(crate::kube::KubectlBinary(bin)));
     kube_tab(cx, &mut vcx, "Services", "kube-forward-web");
 
     click(&mut vcx, "kube-forward-web");
@@ -2333,6 +2376,48 @@ async fn the_terminal_tab_opens_a_shell_and_forwards_keystrokes(cx: &mut TestApp
     wait_until(cx, "the shell to receive the pasted text", |_| {
         fake.typed().contains("pasted-text")
     });
+}
+
+#[gpui::test]
+async fn attaching_talks_to_the_main_process_if_it_has_a_terminal(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (inspect, attach) = (
+        format!("/libpod/containers/{WEB}/json"),
+        format!("/libpod/containers/{WEB}/attach"),
+    );
+    fake.route("GET", &inspect, 200, r#"{"Config":{"Tty":false}}"#);
+    fake.hijack("POST", &attach, "main> ");
+    fake.route("POST", &format!("/libpod/containers/{WEB}/resize"), 200, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let inspected = |h: &Harness, cx: &mut VisualTestContext| {
+        h.skie.read_with(cx, |s, _| s.detail.inspect.is_some())
+    };
+
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_until(cx, "the details", |_| inspected(&h, &mut vcx));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("tab-Attach").is_none());
+
+    fake.route("GET", &inspect, 200, r#"{"Config":{"Tty":true}}"#);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_until(cx, "the details", |_| inspected(&h, &mut vcx));
+    vcx.run_until_parked();
+    click(&mut vcx, "tab-Attach");
+    let term = h
+        .skie
+        .read_with(&vcx, |s, _| s.detail.attached.clone())
+        .expect("a running container can be attached to");
+    wait_until(cx, "what the main process shows", |cx| {
+        cx.read_entity(&term, |t, _| t.screen_text().contains("main>"))
+    });
+    vcx.simulate_keystrokes("h i enter");
+    wait_until(cx, "the keys to arrive", |_| fake.typed().ends_with("hi\r"));
+
+    // Leaving the page must not type anything into the process, as it does into a shell.
+    drop(term);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(fake.typed(), "hi\r");
 }
 
 #[gpui::test]
