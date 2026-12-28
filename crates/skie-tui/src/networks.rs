@@ -81,6 +81,16 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageK
 fn own_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageKey {
     match key.code {
         KeyCode::Char('n') => PageKey::Form(FormKind::Network),
+        KeyCode::Char('e') => match list.selected(all) {
+            None => PageKey::Handled,
+            Some(network) if !network.dns_enabled => PageKey::Refused(format!(
+                "{} has DNS turned off, so it has no DNS servers",
+                network.name
+            )),
+            Some(network) => PageKey::Form(FormKind::NetworkDns {
+                network: Box::new(network.clone()),
+            }),
+        },
         KeyCode::Char('d') => {
             list.ask_remove(all);
             PageKey::Handled

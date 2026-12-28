@@ -9,7 +9,7 @@ use crate::{
     engine::Engine,
     fmt, forms,
     pages::{matches_filter, run},
-    resources::{ResTab, check, form_card, form_field},
+    resources::{ResTab, check, form_card, form_field, input},
     sort::{List, SortKey, sort_networks},
     theme,
     ui::{Kind, W, button, card, cell, eid, empty, kv, page, table, table_row, text_cell},
@@ -170,6 +170,22 @@ impl Skie {
             );
         };
         let key = format!("network:{}", n.name);
+        let busy = engine.is_busy(&key);
+        // Without DNS the servers would never be asked.
+        let dns = n.dns_enabled.then(|| {
+            let servers = n.network_dns_servers.join(", ");
+            button("nd-dns", "DNS servers…", Kind::Subtle, busy).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| {
+                    if this.res.dns_form.take().is_none() {
+                        let form = input(window, cx, "empty for the engine's own");
+                        let shown = servers.clone();
+                        form.update(cx, |s, cx| s.set_value(shown, window, cx));
+                        this.res.dns_form = Some(form);
+                    }
+                    cx.notify();
+                },
+            ))
+        });
         let net_name = n.name.clone();
         let delete = (!is_default(&n.name)).then(|| {
             button("nd-delete", "Delete", Kind::Danger, engine.is_busy(&key)).on_click(cx.listener(
@@ -234,6 +250,16 @@ impl Skie {
                             },
                         ))
                         .child(kv("DNS", yes_no(n.dns_enabled)))
+                        .children(n.dns_enabled.then(|| {
+                            kv(
+                                "DNS servers",
+                                if n.network_dns_servers.is_empty() {
+                                    "The engine's own".to_owned()
+                                } else {
+                                    n.network_dns_servers.join(", ")
+                                },
+                            )
+                        }))
                         .child(kv("IPv6", yes_no(n.ipv6_enabled)))
                         .child(kv("Internal", yes_no(n.internal)))
                         .child(kv("Created", fmt::date(&n.created))),
@@ -243,16 +269,78 @@ impl Skie {
         page(
             &n.name,
             Some(format!("{} network", n.driver)),
-            div().flex().gap_2().child(back).children(delete),
+            div()
+                .flex()
+                .gap_2()
+                .child(back)
+                .children(dns)
+                .children(delete),
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
                 .gap_3()
+                .children(self.dns_bar(n, busy, cx))
                 .child(tabs)
                 .child(body),
         )
+    }
+
+    /// The question for the network's DNS servers, while it is open.
+    fn dns_bar(&self, network: &Network, busy: bool, cx: &Context<'_, Self>) -> Option<Div> {
+        let form = self.res.dns_form.as_ref()?;
+        let network = network.clone();
+        Some(
+            card()
+                .flex_none()
+                .child(form_field(
+                    "DNS servers",
+                    "Addresses, separated by commas. Names outside the network are looked up there. Running containers use new servers at once; if you remove all, they go back to the engine's own when one of them restarts.",
+                    form,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("nd-dns-go", "Apply", Kind::Primary, busy).on_click(
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.submit_dns(network.clone(), window, cx);
+                            }),
+                        ))
+                        .child(
+                            button("nd-dns-cancel", "Cancel", Kind::Subtle, false).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.res.dns_form = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
+    }
+
+    fn submit_dns(&self, network: Network, window: &Window, cx: &mut Context<'_, Self>) {
+        let Some(form) = &self.res.dns_form else {
+            return;
+        };
+        let servers = match forms::parse_dns(form.read(cx).value().trim()) {
+            Ok(servers) => servers,
+            Err(e) => return self.toast_error(e, cx),
+        };
+        let route = self.route.clone();
+        self.res_op(
+            format!("network:{}", network.name),
+            window,
+            cx,
+            move |c| c.set_network_dns(&network, &servers),
+            move |this, (), _, cx| {
+                if this.route == route {
+                    this.res.dns_form = None;
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub fn network_create(&self, cx: &Context<'_, Self>) -> Div {
@@ -316,6 +404,11 @@ impl Skie {
                     &form.gateway,
                 ))
                 .child(form_field(
+                    "DNS servers",
+                    "Where names outside the network are looked up. Empty for the engine's own.",
+                    &form.dns_servers,
+                ))
+                .child(form_field(
                     "Labels",
                     "Comma-separated key=value pairs.",
                     &form.labels,
@@ -369,10 +462,15 @@ impl Skie {
                     return Err(format!("“{gateway}” is not a valid gateway address"));
                 }
             }
+            let dns_servers = forms::parse_dns(&read(&form.dns_servers))?;
+            if !dns_servers.is_empty() && !form.dns {
+                return Err("DNS servers need DNS to be on".to_owned());
+            }
             forms::parse_env(&read(&form.labels))
+                .map(|labels| (labels, dns_servers))
                 .map_err(|_err| "Invalid label (expected key=value, comma-separated)".to_owned())
         })();
-        let labels = match checked {
+        let (labels, dns_servers) = match checked {
             Ok(l) => l,
             Err(msg) => {
                 self.toast_error(msg, cx);
@@ -385,6 +483,7 @@ impl Skie {
             subnet,
             gateway,
             dns_enabled: form.dns,
+            dns_servers,
             internal: form.internal,
             ipv6_enabled: form.ipv6,
             labels,

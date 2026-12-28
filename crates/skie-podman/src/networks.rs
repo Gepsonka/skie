@@ -1,11 +1,13 @@
 //! Network creation, inspection, pruning, and usage lookup.
 
+use std::net::IpAddr;
+
 use serde_json::{Map, Value, json};
 
 use crate::{
     Client,
     client::url_encode,
-    error::Result,
+    error::{Error, Result},
     models::{Container, Network},
     prune::Prune,
 };
@@ -21,6 +23,9 @@ pub struct NetworkSpec {
     /// Only meaningful together with `subnet`.
     pub gateway: String,
     pub dns_enabled: bool,
+    /// Where names outside the network are looked up; empty for what the engine uses. Needs
+    /// `dns_enabled`.
+    pub dns_servers: Vec<IpAddr>,
     pub internal: bool,
     pub ipv6_enabled: bool,
     pub labels: Vec<(String, String)>,
@@ -43,6 +48,9 @@ impl NetworkSpec {
             m.insert("subnets".into(), json!([Value::Object(s)]));
         }
         m.insert("dns_enabled".into(), json!(self.dns_enabled));
+        if !self.dns_servers.is_empty() {
+            m.insert("network_dns_servers".into(), json!(self.dns_servers));
+        }
         if self.internal {
             m.insert("internal".into(), json!(true));
         }
@@ -79,6 +87,42 @@ impl Client {
         let body = serde_json::to_vec(&spec.to_json())?;
         let resp = self.send("POST", "/libpod/networks/create", Some(&body))?;
         Ok(serde_json::from_slice(&resp.body)?)
+    }
+
+    /// Makes `servers` the ones that names outside `network` are looked up at; none for what the
+    /// engine uses. Its running containers use new servers at once, but keep the old ones after
+    /// all were removed, until any container on the network is started again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the network has no DNS (Podman would accept the servers and never ask
+    /// them), the Podman socket cannot be reached, or Podman answers with a non-2xx status.
+    pub fn set_network_dns(&self, network: &Network, servers: &[IpAddr]) -> Result<()> {
+        if !network.dns_enabled {
+            return Err(Error::Invalid(format!(
+                "{} has DNS turned off, which can only be chosen when a network is created",
+                network.name
+            )));
+        }
+        let before: Vec<IpAddr> = network
+            .network_dns_servers
+            .iter()
+            .filter_map(|server| server.parse().ok())
+            .collect();
+        let missing = |from: &[IpAddr], of: &[IpAddr]| -> Vec<IpAddr> {
+            of.iter().filter(|s| !from.contains(s)).copied().collect()
+        };
+        let (add, remove) = (missing(&before, servers), missing(servers, &before));
+        if add.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        let body = json!({ "adddnsservers": add, "removednsservers": remove });
+        self.send(
+            "POST",
+            &format!("/libpod/networks/{}/update", url_encode(&network.name)),
+            Some(&serde_json::to_vec(&body)?),
+        )
+        .map(drop)
     }
 
     /// Pretty-printed `podman network inspect` JSON.
@@ -142,9 +186,9 @@ pub fn is_cidr(s: &str) -> bool {
     let Ok(prefix) = prefix.parse::<u8>() else {
         return false;
     };
-    match addr.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(_)) => prefix <= 32,
-        Ok(std::net::IpAddr::V6(_)) => prefix <= 128,
+    match addr.parse::<IpAddr>() {
+        Ok(IpAddr::V4(_)) => prefix <= 32,
+        Ok(IpAddr::V6(_)) => prefix <= 128,
         Err(_) => false,
     }
 }
@@ -162,6 +206,7 @@ mod tests {
             subnet: "10.89.0.0/24".into(),
             gateway: "10.89.0.1".into(),
             dns_enabled: true,
+            dns_servers: vec!["9.9.9.9".parse().unwrap()],
             internal: false,
             ipv6_enabled: false,
             labels: vec![("a".into(), "b".into())],
@@ -171,6 +216,7 @@ mod tests {
         assert_eq!(v["subnets"][0]["subnet"], "10.89.0.0/24");
         assert_eq!(v["subnets"][0]["gateway"], "10.89.0.1");
         assert_eq!(v["dns_enabled"], true);
+        assert_eq!(v["network_dns_servers"], json!(["9.9.9.9"]));
         assert!(v.get("internal").is_none() && v.get("ipv6_enabled").is_none());
         assert_eq!(v["labels"]["a"], "b");
 
@@ -201,6 +247,38 @@ mod tests {
         assert!(
             server.join().unwrap()[0].starts_with("POST /v5.0.0/libpod/networks/create HTTP/1.1")
         );
+    }
+
+    #[test]
+    fn only_changed_dns_servers_are_sent() {
+        let (client, server) = serve("net-dns", vec![ok("")]);
+        let mut network = Network {
+            name: "n".into(),
+            dns_enabled: true,
+            network_dns_servers: vec!["1.1.1.1".into(), "2606:4700:4700::1111".into()],
+            ..Default::default()
+        };
+        let servers = |all: &[&str]| -> Vec<IpAddr> {
+            all.iter().map(|server| server.parse().unwrap()).collect()
+        };
+        let same = servers(&["2606:4700:4700:0::1111", "1.1.1.1"]);
+        client.set_network_dns(&network, &same).unwrap();
+        let other = servers(&["1.1.1.1", "9.9.9.9"]);
+        client.set_network_dns(&network, &other).unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1, "nothing is sent for no change");
+        assert!(requests[0].starts_with("POST /v5.0.0/libpod/networks/n/update "));
+        assert!(
+            requests[0].ends_with(
+                r#"{"adddnsservers":["9.9.9.9"],"removednsservers":["2606:4700:4700::1111"]}"#
+            ),
+            "{}",
+            requests[0]
+        );
+        // Like the default network: Podman would take them and never use them.
+        network.dns_enabled = false;
+        let refused = client.set_network_dns(&network, &other).unwrap_err();
+        assert!(refused.to_string().contains("DNS turned off"));
     }
 
     #[test]

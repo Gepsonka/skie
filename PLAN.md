@@ -87,6 +87,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Pause, resume and kill containers (container page and palette); start, stop and restart work on paused ones
 - [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
+- [x] Change a network's DNS servers, and choose them when it is created (`networks.rs`)
 - [x] CLI Tools page: install, update and remove Skie's own `docker-compose` and `kubectl`, checked against their published SHA-256 (`tools.rs`)
 - [x] Change a container's memory and CPU limits and restart policy (`limits.rs`)
 - [x] Copy files and folders between this computer and a container (`files.rs`)

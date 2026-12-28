@@ -4066,3 +4066,45 @@ async fn a_tool_that_is_not_what_was_published_is_not_installed(cx: &mut TestApp
     );
     assert!(!kubectl(&h, cx).is_own());
 }
+
+#[gpui::test]
+async fn a_network_s_dns_servers_can_be_changed(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let networks = r#"[
+        {"name":"podman","id":"1","driver":"bridge","dns_enabled":false},
+        {"name":"app","id":"2","driver":"bridge","dns_enabled":true,"network_dns_servers":["1.1.1.1"]}
+    ]"#;
+    fake.route("GET", "/libpod/networks/json", 200, networks);
+    fake.route("POST", "/libpod/networks/app/update", 204, "");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Network("podman".into()));
+    wait_for_element(cx, &mut vcx, "back-networks");
+    assert!(vcx.debug_bounds("nd-dns").is_none(), "it has no DNS");
+
+    go(&h, &mut vcx, Route::Network("app".into()));
+    wait_for_element(cx, &mut vcx, "nd-dns");
+    click(&mut vcx, "nd-dns");
+    wait_for_element(cx, &mut vcx, "nd-dns-go");
+    let type_in = |vcx: &mut VisualTestContext, text: &'static str| {
+        h.skie.update_in(vcx, |s, window, cx| {
+            let form = s.res.dns_form.clone().unwrap();
+            let shown = form.read(cx).value().to_string();
+            form.update(cx, |i, cx| i.set_value(text, window, cx));
+            shown
+        })
+    };
+    assert_eq!(type_in(&mut vcx, "dns.example"), "1.1.1.1");
+    click(&mut vcx, "nd-dns-go");
+    let error = h.engine.read_with(&vcx, |e, _| e.last_error.clone());
+    assert!(error.is_some_and(|e| e.contains("dns.example")));
+
+    type_in(&mut vcx, "1.1.1.1, 9.9.9.9");
+    click(&mut vcx, "nd-dns-go");
+    wait_until(cx, "the question to close", |cx| {
+        h.skie.read_with(cx, |s, _| s.res.dns_form.is_none())
+    });
+    assert_eq!(
+        fake.body_of("POST /libpod/networks/app/update").as_deref(),
+        Some(r#"{"adddnsservers":["9.9.9.9"],"removednsservers":[]}"#)
+    );
+}

@@ -2,11 +2,13 @@
 //! own, reports its progress and ends with one line about how it went.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use skie_extensions::RegistryLogins;
 use skie_kube::{Kubectl, Target};
 use skie_podman::compose::{self, ComposeAction, ComposeProject};
+use skie_podman::models::Network;
 use skie_podman::registry::{Credentials, RegistryAuth};
 use skie_podman::tools::{Tool, Toolbox};
 use skie_podman::{
@@ -211,6 +213,13 @@ pub enum Op {
         /// Its name.
         name: String,
     },
+    /// Change where a network looks names up.
+    NetworkDns {
+        /// The network as it is.
+        network: Box<Network>,
+        /// Its DNS servers from now on; none for the engine's own.
+        servers: Vec<IpAddr>,
+    },
     /// Something about a compose project.
     Project {
         /// What to do.
@@ -314,6 +323,9 @@ impl Op {
             }
             Self::CreateSecret { name, .. } => format!("Saving secret {name}"),
             Self::RemoveSecret { name } => format!("Removing secret {name}"),
+            Self::NetworkDns { network, .. } => {
+                format!("Changing the DNS servers of {}", network.name)
+            }
             Self::Project { op, project } => {
                 let doing = match op {
                     ProjectOp::Start => "Starting",
@@ -402,6 +414,7 @@ impl Op {
             | Self::RestartPod { .. }
             | Self::CreateSecret { .. }
             | Self::RemoveSecret { .. }
+            | Self::NetworkDns { .. }
             | Self::Login { .. }
             | Self::Logout { .. }
             | Self::RemoveTool(_) => false,
@@ -554,6 +567,24 @@ impl Op {
                 .remove_secret(&name)
                 .map(|()| format!("Removed secret {name}"))
                 .map_err(|error| format!("Could not remove secret {name}: {error}")),
+            Self::NetworkDns { network, servers } => engine()?
+                .set_network_dns(&network, &servers)
+                .map(|()| {
+                    if servers.is_empty() {
+                        format!(
+                            "{} uses the engine's DNS servers once one of its containers restarts",
+                            network.name
+                        )
+                    } else {
+                        format!("Changed the DNS servers of {}", network.name)
+                    }
+                })
+                .map_err(|error| {
+                    format!(
+                        "Could not change the DNS servers of {}: {error}",
+                        network.name
+                    )
+                }),
             Self::Project { op, project } => compose_project(engine()?, op, &project),
             Self::Login {
                 registry,

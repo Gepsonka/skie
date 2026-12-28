@@ -57,6 +57,7 @@ pub struct NetworkForm {
     pub subnet: Entity<InputState>,
     pub gateway: Entity<InputState>,
     pub labels: Entity<InputState>,
+    pub dns_servers: Entity<InputState>,
     pub dns: bool,
     pub internal: bool,
     pub ipv6: bool,
@@ -71,6 +72,8 @@ pub struct Resources {
     /// The archive picked to be unpacked into the volume being viewed, until it is confirmed.
     pub volume_import: Option<PathBuf>,
     pub network_form: Option<NetworkForm>,
+    /// The DNS servers of the open network, while they are being changed.
+    pub dns_form: Option<Entity<InputState>>,
     pub import_form: Option<ImportForm>,
     pub secret_form: Option<SecretForm>,
     pub name_form: Option<NameForm>,
@@ -198,6 +201,7 @@ impl Skie {
                     subnet: input(window, cx, "optional, e.g. 10.89.0.0/24"),
                     gateway: input(window, cx, "optional, e.g. 10.89.0.1"),
                     labels: input(window, cx, "key=value, another=value"),
+                    dns_servers: input(window, cx, "optional, e.g. 1.1.1.1, 9.9.9.9"),
                     dns: true,
                     internal: false,
                     ipv6: false,

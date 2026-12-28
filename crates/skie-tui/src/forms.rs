@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use skie_extensions::{ConfigKind, parse_setting};
 use skie_kube::KubeContext;
 use skie_podman::machine::{MachineResources, MachineSpec};
+use skie_podman::models::Network;
 use skie_podman::registry::SearchRegistry;
 use skie_podman::{
     BuildSpec, Credentials, Limits, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions,
@@ -39,6 +40,11 @@ pub enum FormKind {
     Volume,
     /// Create a network.
     Network,
+    /// Change the DNS servers of a network.
+    NetworkDns {
+        /// The network as it is.
+        network: Box<Network>,
+    },
     /// Add or edit a saved SSH Podman engine.
     Connection { existing: Option<SshConnection> },
     /// The password or passphrase the SSH engine in use asked for.
@@ -282,9 +288,18 @@ pub fn new_form(kind: &FormKind) -> Form {
                 Field::text("subnet", "Subnet", "10.89.0.0/24"),
                 Field::text("gateway", "Gateway", "needs a subnet"),
                 Field::toggle("dns", "DNS between containers", true),
+                Field::text("servers", "DNS servers", "empty for the engine's own"),
                 Field::toggle("internal", "Internal (no outside access)", false),
                 Field::toggle("ipv6", "IPv6", false),
                 Field::text("labels", "Labels", "key=value, other=value"),
+            ],
+        ),
+        FormKind::NetworkDns { network } => Form::new(
+            &format!("DNS servers of {}", network.name),
+            "Apply",
+            vec![
+                Field::text("servers", "DNS servers", "empty for the engine's own")
+                    .with_text(&network.network_dns_servers.join(", ")),
             ],
         ),
         FormKind::Connection { existing } => connection_form(existing.as_ref()),
@@ -817,6 +832,10 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             labels: parse_pairs(form.text("labels"), "Labels")?,
         })),
         FormKind::Network => build_network(form).map(Command::CreateNetwork),
+        FormKind::NetworkDns { network } => Ok(Command::Op(Op::NetworkDns {
+            network: network.clone(),
+            servers: input::parse_dns(form.text("servers"))?,
+        })),
         FormKind::Connection { existing } => build_connection(existing.as_ref(), form),
         FormKind::RemoteSecret { label, .. } => {
             // As typed: a password may start or end with a space.
@@ -1365,12 +1384,17 @@ fn build_network(form: &Form) -> Result<NetworkSpec, String> {
     if !gateway.is_empty() && subnet.is_empty() {
         return Err("A gateway needs a subnet".to_owned());
     }
+    let dns_servers = input::parse_dns(form.text("servers"))?;
+    if !dns_servers.is_empty() && !form.is_on("dns") {
+        return Err("DNS servers need DNS between containers".to_owned());
+    }
     Ok(NetworkSpec {
         name: name.to_owned(),
         driver: form.text("driver").to_owned(),
         subnet: subnet.to_owned(),
         gateway: gateway.to_owned(),
         dns_enabled: form.is_on("dns"),
+        dns_servers,
         internal: form.is_on("internal"),
         ipv6_enabled: form.is_on("ipv6"),
         labels: parse_pairs(form.text("labels"), "Labels")?,
@@ -1821,6 +1845,38 @@ mod tests {
         };
         assert_eq!(spec.name, "pgdata", "name");
         assert_eq!(spec.labels, [("app".to_owned(), "db".to_owned())], "labels");
+    }
+
+    #[test]
+    fn a_network_s_dns_servers_are_changed_from_what_they_are() {
+        let network = skie_podman::models::Network {
+            name: "app".to_owned(),
+            dns_enabled: true,
+            network_dns_servers: vec!["1.1.1.1".to_owned(), "9.9.9.9".to_owned()],
+            ..Default::default()
+        };
+        let kind = FormKind::NetworkDns {
+            network: Box::new(network),
+        };
+        let mut form = new_form(&kind);
+        assert_eq!(form.text("servers"), "1.1.1.1, 9.9.9.9");
+        let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        form.handle_key(clear);
+        fill(&mut form, "servers", "dns.example");
+        assert!(build(&kind, &form).is_err(), "a name is not an address");
+        form.handle_key(clear);
+        assert!(matches!(
+            build(&kind, &form),
+            Ok(Command::Op(Op::NetworkDns { servers, .. })) if servers.is_empty()
+        ));
+
+        let mut form = new_form(&FormKind::Network);
+        fill(&mut form, "name", "app");
+        fill(&mut form, "servers", "9.9.9.9");
+        let Ok(Command::CreateNetwork(spec)) = build(&FormKind::Network, &form) else {
+            panic!("expected a create command");
+        };
+        assert_eq!(spec.dns_servers.len(), 1);
     }
 
     #[test]
