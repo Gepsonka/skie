@@ -11,8 +11,8 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use serde_json::Value;
 use skie_extensions::{
-    ConfigField, ConfigKind, ExtState, ExtensionInfo, Kind as ExtKind, Level, parse_setting,
-    setting_text,
+    ConfigField, ConfigKind, ExtState, ExtensionInfo, Kind as ExtKind, Level, SignIn,
+    parse_setting, setting_text,
 };
 
 use crate::{
@@ -52,6 +52,15 @@ impl ExtUi {
             confirm_uninstall: None,
             subs: vec![sub],
         }
+    }
+}
+
+/// What an account may be used for, in the provider's own words.
+fn scopes_note(scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        String::new()
+    } else {
+        format!("For {}", scopes.join(", "))
     }
 }
 
@@ -385,10 +394,95 @@ impl Skie {
                 (!x.commands.is_empty() && enabled)
                     .then(|| Self::section("Commands").gap_2().children(commands)),
             )
+            .children((!x.sign_ins.is_empty() && x.is_active()).then(|| {
+                Self::section("Accounts")
+                    .gap_3()
+                    .children(x.sign_ins.iter().map(|s| Self::sign_in_rows(s, cx)))
+            }))
             .children((!settings.is_empty()).then(|| {
                 Self::section("Settings")
                     .gap_3()
                     .children(settings.into_iter().map(|f| self.setting_row(f, cx)))
+            }))
+    }
+
+    /// Who is signed in to a service, and which extensions wait for someone to be.
+    fn sign_in_rows(sign_in: &SignIn, cx: &Context<'_, Self>) -> Div {
+        let row = |title: String, note: String| {
+            div().flex().items_center().justify_between().gap_3().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().child(title))
+                    .children(
+                        (!note.is_empty())
+                            .then(|| div().text_xs().text_color(theme::text_faint()).child(note)),
+                    ),
+            )
+        };
+        let (provider, label) = (&sign_in.provider, &sign_in.label);
+        let accounts = sign_in.accounts.iter().map(|account| {
+            let sign_out = sign_in.can_sign_out.then(|| {
+                let (provider, label, account) = (provider.clone(), label.clone(), account.clone());
+                button(
+                    format!("ext-signout-{provider}-{}", account.session),
+                    "Sign out",
+                    Kind::Subtle,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let (provider, label, account) =
+                        (provider.clone(), label.clone(), account.clone());
+                    this.extensions
+                        .update(cx, |e, cx| e.sign_out(provider, label, account, cx));
+                }))
+            });
+            row(
+                format!("{} · {label}", account.label),
+                scopes_note(&account.scopes),
+            )
+            .children(sign_out)
+        });
+        let wanted = sign_in.wanted.iter().enumerate().map(|(i, wanted)| {
+            let (provider, label, scopes) =
+                (provider.clone(), label.clone(), wanted.scopes.clone());
+            row(
+                format!("{} wants you to sign in to {label}", wanted.extension),
+                scopes_note(&wanted.scopes),
+            )
+            .child(
+                button(
+                    format!("ext-signin-{provider}-{i}"),
+                    "Sign in",
+                    Kind::Primary,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let (provider, label, scopes) =
+                        (provider.clone(), label.clone(), scopes.clone());
+                    this.extensions
+                        .update(cx, |e, cx| e.sign_in(provider, label, scopes, cx));
+                })),
+            )
+        });
+        let nobody = sign_in.accounts.is_empty() && sign_in.wanted.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(accounts)
+            .children(wanted)
+            .children(sign_in.problem.as_ref().map(|problem| {
+                div()
+                    .text_xs()
+                    .text_color(theme::red())
+                    .child(format!("{label}: {problem}"))
+            }))
+            .children((nobody && sign_in.problem.is_none()).then(|| {
+                div()
+                    .text_color(theme::text_dim())
+                    .child(format!("Nobody is signed in to {label}."))
             }))
     }
 

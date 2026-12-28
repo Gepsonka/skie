@@ -31,6 +31,60 @@ impl RegistryLogins {
     }
 }
 
+/// An account someone is signed in with through an extension. Its token stays with the extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// What the provider knows the session by.
+    pub session: String,
+    /// Whose it is.
+    pub label: String,
+    /// What the session may be used for.
+    pub scopes: Vec<String>,
+}
+
+impl Account {
+    /// Reads a provider's session, leaving its token out.
+    fn of(session: &Value) -> Option<Self> {
+        let id = string(session, "id")?.to_owned();
+        let account = session.get("account");
+        let label = ["label", "id"]
+            .into_iter()
+            .filter_map(|key| string(account?, key))
+            .find(|text| !text.is_empty())
+            .unwrap_or(&id)
+            .to_owned();
+        Some(Self {
+            session: id,
+            label,
+            scopes: strings(session.get("scopes")),
+        })
+    }
+}
+
+/// Another extension that wants to use an account nobody has signed in with yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// The extension's display name.
+    pub extension: String,
+    /// What it wants to use the account for.
+    pub scopes: Vec<String>,
+}
+
+/// A service that an extension signs in to, and who is signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignIn {
+    /// What [`sign_in`](crate::ExtensionHost::sign_in) knows it by.
+    pub provider: String,
+    pub label: String,
+    /// Whether the extension can end a session.
+    pub can_sign_out: bool,
+    pub accounts: Vec<Account>,
+    /// Who waits for a sign-in.
+    pub wanted: Vec<Wanted>,
+    /// Why the accounts could not be read.
+    pub problem: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
     Authentication,
@@ -44,6 +98,8 @@ pub struct ProviderRegistration {
     pub(crate) label: String,
     pub(crate) kind: ProviderKind,
     pub(crate) generation: u64,
+    /// Whether it can end a session; only of authentication providers.
+    pub(crate) can_sign_out: bool,
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +162,16 @@ pub enum RequestKind {
     CreateRegistry {
         options: Value,
     },
+    /// Who is signed in, to show it.
+    ReadAccounts,
+    /// The user signs in.
+    SignIn {
+        scopes: Vec<String>,
+    },
+    /// The user ends a session.
+    SignOut {
+        session: String,
+    },
 }
 
 pub struct ServiceRequest {
@@ -131,6 +197,9 @@ pub enum Work {
     AuthenticationChanged {
         provider: ProviderRegistration,
     },
+    ReadAccounts {
+        provider: ProviderRegistration,
+    },
     RegistryChanged {
         kind: RegistryChangeKind,
         registry: Value,
@@ -142,11 +211,22 @@ struct RegistryRecord {
     value: Value,
 }
 
+/// A session an extension asked for and did not get.
+struct WantedRecord {
+    /// The id of the extension that asked.
+    caller: String,
+    provider: String,
+    scopes: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Services {
     auth_providers: HashMap<String, ProviderRegistration>,
     registry_providers: HashMap<String, ProviderRegistration>,
     registries: Vec<RegistryRecord>,
+    /// Who is signed in, by authentication provider, or why that is not known.
+    accounts: HashMap<String, Result<Vec<Account>, String>>,
+    wanted: Vec<WantedRecord>,
     next_id: u64,
     work: VecDeque<Work>,
 }
@@ -194,7 +274,113 @@ impl Services {
         names
     }
 
-    fn id(&mut self) -> u64 {
+    /// What `owner` signs in to, sorted. The extensions that want an account are still ids.
+    pub(crate) fn sign_ins_of(&self, owner: &str) -> Vec<SignIn> {
+        let mut found: Vec<SignIn> = self
+            .auth_providers
+            .values()
+            .filter(|provider| provider.owner == owner)
+            .map(|provider| {
+                let (accounts, problem) = match self.accounts.get(&provider.id) {
+                    Some(Ok(accounts)) => (accounts.clone(), None),
+                    Some(Err(error)) => (Vec::new(), Some(error.clone())),
+                    None => (Vec::new(), None),
+                };
+                SignIn {
+                    provider: provider.id.clone(),
+                    label: provider.label.clone(),
+                    can_sign_out: provider.can_sign_out,
+                    accounts,
+                    wanted: self
+                        .wanted
+                        .iter()
+                        .filter(|record| record.provider == provider.id)
+                        .map(|record| Wanted {
+                            extension: record.caller.clone(),
+                            scopes: record.scopes.clone(),
+                        })
+                        .collect(),
+                    problem,
+                }
+            })
+            .collect();
+        found.sort_by(|a, b| a.label.cmp(&b.label).then(a.provider.cmp(&b.provider)));
+        found
+    }
+
+    /// Notes who is signed in, from what the provider answered. Returns whether that is news.
+    pub(crate) fn set_accounts(
+        &mut self,
+        provider: &ProviderRegistration,
+        sessions: Result<Value, String>,
+    ) -> bool {
+        if !self.provider_is_current(provider) {
+            return false;
+        }
+        let accounts = sessions.and_then(|sessions| match sessions {
+            Value::Array(sessions) => Ok(sessions.iter().filter_map(Account::of).collect()),
+            _ => Err("getSessions must return an array".to_owned()),
+        });
+        if self.accounts.get(&provider.id) == Some(&accounts) {
+            return false;
+        }
+        self.accounts.insert(provider.id.clone(), accounts);
+        true
+    }
+
+    /// Notes that `caller` wants a session there is none of. Returns whether that is news.
+    pub(crate) fn want(&mut self, caller: &str, provider: &str, scopes: &[String]) -> bool {
+        if self.wanted.iter().any(|record| {
+            record.caller == caller && record.provider == provider && record.scopes == scopes
+        }) {
+            return false;
+        }
+        self.wanted.push(WantedRecord {
+            caller: caller.to_owned(),
+            provider: provider.to_owned(),
+            scopes: scopes.to_vec(),
+        });
+        true
+    }
+
+    /// Notes that there is a session for `scopes` now. Returns whether anyone had wanted it.
+    pub(crate) fn got(&mut self, provider: &str, scopes: &[String]) -> bool {
+        let before = self.wanted.len();
+        self.wanted
+            .retain(|record| record.provider != provider || record.scopes != scopes);
+        self.wanted.len() != before
+    }
+
+    /// Asks an authentication provider something for the user, rather than for an extension.
+    pub(crate) fn request_account(
+        &mut self,
+        provider_id: &str,
+        kind: RequestKind,
+    ) -> Result<u64, String> {
+        let provider = self
+            .auth_providers
+            .get(provider_id)
+            .cloned()
+            .ok_or_else(|| format!("authentication provider {provider_id} is not registered"))?;
+        if matches!(kind, RequestKind::SignOut { .. }) && !provider.can_sign_out {
+            return Err(format!("{} cannot sign out", provider.label));
+        }
+        let id = self.id();
+        self.work.push_back(Work::Call(ServiceRequest {
+            id,
+            caller: RequestCaller::Native,
+            provider,
+            kind,
+        }));
+        Ok(id)
+    }
+
+    /// Has the accounts of `provider` read again.
+    pub(crate) fn read_accounts(&mut self, provider: ProviderRegistration) {
+        self.work.push_back(Work::ReadAccounts { provider });
+    }
+
+    pub(crate) fn id(&mut self) -> u64 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
     }
@@ -204,6 +390,7 @@ impl Services {
         owner: &str,
         id: String,
         label: String,
+        can_sign_out: bool,
     ) -> Result<(), String> {
         if self.auth_providers.contains_key(&id) {
             return Err(format!(
@@ -211,16 +398,16 @@ impl Services {
             ));
         }
         let generation = self.id();
-        self.auth_providers.insert(
-            id.clone(),
-            ProviderRegistration {
-                owner: owner.to_owned(),
-                id,
-                label,
-                kind: ProviderKind::Authentication,
-                generation,
-            },
-        );
+        let provider = ProviderRegistration {
+            owner: owner.to_owned(),
+            id: id.clone(),
+            label,
+            kind: ProviderKind::Authentication,
+            generation,
+            can_sign_out,
+        };
+        self.read_accounts(provider.clone());
+        self.auth_providers.insert(id, provider);
         Ok(())
     }
 
@@ -231,6 +418,8 @@ impl Services {
             .is_some_and(|provider| provider.owner == owner)
         {
             self.auth_providers.remove(id);
+            self.accounts.remove(id);
+            self.wanted.retain(|record| record.provider != id);
         }
     }
 
@@ -251,6 +440,7 @@ impl Services {
                 label: name,
                 kind: ProviderKind::Registry,
                 generation,
+                can_sign_out: false,
             },
         );
         Ok(())
@@ -399,6 +589,10 @@ impl Services {
     pub(crate) fn remove_owner(&mut self, owner: &str) {
         self.auth_providers
             .retain(|_, provider| provider.owner != owner);
+        let providers = &self.auth_providers;
+        self.accounts.retain(|id, _| providers.contains_key(id));
+        self.wanted
+            .retain(|record| record.caller != owner && providers.contains_key(&record.provider));
         self.registry_providers
             .retain(|_, provider| provider.owner != owner);
         let mut index = 0;
@@ -455,6 +649,15 @@ impl Services {
 
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
+}
+
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|text| text.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn same_string(left: &Value, right: &Value, key: &str) -> bool {

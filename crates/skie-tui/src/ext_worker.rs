@@ -65,6 +65,26 @@ pub enum ExtCommand {
         /// Its password or token.
         password: Hidden,
     },
+    /// Sign in to a service through the extension that knows how.
+    SignIn {
+        /// What the extension registered it as.
+        provider: String,
+        /// The service's name.
+        label: String,
+        /// What for.
+        scopes: Vec<String>,
+    },
+    /// End a session.
+    SignOut {
+        /// What the extension registered the service as.
+        provider: String,
+        /// The service's name.
+        label: String,
+        /// The session's id.
+        session: String,
+        /// Whose it is.
+        account: String,
+    },
     /// Start or stop what an extension provides.
     Provider {
         /// The extension's id.
@@ -91,6 +111,8 @@ impl ExtCommand {
             Self::Run { title, .. } => format!("Running {title}"),
             Self::SetConfig { key, .. } => format!("Saving {key}"),
             Self::LogIn { registry, .. } => format!("Logging in to {registry}"),
+            Self::SignIn { label, .. } => format!("Signing in to {label}"),
+            Self::SignOut { label, account, .. } => format!("Signing {account} out of {label}"),
             Self::Provider { name, start, .. } => {
                 format!("{} {name}", if *start { "Starting" } else { "Stopping" })
             }
@@ -107,6 +129,9 @@ impl ExtCommand {
             } => Some(format!("command {extension} {command}")),
             Self::SetConfig { key, .. } => Some(format!("setting {key}")),
             Self::LogIn { registry, .. } => Some(format!("login {registry}")),
+            Self::SignIn { provider, .. } | Self::SignOut { provider, .. } => {
+                Some(format!("sign-in {provider}"))
+            }
             Self::Provider {
                 extension,
                 provider,
@@ -185,6 +210,35 @@ impl ExtCommand {
                     .map(|()| format!("{provider} keeps the login for {}", login.registry))
                     .map_err(failed(format!("log in to {}", login.registry)))
             }
+            Self::SignIn {
+                provider,
+                label,
+                scopes,
+            } => host
+                .sign_in(&provider, &scopes)
+                .map(|done| {
+                    if done {
+                        format!("Signed in to {label}")
+                    } else {
+                        format!("{label} has not finished signing you in yet")
+                    }
+                })
+                .map_err(failed(format!("sign in to {label}"))),
+            Self::SignOut {
+                provider,
+                label,
+                session,
+                account,
+            } => host
+                .sign_out(&provider, &session)
+                .map(|done| {
+                    if done {
+                        format!("Signed {account} out of {label}")
+                    } else {
+                        format!("{label} has not finished signing {account} out yet")
+                    }
+                })
+                .map_err(failed(format!("sign {account} out of {label}"))),
             Self::Provider {
                 extension,
                 provider,

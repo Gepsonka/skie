@@ -28,5 +28,5 @@ pub use listing::{
 pub use manifest::{
     CommandContribution, ConfigProperty, ConfigSection, Kind, Manifest, MenuContribution,
 };
-pub use services::RegistryLogins;
+pub use services::{Account, RegistryLogins, SignIn, Wanted};
 pub use state::STATE_FILE;

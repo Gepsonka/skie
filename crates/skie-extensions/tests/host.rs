@@ -35,7 +35,7 @@ fn loads_and_activates_the_hello_extension() {
     assert_eq!(hello.id, "skie.hello");
     assert_eq!(hello.name, "Hello Extension");
     assert_eq!(hello.state, ExtState::Active);
-    assert_eq!(hello.commands.len(), 2);
+    assert_eq!(hello.commands.len(), 3);
     assert!(
         hello.commands.iter().all(|c| c.registered),
         "{:?}",

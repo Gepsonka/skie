@@ -1300,6 +1300,54 @@ async fn extensions_page_lists_an_extension_and_runs_its_command(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn an_account_an_extension_wants_is_signed_in_and_out(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Extensions));
+    let accounts = |cx: &gpui::App| {
+        let extensions = h.skie.read(cx).extensions.read(cx);
+        extensions
+            .list
+            .iter()
+            .flat_map(|x| x.sign_ins.clone())
+            .next()
+    };
+    let said = |cx: &gpui::App, text: &str| {
+        let extensions = h.skie.read(cx).extensions.read(cx);
+        extensions.notices.iter().any(|n| n.text.contains(text))
+    };
+
+    wait_until(cx, "the extension to load", |cx| {
+        cx.read(|cx| accounts(cx).is_some())
+    });
+    vcx.run_until_parked();
+    click(&mut vcx, "run-skie.hello-hello.whoami");
+    wait_until(cx, "the wish to sign in", |cx| {
+        cx.read(|cx| accounts(cx).is_some_and(|a| !a.wanted.is_empty()))
+    });
+
+    wait_for_element(cx, &mut vcx, "ext-signin-hello.accounts-0");
+    click(&mut vcx, "ext-signin-hello.accounts-0");
+    wait_until(cx, "the account", |cx| {
+        cx.read(|cx| {
+            said(cx, "Signed in to Hello Accounts")
+                && accounts(cx).is_some_and(|a| {
+                    a.wanted.is_empty() && a.accounts.iter().any(|account| account.label == "Ada")
+                })
+        })
+    });
+
+    wait_for_element(cx, &mut vcx, "ext-signout-hello.accounts-hello-1");
+    click(&mut vcx, "ext-signout-hello.accounts-hello-1");
+    wait_until(cx, "the account to go", |cx| {
+        cx.read(|cx| {
+            said(cx, "Signed Ada out of Hello Accounts")
+                && accounts(cx).is_some_and(|a| a.accounts.is_empty())
+        })
+    });
+}
+
+#[gpui::test]
 async fn clicking_an_extension_tray_item_runs_its_command(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);

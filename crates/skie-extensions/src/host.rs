@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -19,7 +19,8 @@ use crate::{
     install,
     manifest::{Kind, Manifest},
     services::{
-        ProviderKind, RegistryLogins, RequestCaller, RequestKind, ServiceRequest, Services, Work,
+        ProviderKind, ProviderRegistration, RegistryLogins, RequestCaller, RequestKind,
+        ServiceRequest, Services, SignIn, Work,
     },
     state::Store,
     when::{Context as WhenContext, When},
@@ -185,6 +186,8 @@ pub struct ExtensionInfo {
     /// What the extension can log in to a registry with (see
     /// [`log_in`](ExtensionHost::log_in)).
     pub registry_providers: Vec<String>,
+    /// What the extension signs in to, and who is signed in.
+    pub sign_ins: Vec<SignIn>,
     pub configuration: Vec<ConfigField>,
 }
 
@@ -232,6 +235,16 @@ enum Request {
         provider: String,
         options: Value,
         reply: Sender<Result<Value, String>>,
+    },
+    SignIn {
+        provider: String,
+        scopes: Vec<String>,
+        reply: Sender<Result<bool, String>>,
+    },
+    SignOut {
+        provider: String,
+        session: String,
+        reply: Sender<Result<bool, String>>,
     },
 }
 
@@ -323,6 +336,22 @@ impl ExtensionHost {
                             reply,
                         } => {
                             let _ = reply.send(state.create_registry(&provider, options));
+                        }
+                        Request::SignIn {
+                            provider,
+                            scopes,
+                            reply,
+                        } => {
+                            let kind = RequestKind::SignIn { scopes };
+                            let _ = reply.send(state.account_request(&provider, kind));
+                        }
+                        Request::SignOut {
+                            provider,
+                            session,
+                            reply,
+                        } => {
+                            let kind = RequestKind::SignOut { session };
+                            let _ = reply.send(state.account_request(&provider, kind));
                         }
                     }
                 }
@@ -505,6 +534,36 @@ impl ExtensionHost {
         self.create_registry(provider, options).map(drop)
     }
 
+    /// Signs in through an extension's authentication provider, for `scopes`. Returns whether
+    /// that is done: an extension may take its time, for example until the user has answered it.
+    /// A later failure arrives as a [`HostEvent::Message`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the provider is not registered or refuses, or the host thread has stopped.
+    pub fn sign_in(&self, provider: &str, scopes: &[String]) -> Result<bool, String> {
+        self.ask_result(|reply| Request::SignIn {
+            provider: provider.to_owned(),
+            scopes: scopes.to_vec(),
+            reply,
+        })
+    }
+
+    /// Ends a session of an extension's authentication provider. Returns whether that is done,
+    /// as [`sign_in`](Self::sign_in) does.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the provider is not registered, cannot end sessions or refuses to, or the host
+    /// thread has stopped.
+    pub fn sign_out(&self, provider: &str, session: &str) -> Result<bool, String> {
+        self.ask_result(|reply| Request::SignOut {
+            provider: provider.to_owned(),
+            session: session.to_owned(),
+            reply,
+        })
+    }
+
     /// The registry logins that extensions provide, for pulling and pushing.
     #[must_use]
     pub fn registry_logins(&self) -> RegistryLogins {
@@ -563,6 +622,8 @@ struct HostState {
     services: Arc<Mutex<Services>>,
     pending_requests: HashMap<u64, ServiceRequest>,
     native_results: HashMap<u64, Result<Value, String>>,
+    /// Requests of the user that an extension has not answered yet; nobody waits for them.
+    unanswered: HashSet<u64>,
     loaded: Vec<Loaded>,
 }
 
@@ -589,6 +650,7 @@ impl HostState {
             services,
             pending_requests: HashMap::new(),
             native_results: HashMap::new(),
+            unanswered: HashSet::new(),
             loaded: Vec::new(),
         }
     }
@@ -897,7 +959,9 @@ impl HostState {
                         Self::notify(ext, "authenticationChanged", &payload.to_string());
                     }
                 }
+                self.read_accounts(provider);
             }
+            Work::ReadAccounts { provider } => self.read_accounts(provider),
             Work::RegistryChanged { kind, registry } => {
                 let kind = match kind {
                     crate::services::RegistryChangeKind::Register => "register",
@@ -913,6 +977,26 @@ impl HostState {
                 self.changed();
             }
         }
+    }
+
+    /// Asks a provider who is signed in, unless that is being asked already: a provider that
+    /// reports a change whenever it is asked would keep the host busy for ever.
+    fn read_accounts(&mut self, provider: ProviderRegistration) {
+        let asking = self.pending_requests.values().any(|request| {
+            matches!(request.kind, RequestKind::ReadAccounts)
+                && request.provider.id == provider.id
+                && request.provider.generation == provider.generation
+        });
+        if asking {
+            return;
+        }
+        let id = lock(&self.services).id();
+        self.begin_request(ServiceRequest {
+            id,
+            caller: RequestCaller::Native,
+            provider,
+            kind: RequestKind::ReadAccounts,
+        });
     }
 
     fn begin_request(&mut self, request: ServiceRequest) {
@@ -951,6 +1035,12 @@ impl HostState {
                 )
             }
             RequestKind::CreateRegistry { options } => ("registryCreate", options.to_string()),
+            RequestKind::ReadAccounts => ("authenticationAccounts", "[]".to_owned()),
+            RequestKind::SignIn { scopes } => (
+                "authenticationCreateSession",
+                serde_json::to_string(scopes).map_err(|e| e.to_string())?,
+            ),
+            RequestKind::SignOut { session } => ("authenticationRemoveSession", session.clone()),
         };
         match &ext.code {
             Code::Js(context) => context.with(|ctx| {
@@ -962,15 +1052,20 @@ impl HostState {
                     .map_err(|e| describe(&ctx, &e))
             }),
             Code::Wasm(wasm) => match &request.kind {
-                RequestKind::GetSession { options, .. } => wasm
+                RequestKind::GetSession { .. }
+                | RequestKind::ReadAccounts
+                | RequestKind::SignIn { .. } => wasm
                     .borrow_mut()
                     .authentication_request(
                         request.id,
                         &request.provider.id,
                         &payload,
-                        options.force_new_session,
+                        method == "authenticationCreateSession",
                     )
                     .map_err(|error| error.to_string()),
+                RequestKind::SignOut { .. } => {
+                    Err(format!("{} cannot sign out", request.provider.label))
+                }
                 RequestKind::CreateRegistry { .. } => {
                     let result = wasm
                         .borrow_mut()
@@ -1026,12 +1121,28 @@ impl HostState {
                 };
                 self.begin_request(retry);
             }
-            Ok(None) => self.finish_request(request, Ok(Value::Null)),
+            Ok(None) => {
+                if let RequestCaller::Extension(caller) = &request.caller
+                    && !options.silent
+                    && lock(&self.services).want(caller, &request.provider.id, scopes)
+                {
+                    self.changed();
+                }
+                self.finish_request(request, Ok(Value::Null));
+            }
             Err(error) => self.finish_request(request, Err(error)),
         }
     }
 
     fn finish_request(&mut self, request: ServiceRequest, result: Result<Value, String>) {
+        if let (
+            RequestKind::GetSession { scopes, .. } | RequestKind::SignIn { scopes },
+            Ok(Value::Object(_)),
+        ) = (&request.kind, &result)
+            && lock(&self.services).got(&request.provider.id, scopes)
+        {
+            self.changed();
+        }
         match request.caller {
             RequestCaller::Extension(caller) => {
                 let Ok(ext) = self.active(&caller) else {
@@ -1043,14 +1154,42 @@ impl HostState {
                 };
                 Self::notify(ext, "completeRequest", &payload.to_string());
             }
-            RequestCaller::Native => {
-                let result = result.and_then(|registry| {
-                    lock(&self.services)
-                        .register_registry(&request.provider.owner, registry.clone())
-                        .map(|_| registry)
-                });
-                self.native_results.insert(request.id, result);
-            }
+            RequestCaller::Native => match request.kind {
+                RequestKind::CreateRegistry { .. } => {
+                    let result = result.and_then(|registry| {
+                        lock(&self.services)
+                            .register_registry(&request.provider.owner, registry.clone())
+                            .map(|_| registry)
+                    });
+                    self.native_results.insert(request.id, result);
+                }
+                RequestKind::ReadAccounts => {
+                    if lock(&self.services).set_accounts(&request.provider, result) {
+                        self.changed();
+                    }
+                }
+                RequestKind::GetSession { .. }
+                | RequestKind::SignIn { .. }
+                | RequestKind::SignOut { .. } => self.finish_account_request(request, result),
+            },
+        }
+    }
+
+    /// The user signed in or out, or could not. What the provider returned holds a token, so it
+    /// goes no further.
+    fn finish_account_request(&mut self, request: ServiceRequest, result: Result<Value, String>) {
+        let result = result.map(|_| Value::Null);
+        if !self.unanswered.remove(&request.id) {
+            self.native_results.insert(request.id, result.clone());
+        } else if let Err(text) = &result {
+            let _ = self.events.send(HostEvent::Message {
+                extension: request.provider.owner.clone(),
+                level: Level::Error,
+                text: text.clone(),
+            });
+        }
+        if result.is_ok() {
+            lock(&self.services).read_accounts(request.provider);
         }
     }
 
@@ -1125,6 +1264,17 @@ impl HostState {
             self.finish_request(request, Err(error.clone()));
         }
         self.native_results.remove(&id).unwrap_or(Err(error))
+    }
+
+    /// Signs the user in or out. Returns whether that is done, or still up to the extension.
+    fn account_request(&mut self, provider: &str, kind: RequestKind) -> Result<bool, String> {
+        let id = lock(&self.services).request_account(provider, kind)?;
+        self.pump();
+        if let Some(result) = self.native_results.remove(&id) {
+            return result.map(|_| true);
+        }
+        self.unanswered.insert(id);
+        Ok(false)
     }
 
     fn settle_unavailable_requests(&mut self) {
@@ -1299,7 +1449,13 @@ impl HostState {
                 let services = lock(&self.services);
                 let registry_logins = services.logins_of(&l.id());
                 let registry_providers = services.registry_providers_of(&l.id());
+                let mut sign_ins = services.sign_ins_of(&l.id());
                 drop(services);
+                for wanted in sign_ins.iter_mut().flat_map(|sign_in| &mut sign_in.wanted) {
+                    if let Ok(caller) = self.find(&wanted.extension) {
+                        caller.manifest.title().clone_into(&mut wanted.extension);
+                    }
+                }
                 ExtensionInfo {
                     id: l.id(),
                     name: l.manifest.title().to_owned(),
@@ -1314,6 +1470,7 @@ impl HostState {
                     registries: lock(&l.shared.registries).clone(),
                     registry_logins,
                     registry_providers,
+                    sign_ins,
                     configuration,
                 }
             })

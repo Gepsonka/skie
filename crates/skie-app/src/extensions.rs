@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, path::PathBuf, sync::mpsc::Receiver, time::Dura
 use gpui::{Context, Task};
 use serde_json::Value;
 use skie_extensions::{
-    EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, MenuInfo, ProviderInfo,
-    RegistryLogins, SuggestedRegistry, default_extensions_dir, when::Context as WhenContext,
+    Account, EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, MenuInfo,
+    ProviderInfo, RegistryLogins, SuggestedRegistry, default_extensions_dir,
+    when::Context as WhenContext,
 };
 
 #[derive(Clone, Debug)]
@@ -349,6 +350,57 @@ impl Extensions {
             },
             move |this, (), cx| {
                 this.notify(Level::Info, format!("Uninstalled {id}"));
+                this.refresh_list(cx);
+            },
+        );
+    }
+
+    /// Signs in to `label` through the extension that provides it.
+    pub fn sign_in(
+        &mut self,
+        provider: String,
+        label: String,
+        scopes: Vec<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.run(
+            format!("Could not sign in to {label}"),
+            None,
+            cx,
+            move |host| host.sign_in(&provider, &scopes),
+            move |this, done, cx| {
+                let text = if done {
+                    format!("Signed in to {label}")
+                } else {
+                    format!("{label} has not finished signing you in yet")
+                };
+                this.notify(Level::Info, text);
+                this.refresh_list(cx);
+            },
+        );
+    }
+
+    /// Ends the session of `account` with `label`.
+    pub fn sign_out(
+        &mut self,
+        provider: String,
+        label: String,
+        account: Account,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let who = account.label;
+        self.run(
+            format!("Could not sign {who} out of {label}"),
+            None,
+            cx,
+            move |host| host.sign_out(&provider, &account.session),
+            move |this, done, cx| {
+                let text = if done {
+                    format!("Signed {who} out of {label}")
+                } else {
+                    format!("{label} has not finished signing {who} out yet")
+                };
+                this.notify(Level::Info, text);
                 this.refresh_list(cx);
             },
         );

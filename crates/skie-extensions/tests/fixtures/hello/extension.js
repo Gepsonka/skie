@@ -28,6 +28,35 @@ async function activate(context) {
       },
     }),
   );
+  // Someone to sign in as, and a command that wants to know who that is. A real provider would ask
+  // its service, and keep the session.
+  let sessions = [];
+  const changes = new extensionApi.EventEmitter();
+  context.subscriptions.push(
+    extensionApi.authentication.registerAuthenticationProvider('hello.accounts', 'Hello Accounts', {
+      onDidChangeSessions: changes.event,
+      async getSessions(scopes) {
+        return sessions.filter((session) => !scopes || String(session.scopes) === String(scopes));
+      },
+      async createSession(scopes) {
+        const session = { id: 'hello-1', accessToken: 'hello-token', account: { id: 'ada', label: 'Ada' }, scopes };
+        sessions = [session];
+        changes.fire({ added: [session], removed: [], changed: [] });
+        return session;
+      },
+      async removeSession(id) {
+        const removed = sessions.filter((session) => session.id === id);
+        sessions = sessions.filter((session) => session.id !== id);
+        changes.fire({ added: [], removed, changed: [] });
+      },
+    }),
+    extensionApi.commands.registerCommand('hello.whoami', async () => {
+      const session = await extensionApi.authentication.getSession('hello.accounts', ['profile']);
+      extensionApi.window.showInformationMessage(
+        session ? 'You are ' + session.account.label : 'Sign in on the Extensions page first',
+      );
+    }),
+  );
   console.log('hello activated');
 }
 

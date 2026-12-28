@@ -105,8 +105,8 @@ the default unless you choose a startup engine with `D`.
 The Extensions page runs the same extensions as the desktop app, from the same folder
 (`~/.skie/extensions`, or `$SKIE_EXTENSIONS_DIR`); [docs/extensions.md](../../docs/extensions.md)
 says how to write one. `n` installs one from a folder and `p` from an image, `s` turns one off and on,
-`e` changes its settings, `x` runs one of its commands or starts and stops what it provides, and
-`Enter` shows everything about it, with what it printed.
+`e` changes its settings, `x` runs one of its commands, starts and stops what it provides, or signs
+you in and out of the accounts it keeps, and `Enter` shows everything about it, with what it printed.
 
 What extensions add to the desktop app is here too: entries for containers and images are in the `m`
 menu, commands (and items for the status bar and the tray) are in the `:` palette, providers and

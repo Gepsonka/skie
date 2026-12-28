@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use skie_extensions::when::menu_context;
 use skie_extensions::{
-    ConfigField, ConfigKind, ExtState, ExtensionInfo, HostEvent, Kind, Level, ProviderInfo,
+    ConfigField, ConfigKind, ExtState, ExtensionInfo, HostEvent, Kind, Level, ProviderInfo, SignIn,
     menu_items, providers, setting_text,
 };
 
@@ -310,6 +310,9 @@ impl Extensions {
                     )
                 }),
         );
+        for sign_in in &extension.sign_ins {
+            items.extend(accounts(sign_in, name));
+        }
         items
     }
 
@@ -457,6 +460,14 @@ impl Extensions {
                 }
             }
         }
+        if !extension.sign_ins.is_empty() {
+            text.heading("Accounts");
+            for sign_in in &extension.sign_ins {
+                for line in account_lines(sign_in) {
+                    text.line(&line);
+                }
+            }
+        }
         if !extension.registries.is_empty() {
             text.heading("Suggests registries");
             for registry in &extension.registries {
@@ -516,6 +527,77 @@ fn run(extension: String, command: String, title: String, note: String, args: Ve
             args,
         })),
     )
+}
+
+/// Signing in where another extension waits for it, and signing out.
+fn accounts(sign_in: &SignIn, extension: &str) -> Vec<Item> {
+    let (provider, label) = (&sign_in.provider, &sign_in.label);
+    let note = |parts: &[&str]| {
+        let parts: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+        parts.join(" · ")
+    };
+    let wanted = sign_in.wanted.iter().map(|wanted| {
+        Item::new(
+            format!("Sign in to {label}"),
+            note(&[
+                extension,
+                &format!("for {}", wanted.extension),
+                &wanted.scopes.join(", "),
+            ]),
+            Choice::Run(Command::Extension(ExtCommand::SignIn {
+                provider: provider.clone(),
+                label: label.clone(),
+                scopes: wanted.scopes.clone(),
+            })),
+        )
+    });
+    let signed_in = sign_in
+        .accounts
+        .iter()
+        .filter(|_| sign_in.can_sign_out)
+        .map(|account| {
+            Item::new(
+                format!("Sign {} out of {label}", account.label),
+                note(&[extension, &account.scopes.join(", ")]),
+                Choice::Run(Command::Extension(ExtCommand::SignOut {
+                    provider: provider.clone(),
+                    label: label.clone(),
+                    session: account.session.clone(),
+                    account: account.label.clone(),
+                })),
+            )
+        });
+    wanted.chain(signed_in).collect()
+}
+
+/// Who is signed in to a service, and which extensions wait for someone to be.
+fn account_lines(sign_in: &SignIn) -> Vec<String> {
+    let label = &sign_in.label;
+    let scopes = |scopes: &[String]| {
+        if scopes.is_empty() {
+            String::new()
+        } else {
+            format!(" (for {})", scopes.join(", "))
+        }
+    };
+    let mut lines: Vec<String> = sign_in
+        .accounts
+        .iter()
+        .map(|account| format!("{label}: {}{}", account.label, scopes(&account.scopes)))
+        .collect();
+    lines.extend(sign_in.wanted.iter().map(|wanted| {
+        format!(
+            "{label}: {} wants you to sign in{}, press x",
+            wanted.extension,
+            scopes(&wanted.scopes)
+        )
+    }));
+    if let Some(problem) = &sign_in.problem {
+        lines.push(format!("{label}: {problem}"));
+    } else if lines.is_empty() {
+        lines.push(format!("{label}: nobody is signed in"));
+    }
+    lines
 }
 
 fn own_key(list: &mut ListState, key: KeyEvent, all: &[ExtensionInfo]) -> PageKey {
@@ -625,7 +707,9 @@ fn settings(extension: &ExtensionInfo) -> Vec<Item> {
 /// A made-up extension with one of everything, for tests.
 #[cfg(test)]
 pub(crate) fn sample() -> ExtensionInfo {
-    use skie_extensions::{CommandInfo, ConnectionInfo, MenuInfo, RegistrySuggestion};
+    use skie_extensions::{
+        Account, CommandInfo, ConnectionInfo, MenuInfo, RegistrySuggestion, Wanted,
+    };
 
     let field = |key: &str, kind, value: Value| ConfigField {
         key: key.to_owned(),
@@ -686,6 +770,21 @@ pub(crate) fn sample() -> ExtensionInfo {
         }],
         registry_logins: vec![("ghcr.io".to_owned(), "ada".to_owned())],
         registry_providers: vec!["Vault".to_owned()],
+        sign_ins: vec![SignIn {
+            provider: "acme.auth".to_owned(),
+            label: "Acme".to_owned(),
+            can_sign_out: true,
+            accounts: vec![Account {
+                session: "s1".to_owned(),
+                label: "Ada".to_owned(),
+                scopes: vec!["read".to_owned()],
+            }],
+            wanted: vec![Wanted {
+                extension: "Scanner".to_owned(),
+                scopes: vec!["write".to_owned()],
+            }],
+            problem: None,
+        }],
         configuration: vec![
             field("demo.loud", ConfigKind::Boolean, Value::Bool(false)),
             ConfigField {
@@ -706,9 +805,9 @@ pub(crate) fn sample() -> ExtensionInfo {
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::{Value, json};
-    use skie_extensions::{ExtState, ExtensionInfo, HostEvent, Level};
+    use skie_extensions::{ExtState, ExtensionInfo, HostEvent, Level, SignIn};
 
-    use super::{Extensions, sample};
+    use super::{Extensions, account_lines, accounts, sample};
     use crate::engine::Command;
     use crate::ext_worker::ExtCommand;
     use crate::forms::FormKind;
@@ -825,7 +924,13 @@ mod tests {
         let names: Vec<&str> = shown.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(
             names,
-            ["Demo: Greet", "3 hosts", "Start Demo Engine"],
+            [
+                "Demo: Greet",
+                "3 hosts",
+                "Start Demo Engine",
+                "Sign in to Acme",
+                "Sign Ada out of Acme"
+            ],
             "not the command it never registered"
         );
         assert_eq!(
@@ -836,7 +941,7 @@ mod tests {
 
         // What is only shown cannot be run, and what it hid or stopped showing is gone.
         state.event(status("", true));
-        assert_eq!(state.actions().len(), 2);
+        assert_eq!(state.actions().len(), 4);
         assert_eq!(state.status(), [("Demo".to_owned(), "3 hosts".to_owned())]);
         state.event(status("", false));
         assert!(state.status().is_empty());
@@ -845,6 +950,59 @@ mod tests {
             extension: "acme.demo".to_owned(),
         });
         assert!(state.status().is_empty());
+    }
+
+    #[test]
+    fn signing_in_and_out_say_who_and_what_for() {
+        let demo = sample();
+        let state = with(vec![demo.clone()]);
+        let find = |label: &str| {
+            state
+                .actions()
+                .into_iter()
+                .find(|item| item.label == label)
+                .unwrap_or_else(|| panic!("no {label}"))
+        };
+        let sign_in = find("Sign in to Acme");
+        assert_eq!(sign_in.note, "Demo · for Scanner · write");
+        assert_eq!(
+            sign_in.choice,
+            Choice::Run(Command::Extension(ExtCommand::SignIn {
+                provider: "acme.auth".to_owned(),
+                label: "Acme".to_owned(),
+                scopes: vec!["write".to_owned()],
+            }))
+        );
+        assert_eq!(
+            find("Sign Ada out of Acme").choice,
+            Choice::Run(Command::Extension(ExtCommand::SignOut {
+                provider: "acme.auth".to_owned(),
+                label: "Acme".to_owned(),
+                session: "s1".to_owned(),
+                account: "Ada".to_owned(),
+            }))
+        );
+
+        // Not every extension can end a session, and some cannot even say who is signed in.
+        let [acme] = demo.sign_ins.as_slice() else {
+            panic!("{:?}", demo.sign_ins);
+        };
+        let fixed = SignIn {
+            can_sign_out: false,
+            wanted: Vec::new(),
+            ..acme.clone()
+        };
+        assert!(accounts(&fixed, "Demo").is_empty());
+        let unknown = SignIn {
+            accounts: Vec::new(),
+            ..fixed
+        };
+        assert_eq!(account_lines(&unknown), ["Acme: nobody is signed in"]);
+        let broken = SignIn {
+            problem: Some("backend down".to_owned()),
+            ..unknown
+        };
+        assert_eq!(account_lines(&broken), ["Acme: backend down"]);
     }
 
     #[test]
@@ -910,6 +1068,8 @@ mod tests {
             "Demo Engine: stopped · demo-machine · started · /tmp/demo.sock",
             "3 hosts (Counted now)",
             "Acme (registry.acme.example)",
+            "Acme: Ada (for read)",
+            "Acme: Scanner wants you to sign in (for write), press x",
             "demo.mode = a (changed)",
             "demo.loud = off",
             "warning: hi",
