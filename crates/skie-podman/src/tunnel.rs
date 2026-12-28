@@ -435,7 +435,7 @@ impl Inner {
                         drop(io::copy(&mut requests, &mut io::sink()));
                         drop(stdin);
                     } else {
-                        drop(io::copy(&mut requests, &mut stdin));
+                        drop(pass_on(&mut requests, &mut stdin));
                     }
                 })?;
             pass_on(&mut stdout, &mut conn)
@@ -454,7 +454,10 @@ impl Inner {
 }
 
 /// Copies as the bytes arrive, so that a followed log is not held back.
-fn pass_on(from: &mut impl Read, to: &mut Conn) -> io::Result<()> {
+///
+/// Not `io::copy`: from a socket to a pipe, that is `splice` on Linux, which keeps the pipe locked
+/// while it waits for more. OpenSSH could then not read what is in the pipe already.
+fn pass_on(from: &mut impl Read, to: &mut impl io::Write) -> io::Result<()> {
     let mut buffer = vec![0_u8; 32 * 1024];
     loop {
         let count = match from.read(&mut buffer) {
@@ -777,6 +780,8 @@ done
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "only this user may reach the socket");
         let mut conn = transport::connect(tunnel.endpoint()).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         conn.write_all(b"GET /events HTTP/1.1\r\n\r\n").unwrap();
         let mut first = [0_u8; 15];
         conn.read_exact(&mut first).unwrap();
