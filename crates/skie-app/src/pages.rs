@@ -726,6 +726,7 @@ impl Skie {
                         ),
                 )
                 .children(self.name_bar(busy, cx))
+                .children(self.copy_bar(busy, cx))
                 .children(self.notice_bar(cx))
                 .child(body),
         )

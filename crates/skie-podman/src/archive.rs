@@ -149,7 +149,7 @@ impl Client {
 
     /// Streams a response into `dest`. The data goes to a temporary file next to it first, so
     /// that a failure neither leaves half an archive nor damages a file that was there before.
-    fn download(&self, target: &str, dest: &Path) -> Result<u64> {
+    pub(crate) fn download(&self, target: &str, dest: &Path) -> Result<u64> {
         let part = part_path(dest)?;
         let mut file = File::options()
             .write(true)
@@ -187,11 +187,22 @@ impl Client {
         let read_error = |e| file_error("read", archive, &e);
         let file = File::open(archive).map_err(read_error)?;
         let len = file.metadata().map_err(read_error)?.len();
+        self.send_tar("POST", target, file, len)
+    }
+
+    /// Sends `len` bytes of a tar file and returns the whole (small) response.
+    pub(crate) fn send_tar(
+        &self,
+        method: &str,
+        target: &str,
+        file: File,
+        len: u64,
+    ) -> Result<Vec<u8>> {
         let mut body = Vec::new();
         stream(
             self.socket(),
             StreamRequest {
-                method: "POST",
+                method,
                 target,
                 headers: &[],
                 payload: Payload::Tar(file, len),

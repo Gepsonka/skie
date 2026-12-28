@@ -53,7 +53,7 @@ The pages, with the keys that are not obvious from the bottom line:
 | Page            | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
 | Dashboard       | What there is, how busy it is and what it takes up; `P` removes what is not in use |
-| Containers      | Start, stop, restart, pause (`z`), kill (`K`), rename (`e`), a shell (`t`), attach to its main process (`T`), open a port in the browser (`b`), health check (`H`), networks (`N` / `D`), save as an image (`c`), export (`E`), move into a pod (`a`) |
+| Containers      | Start, stop, restart, pause (`z`), kill (`K`), rename (`e`), a shell (`t`), attach to its main process (`T`), open a port in the browser (`b`), health check (`H`), networks (`N` / `D`), save as an image (`c`), copy files out of it (`f`) and into it (`F`), export (`E`), move into a pod (`a`) |
 | Pods            | Create, start, stop, play Kubernetes YAML (`Y`), deploy to a cluster (`D`) |
 | Images          | Run, pull, search a registry (`f`) and choose a tag of what it finds, list the tags of any image to pull one (`T`), build (`b`), push (`u`), tag (`t`), save and load archives (`w` / `o`), import (`I`), load into the local cluster (`L`) |
 | Volumes, Networks, Secrets | Create, look at, remove; export and import volumes              |

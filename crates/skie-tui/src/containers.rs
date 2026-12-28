@@ -197,13 +197,15 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult 
         KeyCode::Char('e') => KeyResult::Form(FormKind::Rename { id, name }),
         KeyCode::Char('c') => KeyResult::Form(FormKind::Commit { id, name }),
         KeyCode::Char('E') => KeyResult::Form(FormKind::Export { id, name }),
+        KeyCode::Char('f') => KeyResult::Form(FormKind::CopyOut { id, name }),
+        KeyCode::Char('F') => KeyResult::Form(FormKind::CopyIn { id, name }),
         KeyCode::Char('D') => disconnect(container),
         _ => KeyResult::Ignored,
     }
 }
 
 /// The keys above that need a container under the cursor.
-const ACTIONS: [KeyCode; 15] = [
+const ACTIONS: [KeyCode; 17] = [
     KeyCode::Enter,
     KeyCode::Char('o'),
     KeyCode::Char('v'),
@@ -217,6 +219,8 @@ const ACTIONS: [KeyCode; 15] = [
     KeyCode::Char('e'),
     KeyCode::Char('c'),
     KeyCode::Char('E'),
+    KeyCode::Char('f'),
+    KeyCode::Char('F'),
     KeyCode::Char('D'),
     KeyCode::Char('N'),
 ];

@@ -20,6 +20,7 @@ mod background;
 mod compose;
 mod connections;
 mod container_tools;
+mod copy_files;
 mod disk;
 mod docker;
 mod engine;

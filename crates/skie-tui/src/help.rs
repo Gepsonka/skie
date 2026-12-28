@@ -110,6 +110,13 @@ const CONTAINERS: &[Entry] = &[
     act('N', "N", "", "connect it to a network"),
     act('D', "D", "", "disconnect it from a network"),
     act('c', "c", "", "save it as an image"),
+    act(
+        'f',
+        "f",
+        "",
+        "copy a file or folder from it to this computer",
+    ),
+    act('F', "F", "", "copy a file or folder into it"),
     act('E', "E", "", "export its files to an archive"),
     act('a', "a", "", "move it (or the marked ones) into a new pod"),
     act('P', "P", "", "remove all stopped containers"),
