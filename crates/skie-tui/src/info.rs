@@ -13,6 +13,8 @@ use skie_podman::stats::Totals;
 use crate::engine::{Connection, Snapshot};
 use crate::extensions::{Extensions, provider_line};
 use crate::fmt::{bar, count, format_size};
+use skie_podman::proxy::ProxyMode;
+
 use crate::settings::Settings;
 use crate::theme;
 
@@ -496,9 +498,14 @@ pub fn advice(compat: &Compat, podman: Option<&Path>) -> Vec<Guidance> {
     guidance(&compat.status(), Os::current(), podman)
 }
 
-/// The Settings page.
+/// The Settings page. `system_proxy` is what is known about the computer's own proxy.
 #[must_use]
-pub fn settings(settings: &Settings, check_updates: bool, path: Option<&Path>) -> Lines {
+pub fn settings(
+    settings: &Settings,
+    system_proxy: Option<&str>,
+    check_updates: bool,
+    path: Option<&Path>,
+) -> Lines {
     let or = |value: &str, otherwise: &str| {
         if value.is_empty() {
             otherwise.to_owned()
@@ -511,9 +518,21 @@ pub fn settings(settings: &Settings, check_updates: bool, path: Option<&Path>) -
     lines.pair("Program", &or(&settings.podman_path, "found by itself"));
     lines.pair("Socket", &or(&settings.socket_path, "found by itself"));
     lines.heading("Proxy for pulls and other downloads");
-    lines.pair("HTTP", &or(&settings.http_proxy, "none"));
-    lines.pair("HTTPS", &or(&settings.https_proxy, "none"));
-    lines.pair("Without it", &or(&settings.no_proxy, "nothing"));
+    let mode = settings.proxy_mode();
+    lines.pair("From", mode.label());
+    match mode {
+        ProxyMode::System => lines.push(Look::Dim, system_proxy.unwrap_or("Looking…")),
+        ProxyMode::Manual => {
+            lines.pair("HTTP", &or(&settings.http_proxy, "none"));
+            lines.pair("HTTPS", &or(&settings.https_proxy, "none"));
+            lines.pair("Without it", &or(&settings.no_proxy, "nothing"));
+        }
+        ProxyMode::Off => {}
+    }
+    lines.push(
+        Look::Dim,
+        "A Podman machine takes over a change when it next starts from here.",
+    );
     lines.heading("This app");
     let colors = theme::APPEARANCES
         .iter()

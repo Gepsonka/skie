@@ -20,7 +20,10 @@ use gpui_component::{
     switch::Switch,
 };
 use serde::{Deserialize, Serialize};
-use skie_podman::machine;
+use skie_podman::{
+    machine,
+    proxy::{self, ProxyMode},
+};
 
 use crate::{
     app::Page,
@@ -72,11 +75,28 @@ impl Appearance {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Proxy {
+    /// Where it comes from, as [`ProxyMode::slug`]; empty in files from before there was a choice.
+    pub mode: String,
+    /// The addresses for [`ProxyMode::Manual`].
     pub http: String,
     pub https: String,
     /// Hosts that bypass the proxy (`NO_PROXY`).
     #[serde(rename = "no_proxy")]
     pub bypass: String,
+}
+
+impl Proxy {
+    pub fn mode(&self) -> ProxyMode {
+        ProxyMode::from_settings(&self.mode, &self.manual())
+    }
+
+    fn manual(&self) -> proxy::Proxy {
+        proxy::Proxy {
+            http: self.http.clone(),
+            https: self.https.clone(),
+            bypass: self.bypass.clone(),
+        }
+    }
 }
 
 #[expect(
@@ -174,22 +194,6 @@ impl Settings {
         non_empty(&self.socket_path).and_then(skie_podman::transport::parse_endpoint)
     }
 
-    /// Proxy environment variables for `podman` invocations (both cases, as tools disagree).
-    pub fn proxy_env(&self) -> Vec<(String, String)> {
-        let mut env = Vec::new();
-        for (name, value) in [
-            ("HTTP_PROXY", &self.proxy.http),
-            ("HTTPS_PROXY", &self.proxy.https),
-            ("NO_PROXY", &self.proxy.bypass),
-        ] {
-            if let Some(v) = non_empty(value) {
-                env.push((name.to_owned(), v.to_owned()));
-                env.push((name.to_lowercase(), v.to_owned()));
-            }
-        }
-        env
-    }
-
     pub fn startup(&self) -> Page {
         Page::from_slug(&self.startup_page).unwrap_or(Page::Dashboard)
     }
@@ -272,7 +276,10 @@ const fn mode(dark: bool) -> ThemeMode {
 /// Pushes the Podman binary and proxy preferences into `skie-podman`.
 pub fn apply_overrides(settings: &Settings) {
     machine::set_podman_path(settings.podman_path_override());
-    machine::set_proxy_env(settings.proxy_env());
+    proxy::set(settings.proxy.mode(), settings.proxy.manual());
+    skie_release::update::prepare_downloads(|curl| {
+        proxy::add_to(curl);
+    });
 }
 
 /// Resolves the appearance preference (consulting the OS for "System") and switches both Skie's
@@ -293,6 +300,8 @@ pub struct SettingsView {
     http: Entity<InputState>,
     https: Entity<InputState>,
     no_proxy: Entity<InputState>,
+    /// What this computer says about its proxy, once it answered.
+    system_proxy: Option<String>,
     /// Why the last background change (login item) didn't apply, if it didn't.
     background_note: Option<String>,
     /// How this copy of Skie updates itself (worked out once, in the background).
@@ -341,6 +350,7 @@ impl SettingsView {
             })
             .collect();
 
+        Self::look_up_proxy(cx);
         // Detecting the install kind may ask dpkg/rpm, so keep it off the UI thread.
         cx.spawn(async move |this, cx| {
             let method = cx
@@ -364,9 +374,63 @@ impl SettingsView {
             http,
             https,
             no_proxy,
+            system_proxy: None,
             background_note: None,
             update_method: None,
             _subs: subs,
+        }
+    }
+
+    /// Asks this computer for its proxy again, for the note under the choice.
+    fn look_up_proxy(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { proxy::describe_system() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.system_proxy = Some(found);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn choose_proxy(&self, mode: ProxyMode, cx: &mut Context<'_, Self>) {
+        update(cx, |s| mode.slug().clone_into(&mut s.proxy.mode));
+        if mode == ProxyMode::System {
+            Self::look_up_proxy(cx);
+        }
+        self.apply_engine(cx);
+    }
+
+    /// The "Proxy" card: where the proxy comes from, and the addresses if it is typed.
+    fn proxy_section(&self, cx: &Context<'_, Self>) -> Div {
+        let mode = get(cx).proxy.mode();
+        let choice = chip_group().children(ProxyMode::ALL.map(|m| {
+            chip(format!("proxy-{}", m.slug()), m.label(), m == mode)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose_proxy(m, cx)))
+        }));
+        let note = |text: String| div().text_xs().text_color(theme::text_faint()).child(text);
+        let card = section(
+            "Proxy",
+            "For pulls and Skie's own downloads. A Podman machine takes over a change when it next starts from Skie.",
+        )
+        .child(choice);
+        match mode {
+            ProxyMode::System => card.child(note(
+                self.system_proxy
+                    .clone()
+                    .unwrap_or_else(|| "Looking for this computer's proxy…".into()),
+            )),
+            ProxyMode::Manual => card
+                .child(field("HTTP proxy", &self.http, None))
+                .child(field("HTTPS proxy", &self.https, None))
+                .child(field("Hosts reached without it", &self.no_proxy, None)),
+            ProxyMode::Off => card.child(note(
+                "Everything connects directly, even if the environment names a proxy.".into(),
+            )),
         }
     }
 
@@ -378,7 +442,9 @@ impl SettingsView {
         update(cx, |s| {
             s.podman_path = podman;
             s.socket_path = socket;
+            // Typing an address must not change where the proxy comes from.
             s.proxy = Proxy {
+                mode: s.proxy.mode().slug().to_owned(),
                 http,
                 https,
                 bypass: no_proxy,
@@ -845,15 +911,7 @@ impl Render for SettingsView {
                 .child(field("Podman binary", &self.podman, podman_note))
                 .child(field("API socket", &self.socket, socket_note)),
             )
-            .child(
-                section(
-                    "Proxy",
-                    "Passed as HTTP_PROXY / HTTPS_PROXY / NO_PROXY to the podman commands Skie runs.",
-                )
-                .child(field("HTTP proxy", &self.http, None))
-                .child(field("HTTPS proxy", &self.https, None))
-                .child(field("No proxy", &self.no_proxy, None)),
-            )
+            .child(self.proxy_section(cx))
             .child(
                 section("Refresh interval", "How often containers, images and the rest are re-read from Podman.")
                     .child(poll),
@@ -901,7 +959,7 @@ mod tests {
         assert_eq!(s.startup(), Page::Dashboard);
         assert!(s.run_in_background && s.show_tray_icon && s.notifications);
         assert!(!s.start_at_login && !s.start_hidden);
-        assert!(s.proxy_env().is_empty());
+        assert_eq!(s.proxy.mode(), ProxyMode::System);
         assert_eq!(s.podman_path_override(), None);
     }
 
@@ -912,6 +970,7 @@ mod tests {
             podman_path: "/opt/podman/bin/podman".into(),
             socket_path: "unix:///tmp/p.sock".into(),
             proxy: Proxy {
+                mode: "manual".into(),
                 http: "http://proxy:3128".into(),
                 https: String::new(),
                 bypass: "localhost".into(),
@@ -943,6 +1002,8 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"future":1,"proxy":{"http":"h"}}"#).unwrap();
         assert_eq!(s.proxy.http, "h");
         assert_eq!(s.proxy.https, "");
+        // From before there was a choice.
+        assert_eq!(s.proxy.mode(), ProxyMode::Manual);
     }
 
     #[test]
@@ -953,17 +1014,6 @@ mod tests {
         assert_eq!(s.poll_interval(), Duration::from_secs(1));
         let s: Settings = serde_json::from_str(r#"{"poll_interval_secs":99999}"#).unwrap();
         assert_eq!(s.poll_interval(), Duration::from_secs(300));
-    }
-
-    #[test]
-    fn proxy_env_sets_both_cases_and_skips_blanks() {
-        let mut s = Settings::default();
-        s.proxy.http = " http://p:1 ".into();
-        s.proxy.bypass = "   ".into();
-        let env = s.proxy_env();
-        assert!(env.contains(&("HTTP_PROXY".into(), "http://p:1".into())));
-        assert!(env.contains(&("http_proxy".into(), "http://p:1".into())));
-        assert!(!env.iter().any(|(k, _)| k.eq_ignore_ascii_case("no_proxy")));
     }
 
     #[test]

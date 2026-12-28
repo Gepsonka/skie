@@ -203,10 +203,9 @@ struct Curl;
 impl Curl {
     fn run(what: &str, configure: impl FnOnce(&mut Command)) -> Result<String> {
         let mut curl = Command::new("curl");
-        no_console(&mut curl)
+        crate::proxy::add_to(no_console(&mut curl))
             .args(["--silent", "--show-error", "--fail"])
-            .args(["--proto", "=https", "--retry", "2"])
-            .envs(machine::proxy_env());
+            .args(["--proto", "=https", "--retry", "2"]);
         configure(&mut curl);
         let out = curl
             .output()

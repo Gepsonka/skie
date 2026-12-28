@@ -1,6 +1,8 @@
 //! Key presses: what is on top gets them first (a question, a form, a menu, the help, a detail
 //! view), then the page, then the keys that work everywhere.
 
+use std::sync::{Arc, OnceLock};
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use skie_extensions::image_checkers;
 use skie_podman::Prune;
@@ -1000,12 +1002,13 @@ impl App {
                     let settings = Settings::load(path);
                     self.use_settings(settings);
                 }
+                self.look_up_proxy();
                 Ok("Read the settings again".to_owned())
             }
             Local::SaveSettings {
                 settings,
                 check_updates,
-            } => self.save_settings(settings, check_updates),
+            } => self.save_settings(*settings, check_updates),
         };
         self.notice = Some(outcome.into());
     }
@@ -1025,6 +1028,13 @@ impl App {
         self.preferences.check_updates = check_updates;
         self.use_settings(settings);
         Ok("Saved the settings".to_owned())
+    }
+
+    /// Ask this computer for its proxy, for the Settings page.
+    pub(super) fn look_up_proxy(&mut self) {
+        let answer = Arc::new(OnceLock::new());
+        self.preferences.system_proxy = Arc::clone(&answer);
+        std::thread::spawn(move || answer.set(skie_podman::proxy::describe_system()));
     }
 
     /// Settings take effect at once; another socket or program means connecting anew.

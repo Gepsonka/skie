@@ -191,6 +191,8 @@ Two things are different on Linux:
 
 Preferences (appearance, Podman binary / API socket overrides, proxy, refresh interval, startup page, background mode) are edited on the **Settings** page and saved to `settings.json` in the OS config directory (`~/Library/Application Support/skie` on macOS, `~/.config/skie` on Linux). Appearance is *System* (follows the OS, live), *Light*, *Dark* or *Pastel neon*, and the terminal UI follows it too; every color goes through `theme.rs` tokens, which resolve against the active palette.
 
+**Proxy** has three choices, in both apps. *System* uses the proxy from the environment Skie was started in, else the one set on this computer (macOS, Windows and GNOME; a proxy script cannot be used). *Manual* uses the addresses you type, and *No proxy* connects directly. It applies to the `podman` commands Skie runs and to Skie's own downloads. Podman copies it into a machine when the machine starts, so restart a running one from Skie after a change.
+
 | Shortcut (⌘ on macOS, Ctrl elsewhere) | Action |
 | --- | --- |
 | ⌘K / ⌘⇧P | Command palette: fuzzy search over pages, container/image actions, appearance, and extension commands (↑/↓, Enter, Esc) |
