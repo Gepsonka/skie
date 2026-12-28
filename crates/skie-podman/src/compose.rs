@@ -17,6 +17,7 @@ use crate::{
     error::{Error, Result},
     machine,
     models::Container,
+    tools,
 };
 
 /// Labels set by `docker compose` (and also by podman-compose, for compatibility).
@@ -193,11 +194,14 @@ impl ComposeCli {
 
 const PROVIDERS: [&str; 2] = ["docker-compose", "podman-compose"];
 
+/// Tells `podman compose` which program to run.
+const PROVIDER_VAR: &str = "PODMAN_COMPOSE_PROVIDER";
+
 /// Finds a way to run compose: `podman compose` when a provider is installed (it wires up the
 /// socket itself), else a provider directly.
 #[must_use]
 pub fn detect_cli() -> Option<ComposeCli> {
-    let provider = PROVIDERS.iter().find_map(|name| find_executable(name))?;
+    let provider = PROVIDERS.iter().find_map(|name| tools::find(name))?;
     Some(machine::find_podman().map_or_else(
         || ComposeCli {
             program: provider,
@@ -246,7 +250,13 @@ pub fn run_compose(
     {
         cmd.current_dir(dir);
     }
-    cmd.env("PATH", augmented_path());
+    cmd.env("PATH", tools::search_path());
+    // Podman looks in Docker's plugin folders first; the user chose Skie's copy by installing it.
+    if env::var_os(PROVIDER_VAR).is_none()
+        && let Some(own) = tools::find_own("docker-compose")
+    {
+        cmd.env(PROVIDER_VAR, own);
+    }
     if cli.direct {
         cmd.env("DOCKER_HOST", crate::transport::host_url(socket));
     }
@@ -272,38 +282,6 @@ fn clean_stderr(stderr: &str) -> String {
         .filter(|l| !l.is_empty() && !l.starts_with(">>>>"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-const EXTRA_DIRS: [&str; 4] = [
-    "/opt/podman/bin",
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    "/usr/bin",
-];
-
-/// `$PATH` plus the usual install directories, since GUI launches get a minimal `$PATH`.
-fn augmented_path() -> std::ffi::OsString {
-    let mut dirs: Vec<PathBuf> = env::var_os("PATH")
-        .map(|p| env::split_paths(&p).collect())
-        .unwrap_or_default();
-    for extra in EXTRA_DIRS {
-        let extra = PathBuf::from(extra);
-        if !dirs.contains(&extra) {
-            dirs.push(extra);
-        }
-    }
-    env::join_paths(dirs).unwrap_or_default()
-}
-
-fn find_executable(name: &str) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    env::split_paths(&augmented_path())
-        .map(|dir| dir.join(&file))
-        .find(|p| p.is_file())
 }
 
 impl Client {

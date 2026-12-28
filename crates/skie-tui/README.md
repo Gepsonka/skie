@@ -64,6 +64,7 @@ The pages, with the keys that are not obvious from the bottom line:
 | Connections     | Saved SSH Podman engines: use (`Enter`), local (`L`), add/edit/remove (`n`/`e`/`d`), startup default (`D`) |
 | Registries      | Logins, kept in the system's keychain and shared with the desktop app      |
 | Docker          | Who answers `docker` commands, and how to make it Podman                   |
+| Tools           | The `docker-compose` and `kubectl` in use: look for newer versions (`u`), install or update Skie's own copy (`i`), remove it (`d`), copy the line that puts it on your `PATH` (`c`) |
 | Troubleshooting | Why Podman cannot be reached, and a report to copy or save                 |
 | Tasks           | Pulls, builds and the like, with their output                              |
 | Extensions      | See [Extensions](#extensions)                                              |

@@ -250,15 +250,15 @@ async fn shortcuts_reach_pages_past_the_ninth(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let (h, mut vcx) = open_skie(cx, &fake);
     vcx.run_until_parked();
-    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧7 the eleventh to seventeenth.
+    // ⌘0 is the tenth page, ⌘⇧1…⌘⇧8 the eleventh to eighteenth.
     vcx.simulate_keystrokes(&format!("{CMD}-0"));
     assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[9]));
-    for (key, idx) in [(1, 10), (3, 12), (7, 16)] {
+    for (key, idx) in [(1, 10), (3, 12), (8, 17)] {
         vcx.simulate_keystrokes(&format!("{CMD}-shift-{key}"));
         assert_eq!(route(&h, &mut vcx), Route::Page(Page::ALL[idx]), "⌘⇧{key}");
     }
     // The last one is Settings; its nav label shows its shortcut.
-    assert_eq!(Page::ALL[16], Page::Settings);
+    assert_eq!(Page::ALL[17], Page::Settings);
 }
 
 #[gpui::test]
@@ -3962,4 +3962,107 @@ async fn a_login_that_needs_the_user_asks_on_every_page(cx: &mut TestAppContext)
     wait_until(cx, "this computer's containers", |cx| {
         container_names(&h, cx) == ["web", "db"]
     });
+}
+
+/// What the CLI Tools page downloads, without the internet.
+struct FakeReleases {
+    checksum: &'static str,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl skie_podman::tools::Fetch for FakeReleases {
+    fn text(&self, url: &str) -> skie_podman::Result<String> {
+        self.asked.lock().unwrap().push(url.to_owned());
+        Ok(if url.ends_with("/stable.txt") {
+            "v1.38.0".to_owned()
+        } else {
+            self.checksum.to_owned()
+        })
+    }
+
+    fn redirect(&self, url: &str) -> skie_podman::Result<String> {
+        Err(skie_podman::Error::Invalid(format!("{url} is down")))
+    }
+
+    fn save(&self, _: &str, to: &std::path::Path) -> skie_podman::Result<()> {
+        std::fs::write(to, "a program")?;
+        Ok(())
+    }
+}
+
+fn tools_page(
+    cx: &mut TestAppContext,
+    checksum: &'static str,
+) -> (
+    Harness,
+    VisualTestContext,
+    tempfile::TempDir,
+    std::sync::Arc<FakeReleases>,
+) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    let home = tempfile::tempdir().unwrap();
+    let releases = std::sync::Arc::new(FakeReleases {
+        checksum,
+        asked: std::sync::Mutex::default(),
+    });
+    let fetch: std::sync::Arc<dyn skie_podman::tools::Fetch> =
+        std::sync::Arc::<FakeReleases>::clone(&releases);
+    let toolbox = skie_podman::tools::Toolbox::new(home.path().join("bin"), fetch);
+    vcx.update(|_, cx| cx.set_global(crate::tools::ToolboxOverride(toolbox)));
+    go(&h, &mut vcx, Route::Page(Page::Tools));
+    wait_for_element(cx, &mut vcx, "tool-install-kubectl");
+    (h, vcx, home, releases)
+}
+
+fn kubectl(h: &Harness, cx: &TestAppContext) -> skie_podman::tools::Seen {
+    let tools = h.skie.read_with(cx, |s, _| s.tools.clone());
+    tools.read_with(cx, |t, _| {
+        t.seen(skie_podman::tools::Tool::Kubectl).unwrap().clone()
+    })
+}
+
+const A_PROGRAM: &str = "d69ea8cda2433733c1ce02de65da8f48e6a3dbba6bb18876a2062908e54ef7cb";
+
+#[gpui::test]
+async fn a_tool_is_downloaded_checked_and_removed_again(cx: &mut TestAppContext) {
+    let (h, mut vcx, home, releases) = tools_page(cx, A_PROGRAM);
+    assert!(!kubectl(&h, cx).is_own());
+    assert!(releases.asked.lock().unwrap().is_empty(), "nobody is asked");
+
+    click(&mut vcx, "tool-install-kubectl");
+    let tasks = finished_tasks(cx, &h);
+    assert_eq!(tasks, [("Download kubectl".to_owned(), None)]);
+    wait_until(cx, "Skie's own copy", |cx| kubectl(&h, cx).is_own());
+    let files = || std::fs::read_dir(home.path().join("bin")).unwrap().count();
+    assert_eq!(files(), 1);
+
+    // Asking for the newest versions says what is known, and why the rest is not.
+    click(&mut vcx, "tools-check");
+    wait_until(cx, "the newest version", |cx| {
+        kubectl(&h, cx).latest == Some(Ok("v1.38.0".to_owned()))
+    });
+
+    wait_for_element(cx, &mut vcx, "tool-remove-kubectl");
+    click(&mut vcx, "tool-remove-kubectl");
+    vcx.run_until_parked();
+    assert_eq!(files(), 1, "one click only asks");
+    click(&mut vcx, "tool-remove-kubectl");
+    wait_until(cx, "it to be gone", |cx| !kubectl(&h, cx).is_own());
+    assert_eq!(files(), 0);
+}
+
+#[gpui::test]
+async fn a_tool_that_is_not_what_was_published_is_not_installed(cx: &mut TestAppContext) {
+    let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
+    let (h, mut vcx, home, _) = tools_page(cx, wrong);
+    click(&mut vcx, "tool-install-kubectl");
+    let tasks = finished_tasks(cx, &h);
+    let error = tasks.first().and_then(|(_, error)| error.clone()).unwrap();
+    assert!(error.contains("does not match"), "{error}");
+    assert_eq!(
+        std::fs::read_dir(home.path().join("bin")).unwrap().count(),
+        0
+    );
+    assert!(!kubectl(&h, cx).is_own());
 }

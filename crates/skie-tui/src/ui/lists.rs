@@ -22,6 +22,7 @@ use crate::tasks::{Task, TaskState};
 use crate::theme;
 use crate::watch::now_unix;
 use skie_podman::compose::{ComposeProject, ProjectStatus};
+use skie_podman::tools::Seen;
 use skie_podman::{Secret, SshAuth, SshConnection};
 use skie_quadlet::{Kind, Quadlet};
 
@@ -195,6 +196,67 @@ pub(super) fn secrets(app: &App, frame: &mut Frame<'_>, area: Rect) {
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.secrets(), &app.snapshot().secrets);
+}
+
+pub(super) fn tools(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.tools();
+    let Some(seen) = state.seen() else {
+        frame.render_widget(
+            Paragraph::new("Looking for the programs…")
+                .style(Style::new().fg(theme::text()))
+                .alignment(Alignment::Center)
+                .block(theme::panel().title(" Tools ")),
+            area,
+        );
+        return;
+    };
+    let spec = Spec {
+        title: "Tools",
+        noun: "tools",
+        empty: "No tools.",
+        header: &["PROGRAM", "VERSION", "NEWEST", "WHERE", "FOR"],
+        widths: &[
+            Constraint::Length(15),
+            Constraint::Length(14),
+            Constraint::Length(18),
+            Constraint::Fill(2),
+            Constraint::Fill(2),
+        ],
+        cells: &|seen: &Seen| {
+            let version = seen.found.as_ref().map_or_else(
+                || Cell::from("not installed").style(Style::new().fg(theme::amber())),
+                |found| Cell::from(found.version.clone().unwrap_or_else(|| "?".to_owned())),
+            );
+            let newest = match (&seen.latest, seen.newer()) {
+                (_, Some(newer)) => {
+                    Cell::from(format!("{newer} (i)")).style(Style::new().fg(theme::amber()))
+                }
+                (Some(Ok(latest)), None) => Cell::from(latest.clone()),
+                (Some(Err(_)), None) => {
+                    Cell::from("not known").style(Style::new().fg(theme::red()))
+                }
+                (None, None) => Cell::from("u to check").style(Style::new().fg(theme::text_dim())),
+            };
+            let place = seen.found.as_ref().map_or_else(String::new, |found| {
+                if found.own {
+                    "Skie's own copy".to_owned()
+                } else {
+                    found.path.display().to_string()
+                }
+            });
+            vec![
+                Cell::from(seen.tool.program()),
+                version,
+                newest,
+                Cell::from(place),
+                Cell::from(seen.tool.purpose()),
+            ]
+        },
+        confirm: &|name| format!("Remove Skie's own copy of {name}? (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    table::render_list(frame, area, &spec, state.list(), seen);
 }
 
 pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {

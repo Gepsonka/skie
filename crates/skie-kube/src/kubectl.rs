@@ -5,7 +5,6 @@
 //! `--context=…`, and [`Kubectl::apply`] additionally refuses to run without a namespace.
 
 use std::{
-    env,
     io::Write as _,
     path::PathBuf,
     process::{Command, Stdio},
@@ -165,29 +164,10 @@ pub fn shell_args(target: &Target, pod: &str, container: Option<&str>) -> Result
     Ok(args)
 }
 
-/// Locates `kubectl`. GUI apps launched from Finder don't inherit the shell PATH, so common
-/// install locations are searched in addition to `$PATH`.
+/// Locates `kubectl`: Skie's own copy, or the one that is installed.
+#[must_use]
 pub fn find_kubectl() -> Option<PathBuf> {
-    let from_path = env::var_os("PATH")
-        .map(|p| env::split_paths(&p).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let extras = [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/snap/bin",
-    ]
-    .map(PathBuf::from);
-    let exe = if cfg!(windows) {
-        "kubectl.exe"
-    } else {
-        "kubectl"
-    };
-    from_path
-        .into_iter()
-        .chain(extras)
-        .map(|dir| dir.join(exe))
-        .find(|p| p.is_file())
+    skie_podman::tools::find("kubectl")
 }
 
 impl Runner for SystemRunner {

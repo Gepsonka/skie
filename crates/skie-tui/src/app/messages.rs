@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use skie_extensions::HostEvent;
 use skie_podman::compose::group_projects;
 use skie_podman::registry::SearchResult;
+use skie_podman::tools::Tool;
 
 use super::{App, MAX_HISTORY, Pending};
 use crate::detail::{Detail, Tab};
@@ -291,6 +292,19 @@ impl App {
                     self.volumes.set_weights(sizes);
                 }
                 self.disk = Some(disk);
+            }
+            Loaded::Tools(seen) => {
+                self.kube.kubectl_found(
+                    seen.iter()
+                        .any(|seen| seen.tool == Tool::Kubectl && seen.found.is_some()),
+                );
+                let why = seen
+                    .iter()
+                    .find_map(|seen| seen.latest.as_ref()?.as_ref().err());
+                if let Some(why) = why {
+                    self.notice = Some(Err(why.clone()).into());
+                }
+                self.tools.apply(seen);
             }
             Loaded::Docker(compat, socket) => self.docker = Some((*compat, socket)),
             Loaded::Diagnosis(found) => self.diagnosis = Some(*found),

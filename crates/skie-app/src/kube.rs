@@ -1008,7 +1008,7 @@ impl Render for KubeView {
         let body = if !Self::kubectl_installed(cx) {
             empty(
                 "kubectl was not found",
-                "Install kubectl (https://kubernetes.io/docs/tasks/tools/) to browse clusters.",
+                "Install kubectl on the CLI Tools page to browse clusters.",
             )
         } else if self.config.contexts.is_empty() {
             empty(

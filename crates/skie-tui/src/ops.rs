@@ -8,6 +8,7 @@ use skie_extensions::RegistryLogins;
 use skie_kube::{Kubectl, Target};
 use skie_podman::compose::{self, ComposeAction, ComposeProject};
 use skie_podman::registry::{Credentials, RegistryAuth};
+use skie_podman::tools::{Tool, Toolbox};
 use skie_podman::{
     BuildSpec, Client, Limits, PodSpec, Prune, Pruned, PushOptions, RunSpec, TransferProgress,
     machine, split_image_name,
@@ -233,6 +234,10 @@ pub enum Op {
     },
     /// Something about a Podman machine.
     Machine(MachineCommand),
+    /// Download a command line program into Skie's own folder.
+    InstallTool(Tool),
+    /// Remove Skie's own copy of one.
+    RemoveTool(Tool),
 }
 
 /// What an operation says while it runs.
@@ -322,6 +327,8 @@ impl Op {
             }
             Self::Login { registry, .. } => format!("Saving the login for {registry}"),
             Self::Logout { registry } => format!("Forgetting the login for {registry}"),
+            Self::InstallTool(tool) => format!("Downloading {}", tool.program()),
+            Self::RemoveTool(tool) => format!("Removing Skie's {}", tool.program()),
             Self::Machine(command) => match command {
                 MachineCommand::List => "Listing machines".to_owned(),
                 MachineCommand::Start { name } => format!("Starting machine {name}"),
@@ -355,6 +362,9 @@ impl Op {
             Self::ExportVolume { name, .. } | Self::ImportVolume { name, .. } => {
                 Some(format!("volume {name}"))
             }
+            Self::InstallTool(tool) | Self::RemoveTool(tool) => {
+                Some(format!("tool {}", tool.program()))
+            }
             _ => None,
         }
     }
@@ -386,13 +396,15 @@ impl Op {
             | Self::PlayKube { .. }
             | Self::Deploy { .. }
             | Self::Project { .. }
+            | Self::InstallTool(_)
             | Self::Machine(_) => true,
             Self::Tag { .. }
             | Self::RestartPod { .. }
             | Self::CreateSecret { .. }
             | Self::RemoveSecret { .. }
             | Self::Login { .. }
-            | Self::Logout { .. } => false,
+            | Self::Logout { .. }
+            | Self::RemoveTool(_) => false,
         }
     }
 
@@ -401,6 +413,7 @@ impl Op {
     pub const fn reload(&self) -> Option<Load> {
         match self {
             Self::Login { .. } | Self::Logout { .. } => Some(Load::Registries),
+            Self::InstallTool(_) | Self::RemoveTool(_) => Some(Load::Tools { check: false }),
             _ => None,
         }
     }
@@ -555,6 +568,23 @@ impl Op {
                 .map(|()| format!("Forgot the login for {registry}"))
                 .map_err(|error| format!("Could not forget the login for {registry}: {error}")),
             Self::Machine(command) => run_machine(command),
+            Self::InstallTool(tool) => {
+                let toolbox = Toolbox::system();
+                toolbox
+                    .install(tool)
+                    .map(|version| {
+                        format!(
+                            "Installed {} {version} in {}",
+                            tool.program(),
+                            toolbox.dir().display()
+                        )
+                    })
+                    .map_err(|error| format!("Could not install {}: {error}", tool.program()))
+            }
+            Self::RemoveTool(tool) => Toolbox::system()
+                .remove(tool)
+                .map(|()| format!("Removed Skie's {}", tool.program()))
+                .map_err(|error| error.to_string()),
         }
     }
 }
@@ -804,7 +834,7 @@ fn compose_project(
     let with_cli = |action| {
         let cli = compose::detect_cli().ok_or_else(|| {
             skie_podman::Error::Io(std::io::Error::other(
-                "neither docker-compose nor podman-compose is installed",
+                "neither docker-compose nor podman-compose is installed: see the Tools page",
             ))
         })?;
         compose::run_compose(&cli, client.socket(), project, action)

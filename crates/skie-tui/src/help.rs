@@ -258,6 +258,18 @@ const REGISTRIES: &[Entry] = &[
     act('s', "s", "", "log in to a registry an extension suggests"),
 ];
 
+const TOOLS: &[Entry] = &[
+    act('i', "i", "install", "install it, or its newest version"),
+    act('u', "u", "check", "look for newer versions"),
+    act('d', "d", "remove", "remove Skie's own copy"),
+    act(
+        'c',
+        "c",
+        "",
+        "copy the line that lets your terminal find Skie's copies",
+    ),
+];
+
 const EXTENSIONS: &[Entry] = &[
     enter(
         "details",
@@ -427,6 +439,7 @@ pub const fn page_keys(page: Page) -> &'static [Entry] {
         Page::Registries => REGISTRIES,
         Page::Connections => CONNECTIONS,
         Page::Docker => DOCKER,
+        Page::Tools => TOOLS,
         Page::Troubleshooting => TROUBLESHOOTING,
         Page::Tasks => TASKS,
         Page::Extensions => EXTENSIONS,
