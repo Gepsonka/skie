@@ -22,7 +22,8 @@ use crate::{
     engine::Connection,
     tasks::TaskState,
     test_support::{
-        FakePodman, Harness, connected_engine, init_app, open_skie, open_skie_first_run, wait_until,
+        FakePodman, Harness, connected_engine, init_app, open_skie, open_skie_first_run,
+        open_skie_with, wait_until,
     },
 };
 
@@ -899,6 +900,71 @@ async fn a_fresh_settings_file_opens_the_setup_screen_until_continue(cx: &mut Te
     assert!(cx.read(|cx| crate::settings::get(cx).setup_done));
 }
 
+/// An engine that does not answer leads to the Troubleshooting page, which notices when it does.
+#[gpui::test]
+async fn an_unreachable_engine_leads_to_troubleshooting(cx: &mut TestAppContext) {
+    let fake = FakePodman::empty();
+    let (h, mut vcx) = open_skie_with(cx, &fake, false);
+    go(&h, &mut vcx, Route::Page(Page::Containers));
+    wait_for_element(cx, &mut vcx, "troubleshoot");
+    click(&mut vcx, "troubleshoot");
+    assert_eq!(route(&h, &mut vcx), Route::Troubleshooting);
+
+    let report = |vcx: &VisualTestContext| {
+        h.skie.read_with(vcx, |s, _| {
+            let found = s.trouble.found.as_ref().filter(|_| !s.trouble.checking);
+            found.map(|f| f.report.clone()).unwrap_or_default()
+        })
+    };
+    wait_for_element(cx, &mut vcx, "trouble-problem");
+    // The socket comes from the settings, so that is where to look.
+    assert!(vcx.debug_bounds("trouble-settings").is_some());
+    assert!(report(&vcx).contains("Podman is not responding"));
+
+    let healthy = FakePodman::healthy();
+    let socket = healthy.socket.display().to_string();
+    cx.update(|cx| crate::settings::update(cx, |s| s.socket_path = socket));
+    click(&mut vcx, "trouble-reconnect");
+    wait_until(cx, "the report to say that Podman runs", |_| {
+        report(&vcx).contains("Connection: Podman is running")
+    });
+    wait_for_element(cx, &mut vcx, "trouble-fine");
+
+    click(&mut vcx, "trouble-copy");
+    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied, Some(report(&vcx)));
+    assert!(vcx.debug_bounds("dismiss-notice").is_some());
+}
+
+/// Only after a second click: a restart stops every container in the machine.
+#[gpui::test]
+async fn troubleshooting_restarts_a_machine_that_does_not_answer(cx: &mut TestAppContext) {
+    use crate::test_support::fake_cli;
+    if !skie_podman::machine::machines_supported() {
+        return;
+    }
+    let _machines = fake_cli::exclusive();
+    fake_cli::set_machines(&MACHINES.replace("skie-t-", "skie-r-"));
+    let fake = FakePodman::empty();
+    let (h, mut vcx) = open_skie_with(cx, &fake, false);
+    crate::test_support::assert_fake_podman();
+    // Look for the engine in the machine instead of at the fake's socket.
+    cx.update(|cx| crate::settings::update(cx, |s| s.socket_path.clear()));
+    go(&h, &mut vcx, Route::Troubleshooting);
+    wait_for_element(cx, &mut vcx, "trouble-restart");
+
+    click(&mut vcx, "trouble-restart");
+    wait_for_element(cx, &mut vcx, "trouble-restart-confirm");
+    click(&mut vcx, "trouble-restart-cancel");
+    click(&mut vcx, "trouble-restart");
+    assert!(!fake_cli::saw("machine st", "skie-r-a"), "it only asks");
+    click(&mut vcx, "trouble-restart-confirm");
+    fake_cli::wait_for_call(cx, "machine start", "skie-r-a");
+    assert!(fake_cli::saw("machine stop", "skie-r-a"));
+
+    fake_cli::set_machines("[]");
+}
+
 #[gpui::test]
 async fn setup_can_be_run_again_from_settings(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
@@ -1239,7 +1305,7 @@ async fn kubernetes_page_loads_the_kubeconfig_without_contacting_a_cluster(
 }
 
 fn open_skie_offline(cx: &mut TestAppContext, fake: &FakePodman) -> (Harness, VisualTestContext) {
-    crate::test_support::open_skie_with(cx, fake, false)
+    open_skie_with(cx, fake, false)
 }
 
 // ---- Quadlets -------------------------------------------------------------------------------
@@ -1497,6 +1563,47 @@ async fn kubernetes_deployments_scale_and_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn kubernetes_lists_jobs_and_shows_their_logs(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (_h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
+    wait_for_element(cx, &mut vcx, "kube-ns-web");
+    click(&mut vcx, "kube-ns-web");
+    kube_tab(cx, &mut vcx, "Jobs", "kube-open-job.batch-migrate");
+    assert!(kubectl.saw(&["--namespace=web", "get", "job.batch"]));
+    click(&mut vcx, "kube-logs-migrate");
+    wait_until(cx, "the job's logs", |_| {
+        kubectl.saw(&["--namespace=web", "logs", "job.batch/migrate"])
+    });
+    click(&mut vcx, "kube-inspect-back");
+    wait_for_element(cx, &mut vcx, "kube-delete-job.batch-migrate");
+    click(&mut vcx, "kube-delete-job.batch-migrate");
+    click(&mut vcx, "kube-delete-job.batch-migrate");
+    wait_until(cx, "the job to be deleted", |_| {
+        kubectl.saw(&["--namespace=web", "delete", "job.batch", "migrate"])
+    });
+}
+
+#[gpui::test]
+async fn kubernetes_secret_values_show_only_when_asked(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
+    kube_tab(cx, &mut vcx, "Secrets", "kube-open-secret-db");
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    click(&mut vcx, "kube-open-secret-db");
+    let text = |vcx: &VisualTestContext| view.read_with(vcx, |v, _| v.inspected());
+    wait_until(cx, "the secret", |_| text(&vcx).is_some());
+    let shown = text(&vcx).unwrap();
+    assert!(shown.contains("password: (hidden)"), "{shown}");
+    wait_for_element(cx, &mut vcx, "kube-view-show-values");
+    click(&mut vcx, "kube-view-show-values");
+    wait_until(cx, "the values", |_| {
+        text(&vcx).is_some_and(|t| t.contains("aHVudGVyMg=="))
+    });
+}
+
+#[gpui::test]
 async fn kubernetes_namespaces_can_be_created_and_deleted(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let kubectl = std::sync::Arc::new(FakeKubectl::default());
@@ -1715,12 +1822,18 @@ async fn kubernetes_services_can_be_forwarded_to_localhost(cx: &mut TestAppConte
     );
 
     let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
-    assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 1);
+    assert_eq!(
+        view.read_with(&vcx, crate::kube::KubeView::forward_count),
+        1
+    );
 
     // Stopping removes the forward (and its process).
     click(&mut vcx, "kube-fwd-stop-1");
     vcx.run_until_parked();
-    assert_eq!(view.read_with(&vcx, |k, _| k.forward_count()), 0);
+    assert_eq!(
+        view.read_with(&vcx, crate::kube::KubeView::forward_count),
+        0
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1886,6 +1999,53 @@ async fn about_shows_the_version(cx: &mut TestAppContext) {
     vcx.simulate_prompt_answer("OK");
 }
 
+/// The same window contents a user gets by reopening Skie from the tray.
+fn shown_skie(cx: &TestAppContext) -> gpui::Entity<crate::app::Skie> {
+    let window = cx
+        .read(crate::background::main_window)
+        .and_then(|w| w.downcast::<gpui_component::Root>())
+        .expect("Skie's window is open");
+    window
+        .read_with(cx, |root, _| root.view().clone().downcast().unwrap())
+        .unwrap()
+}
+
+#[gpui::test]
+async fn work_goes_on_while_the_window_is_closed(cx: &mut TestAppContext) {
+    use crate::transfers::{Status, TransferView};
+
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    vcx.update(|_, cx| cx.set_global(h.core.clone()));
+    // Windows keeps this one open so that the app outlives the visible one.
+    cx.update(crate::background::keep_alive);
+    h.core.transfers.update(cx, |t, cx| {
+        t.pull = Some(TransferView {
+            title: "Pulling nginx".into(),
+            progress: skie_podman::TransferProgress::default(),
+            status: Status::Running,
+        });
+        cx.notify();
+    });
+
+    vcx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(cx.read(crate::background::main_window).is_none());
+    assert_eq!(cx.windows().len(), 1, "the invisible window stays");
+
+    cx.update(crate::background::show_window);
+    cx.run_until_parked();
+    let skie = shown_skie(cx);
+    assert!(
+        skie.read_with(cx, |s, cx| s.transfers.read(cx).pulling()),
+        "the new window shows the pull that was running"
+    );
+    // Asking again brings that window forward instead of opening another.
+    cx.update(crate::background::show_window);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppContext) {
@@ -1893,11 +2053,7 @@ async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppCo
     let (h, mut vcx) = open_skie(cx, &fake);
     vcx.update(|_, cx| {
         crate::menu::init(cx);
-        let extensions = h.skie.read(cx).extensions.clone();
-        cx.set_global(crate::background::Core {
-            engine: h.engine.clone(),
-            extensions,
-        });
+        cx.set_global(h.core.clone());
     });
     vcx.simulate_keystrokes("cmd-w");
     cx.run_until_parked();
@@ -1906,18 +2062,7 @@ async fn cmd_w_closes_the_window_and_settings_brings_one_back(cx: &mut TestAppCo
     // With no window, only the app-wide handler can answer.
     cx.update(|cx| cx.dispatch_action(&crate::palette::OpenSettings));
     cx.run_until_parked();
-    let window = cx
-        .windows()
-        .into_iter()
-        .next()
-        .and_then(|w| w.downcast::<gpui_component::Root>())
-        .expect("Settings opens a window");
-    let shown = window
-        .read_with(cx, |root, cx| {
-            let skie = root.view().clone().downcast::<crate::app::Skie>();
-            skie.expect("the window shows Skie").read(cx).route.clone()
-        })
-        .unwrap();
+    let shown = shown_skie(cx).read_with(cx, |s, _| s.route.clone());
     assert_eq!(shown, Route::Page(Page::Settings));
 }
 
@@ -2551,6 +2696,115 @@ fn type_name(h: &Harness, vcx: &mut VisualTestContext, name: &str) {
     });
 }
 
+const WEB_IN_BRIDGE: &str = r#"{"HostConfig":{"NetworkMode":"bridge"},
+    "Config":{"Healthcheck":{"Test":["CMD-SHELL","curl -f localhost"]}},
+    "State":{"Health":{"Status":"unhealthy","FailingStreak":2,"Log":[{"Output":"refused"}]}},
+    "NetworkSettings":{"Networks":{"front":{"IPAddress":"10.89.0.2"}}}}"#;
+
+/// The web container, publishing port 8080, with this health and in these networks.
+fn web_with(status: &str, networks: &str) -> String {
+    format!(
+        r#"[{{"Id":"{WEB}","Names":["web"],"Image":"nginx","State":"running","Status":"{status}","Networks":[{networks}],
+            "Ports":[{{"host_ip":"","container_port":80,"host_port":8080,"range":1,"protocol":"tcp"}}]}}]"#
+    )
+}
+
+#[gpui::test]
+async fn a_containers_networks_can_be_changed_and_its_health_checked(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let inspect = format!("/libpod/containers/{WEB}/json");
+    fake.route("GET", &inspect, 200, WEB_IN_BRIDGE);
+    fake.route(
+        "GET",
+        "/libpod/containers/json",
+        200,
+        &web_with("unhealthy", r#""front""#),
+    );
+    fake.route(
+        "GET",
+        "/libpod/networks/json",
+        200,
+        r#"[{"name":"front","driver":"bridge"},{"name":"other","driver":"bridge"},{"name":"back","driver":"bridge"}]"#,
+    );
+    let health = format!("/libpod/containers/{WEB}/healthcheck");
+    fake.route("GET", &health, 200, r#"{"Status":"healthy"}"#);
+    fake.route("POST", "/libpod/networks/back/connect", 200, "OK");
+    fake.route("POST", "/libpod/networks/front/disconnect", 200, "OK");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "net-join-back");
+    assert!(vcx.debug_bounds("net-join-front").is_none());
+    // Podman's order changes from one answer to the next; the buttons' must not.
+    let left = |vcx: &mut VisualTestContext, id| vcx.debug_bounds(id).unwrap().left();
+    assert!(left(&mut vcx, "net-join-back") < left(&mut vcx, "net-join-other"));
+
+    click(&mut vcx, "health-check");
+    wait_until(cx, "the health check", |cx| {
+        let notice = h.skie.read_with(cx, |s, _| s.res.notice.clone());
+        notice.is_some_and(|n| n.contains("healthy"))
+    });
+
+    // Podman's own list says what changed, and the details are read again.
+    fake.route(
+        "GET",
+        &inspect,
+        200,
+        &WEB_IN_BRIDGE.replace("\"front\"", "\"back\""),
+    );
+    vcx.run_until_parked();
+    click(&mut vcx, "net-join-back");
+    wait_until(cx, "the network to be joined", |_| {
+        fake.saw("POST /libpod/networks/back/connect")
+    });
+    let body = fake.body_of("POST /libpod/networks/back/connect");
+    assert_eq!(body, Some(format!(r#"{{"container":"{WEB}"}}"#)));
+    wait_for_element(cx, &mut vcx, "net-leave-back");
+
+    click(&mut vcx, "port-8080");
+    assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:8080"));
+}
+
+#[gpui::test]
+async fn a_containers_kubernetes_yaml_can_be_copied(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let yaml = "apiVersion: v1\nkind: Pod\n";
+    fake.route("GET", "/libpod/generate/kube", 200, yaml);
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "tab-Kube");
+    click(&mut vcx, "tab-Kube");
+    wait_until(cx, "the YAML", |cx| {
+        h.skie.read_with(cx, |s, _| s.res.kube.is_some())
+    });
+    let asked = format!("GET /libpod/generate/kube?names={WEB}&service=false");
+    assert!(fake.saw(&asked));
+    vcx.run_until_parked();
+    click(&mut vcx, "kube-copy");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(yaml));
+}
+
+#[gpui::test]
+async fn an_open_container_page_follows_changes_made_elsewhere(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let inspect = format!("/libpod/containers/{WEB}/json");
+    fake.route("GET", &inspect, 200, WEB_IN_BRIDGE);
+    let list = "/libpod/containers/json";
+    fake.route("GET", list, 200, &web_with("healthy", r#""front""#));
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Container(WEB.into()));
+    wait_for_element(cx, &mut vcx, "net-leave-front");
+
+    fake.route("GET", list, 200, &web_with("healthy", ""));
+    let host = WEB_IN_BRIDGE.replace("\"bridge\"", "\"host\"");
+    fake.route("GET", &inspect, 200, &host);
+    h.engine.update(&mut vcx, crate::engine::Engine::refresh);
+    wait_until(cx, "the details to be read again", |cx| {
+        let shown = h.skie.read_with(cx, |s, _| s.detail.inspect.clone());
+        shown.is_some_and(|r| r.is_ok_and(|text| text.contains("\"host\"")))
+    });
+}
+
 #[gpui::test]
 async fn a_container_can_be_renamed_and_saved_as_an_image(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
@@ -2645,6 +2899,40 @@ async fn disk_usage_is_measured_when_asked(cx: &mut TestAppContext) {
                     .is_some_and(|d| d.as_ref().is_ok_and(|d| d.images == 1000))
         })
     });
+}
+
+#[gpui::test]
+async fn volume_sizes_are_measured_when_asked(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route(
+        "GET",
+        "/libpod/volumes/json",
+        200,
+        r#"[{"Name":"db","Driver":"local"},{"Name":"new","Driver":"local"}]"#,
+    );
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Volumes));
+    wait_for_element(cx, &mut vcx, "measure-volumes");
+    let text = |vcx: &VisualTestContext, name: &str| {
+        h.skie.read_with(vcx, |s, _| s.volume_size_text(name))
+    };
+    assert_eq!(text(&vcx, "db"), "—");
+
+    // Podman can fail at this, which must not look like "nothing measured yet".
+    fake.route("GET", "/libpod/system/df", 500, r#"{"message":"no"}"#);
+    click(&mut vcx, "measure-volumes");
+    wait_for_element(cx, &mut vcx, "measure-error");
+
+    fake.route(
+        "GET",
+        "/libpod/system/df",
+        200,
+        r#"{"Volumes":[{"VolumeName":"db","Size":2048,"ReclaimableSize":0}]}"#,
+    );
+    click(&mut vcx, "measure-volumes");
+    wait_until(cx, "the size", |_| text(&vcx, "db") != "—");
+    assert_eq!(text(&vcx, "db"), crate::fmt::bytes(2048));
+    assert_eq!(text(&vcx, "new"), "—", "created after measuring");
 }
 
 // ---- Pause and kill --------------------------------------------------------------------------

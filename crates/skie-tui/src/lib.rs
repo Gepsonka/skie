@@ -16,7 +16,16 @@
 //! - [`quadlets`] is the Quadlets page's state and [`quadlet_worker`] the thread that runs them.
 //! - [`help`] is the key reference behind `?`.
 //! - [`form`] is the generic form state and [`forms`] the concrete create/run forms.
-//! - [`detail`] holds a container's log and inspect views.
+//! - [`detail`] holds the views about one thing (logs, summary, inspect …) and [`describe`]
+//!   writes their texts.
+//! - [`picker`] is the action menu, the command palette and every other choice.
+//! - [`ops`] are the operations that can take a while, [`tasks`] the page that lists them.
+//! - [`load`] reads what a page needs besides the engine's lists, [`watch`] what is live.
+//! - [`compose`], [`secrets`] and [`registries`] are list pages; [`info`] and [`trouble`] write
+//!   the pages that are text.
+//! - [`extensions`] is the page and what extensions add elsewhere; [`ext_worker`] runs them.
+//! - [`local`] is what the app does itself: the editor, the clipboard and the browser
+//!   ([`desktop`]), and the [`settings`].
 //! - [`editor`] edits text in the user's own editor.
 //! - [`ui`] turns that state into widgets; it never mutates anything.
 //! - [`event`] merges terminal input and engine reports into one stream.
@@ -26,26 +35,42 @@
 pub mod app;
 pub mod cli;
 pub mod cluster_worker;
+pub mod compose;
 pub mod containers;
+pub mod describe;
+pub mod desktop;
 pub mod detail;
 pub mod editor;
 pub mod engine;
 pub mod event;
+pub mod ext_worker;
+pub mod extensions;
 pub mod fmt;
 pub mod form;
 pub mod forms;
 pub mod help;
 pub mod images;
+pub mod info;
 pub mod kube;
 pub mod kube_worker;
 pub mod list;
+pub mod load;
+pub mod local;
 pub mod local_cluster;
 pub mod machines;
 pub mod networks;
+pub mod ops;
 pub mod page;
+pub mod picker;
 pub mod pods;
 pub mod quadlet_worker;
 pub mod quadlets;
+pub mod registries;
+pub mod secrets;
+pub mod settings;
+pub mod tasks;
+pub mod trouble;
 pub mod ui;
 pub mod update;
 pub mod volumes;
+pub mod watch;

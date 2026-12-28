@@ -8,7 +8,8 @@ use skie_tui::app::App;
 use skie_tui::cli::{self, Invocation};
 use skie_tui::engine::Engine;
 use skie_tui::event::{self, AppEvent};
-use skie_tui::update::{self, Settings};
+use skie_tui::settings::Settings;
+use skie_tui::update;
 
 fn main() -> color_eyre::Result<ExitCode> {
     // A previous self-update on Windows leaves the replaced executable behind.
@@ -37,12 +38,22 @@ fn run_tui() -> color_eyre::Result<()> {
         let events = events.clone();
         update::spawn_worker(move |report| events.send(AppEvent::Update(report)).is_ok())
     };
-    // `CONTAINER_HOST` is honoured by the engine discovery itself, so no override is needed.
-    let engine = Engine::spawn(None, events, AppEvent::Engine);
+    // Shared with the desktop app. `CONTAINER_HOST` is honoured by the engine discovery itself.
+    let path = Settings::path();
+    let settings = path.as_deref().map(Settings::load).unwrap_or_default();
+    settings.apply();
+    let check_updates = update::Settings::load().check_updates;
+    let engine = Engine::spawn(
+        settings.socket(),
+        Some(skie_extensions::default_extensions_dir()),
+        events,
+        AppEvent::Engine,
+    );
     let mut app = App::new(engine.commands())
         .with_reader(reader)
-        .with_updates(updates);
-    if Settings::load().check_updates {
+        .with_updates(updates)
+        .with_settings(settings, path, check_updates, update::Settings::path());
+    if check_updates {
         app.check_for_updates_quietly();
     }
 
@@ -87,16 +98,16 @@ fn update_now(check_only: bool) -> ExitCode {
 
 /// `skie-tui update-checks on|off`.
 fn set_update_checks(on: bool) -> ExitCode {
-    let settings = Settings { check_updates: on };
+    let settings = update::Settings { check_updates: on };
     match settings.save() {
         Ok(()) => say(&format!(
             "Update checks at startup are {} ({})",
             if on { "on" } else { "off" },
-            Settings::path().display()
+            update::Settings::path().display()
         )),
         Err(error) => fail(&format!(
             "Cannot save {}: {error}",
-            Settings::path().display()
+            update::Settings::path().display()
         )),
     }
 }

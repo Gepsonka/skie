@@ -3,11 +3,14 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use skie_podman::models::Network;
+use skie_podman::Prune;
+use skie_podman::models::{Network, parse_rfc3339};
 
+use crate::detail::Tab;
 use crate::engine::{Command, Resource};
 use crate::forms::FormKind;
-use crate::list::{ListState, PageKey, Row, dispatch};
+use crate::list::{ListState, PageKey, Row, SortKey, dispatch};
+use crate::ops::Op;
 
 impl Row for Network {
     fn id(&self) -> Cow<'_, str> {
@@ -23,6 +26,18 @@ impl Row for Network {
             .into_iter()
             .chain(self.subnets.iter().map(|subnet| subnet.subnet.as_str()))
             .any(|field| field.to_lowercase().contains(needle))
+    }
+
+    fn sort_columns() -> &'static [&'static str] {
+        &["name", "newest", "driver"]
+    }
+
+    fn sort_key(&self, column: usize) -> SortKey {
+        match column {
+            1 => SortKey::Number(parse_rfc3339(&self.created).unwrap_or(0).saturating_neg()),
+            2 => SortKey::Text(self.driver.to_lowercase()),
+            _ => SortKey::Text(self.name.to_lowercase()),
+        }
     }
 }
 
@@ -58,7 +73,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageK
         key,
         all,
         |name, _| Command::RemoveNetwork { name },
-        Some(Command::PruneNetworks),
+        Some(Command::Op(Op::Prune(Prune::Networks))),
         own_key,
     )
 }
@@ -74,16 +89,20 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Network]) -> PageKey {
             list.ask_prune();
             PageKey::Handled
         }
-        KeyCode::Enter | KeyCode::Char('i') => {
-            list.selected(all)
-                .map_or(PageKey::Handled, |row| PageKey::Open {
-                    resource: Resource::Network,
-                    id: row.name.clone(),
-                    name: row.name.clone(),
-                })
-        }
+        KeyCode::Enter | KeyCode::Char('v') => open(list, all, Tab::Summary),
+        KeyCode::Char('i') => open(list, all, Tab::Inspect),
         _ => PageKey::Ignored,
     }
+}
+
+fn open(list: &ListState, all: &[Network], tab: Tab) -> PageKey {
+    list.selected(all)
+        .map_or(PageKey::Handled, |row| PageKey::Open {
+            resource: Resource::Network,
+            id: row.name.clone(),
+            name: row.name.clone(),
+            tab,
+        })
 }
 
 #[cfg(test)]
@@ -94,6 +113,8 @@ mod tests {
     use super::{format_flags, format_subnets, handle_key};
     use crate::engine::Command;
     use crate::list::{ListState, Mode, PageKey};
+    use crate::ops::Op;
+    use skie_podman::Prune;
 
     fn network(name: &str, subnet: &str) -> Network {
         Network {
@@ -173,7 +194,7 @@ mod tests {
         handle_key(&mut list, key(KeyCode::Char('P')), &all);
         assert_eq!(
             handle_key(&mut list, key(KeyCode::Char('y')), &all),
-            PageKey::Command(Command::PruneNetworks),
+            PageKey::Command(Command::Op(Op::Prune(Prune::Networks))),
             "y prunes"
         );
     }

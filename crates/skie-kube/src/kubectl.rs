@@ -13,6 +13,7 @@ use std::{
 
 use crate::{
     Error, Result,
+    objects::{self, Object},
     resources::{self, Deployment, Namespace, Node, Pod, ResourceKind, Service},
 };
 
@@ -291,6 +292,20 @@ impl<R: Runner> Kubectl<R> {
         resources::parse_services(&self.get(target, "services", true)?)
     }
 
+    /// The objects of a kind that is no more than a few facts (see [`objects`]), in the target's
+    /// namespace, or in all namespaces if it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] for kinds with a listing of their own; otherwise fails if kubectl fails
+    /// (not found, cannot start, non-zero exit) or its JSON output cannot be parsed.
+    pub fn objects(&self, target: &Target, kind: ResourceKind) -> Result<Vec<Object>> {
+        if kind.columns().is_empty() {
+            return objects::parse(kind, "{}");
+        }
+        objects::parse(kind, &self.get(target, kind.kubectl(), true)?)
+    }
+
     /// `kubectl apply -f -` of `yaml` into the target's namespace. A namespace is mandatory, and
     /// `dry_run` asks the API server to validate without persisting anything.
     ///
@@ -337,7 +352,7 @@ impl<R: Runner> Kubectl<R> {
         Ok(args)
     }
 
-    /// The object as YAML (`kubectl get <kind> <name> -o yaml`).
+    /// The object as YAML (`kubectl get <kind> <name> -o yaml`), without a secret's values.
     ///
     /// # Errors
     ///
@@ -345,6 +360,19 @@ impl<R: Runner> Kubectl<R> {
     /// namespace in `target`; otherwise fails if kubectl fails (not found, cannot start,
     /// non-zero exit, e.g. the object does not exist).
     pub fn yaml(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
+        let yaml = self.full_yaml(target, kind, name)?;
+        if kind == ResourceKind::Secret {
+            return objects::hide_values(&yaml);
+        }
+        Ok(yaml)
+    }
+
+    /// Like [`Kubectl::yaml`], with a secret's values (base64, as Kubernetes keeps them).
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Kubectl::yaml`].
+    pub fn full_yaml(&self, target: &Target, kind: ResourceKind, name: &str) -> Result<String> {
         let mut args = Self::scoped(target, kind, name)?;
         args.extend([
             "get".into(),
@@ -371,17 +399,29 @@ impl<R: Runner> Kubectl<R> {
         self.runner.run(&args, None)
     }
 
-    /// The last `tail` log lines of a pod (all of its containers, with prefixes when several).
+    /// The last `tail` log lines of a pod, or of one of a job's pods (all of its containers, with
+    /// prefixes when several).
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] if `pod` is not a valid name or `target` has no namespace; otherwise
-    /// fails if kubectl fails (not found, cannot start, non-zero exit).
-    pub fn logs(&self, target: &Target, pod: &str, tail: u32) -> Result<String> {
-        let mut args = Self::scoped(target, ResourceKind::Pod, pod)?;
+    /// [`Error::Invalid`] if `kind` has no logs, `name` is not valid or `target` has no namespace;
+    /// otherwise fails if kubectl fails (not found, cannot start, non-zero exit).
+    pub fn logs(
+        &self,
+        target: &Target,
+        kind: ResourceKind,
+        name: &str,
+        tail: u32,
+    ) -> Result<String> {
+        let source = match kind {
+            ResourceKind::Pod => name.to_owned(),
+            ResourceKind::Job => format!("{}/{name}", kind.kubectl()),
+            _ => return Err(Error::Invalid(format!("a {} has no logs", kind.label()))),
+        };
+        let mut args = Self::scoped(target, kind, name)?;
         args.extend([
             "logs".into(),
-            pod.into(),
+            source,
             format!("--tail={}", tail.clamp(1, 10_000)),
             "--all-containers=true".into(),
             "--prefix=true".into(),
@@ -658,13 +698,52 @@ The connection to the server 127.0.0.1:1 was refused\n";
     fn logs_are_bounded_and_cover_all_containers() {
         let fake = Fake::replying("line\n");
         let k = Kubectl::with_runner(&fake);
-        k.logs(&t(Some("web")), "api-0", 500).unwrap();
+        k.logs(&t(Some("web")), ResourceKind::Pod, "api-0", 500)
+            .unwrap();
         let args = last_args(&fake);
         assert!(args.contains(&"--tail=500".to_owned()));
         assert!(args.contains(&"--all-containers=true".to_owned()));
-        k.logs(&t(Some("web")), "api-0", 10_000_000).unwrap();
+        k.logs(&t(Some("web")), ResourceKind::Pod, "api-0", 10_000_000)
+            .unwrap();
         assert!(last_args(&fake).contains(&"--tail=10000".to_owned()));
-        assert!(k.logs(&t(None), "api-0", 10).is_err());
+        assert!(k.logs(&t(None), ResourceKind::Pod, "api-0", 10).is_err());
+    }
+
+    #[test]
+    fn a_jobs_logs_come_from_its_pods_and_a_secret_has_none() {
+        let fake = Fake::replying("line\n");
+        let k = Kubectl::with_runner(&fake);
+        k.logs(&t(Some("web")), ResourceKind::Job, "migrate", 10)
+            .unwrap();
+        assert!(last_args(&fake).contains(&"job.batch/migrate".to_owned()));
+        let calls = fake.calls.lock().unwrap().len();
+        assert!(
+            k.logs(&t(Some("web")), ResourceKind::Secret, "db", 10)
+                .is_err()
+        );
+        assert_eq!(fake.calls.lock().unwrap().len(), calls, "kubectl was asked");
+    }
+
+    #[test]
+    fn small_kinds_are_listed_and_a_secrets_values_only_shown_on_request() {
+        let fake = Fake::replying(r#"{"items":[{"metadata":{"name":"kube-root-ca.crt"}}]}"#);
+        let k = Kubectl::with_runner(&fake);
+        let maps = k.objects(&t(None), ResourceKind::ConfigMap).unwrap();
+        assert_eq!(maps[0].name, "kube-root-ca.crt");
+        let args = last_args(&fake);
+        assert_eq!(args[1..3], ["get", "configmap"]);
+        assert!(args.contains(&"--all-namespaces".to_owned()));
+        k.yaml(&t(Some("web")), ResourceKind::ConfigMap, "kube-root-ca.crt")
+            .unwrap();
+        assert!(k.objects(&t(None), ResourceKind::Pod).is_err());
+
+        let fake = Fake::replying("data:\n  password: aHVudGVyMg==\n");
+        let k = Kubectl::with_runner(&fake);
+        let web = t(Some("web"));
+        let shown = k.yaml(&web, ResourceKind::Secret, "db").unwrap();
+        assert!(shown.contains("password: (hidden)"), "{shown}");
+        let full = k.full_yaml(&web, ResourceKind::Secret, "db").unwrap();
+        assert!(full.contains("aHVudGVyMg=="));
     }
 
     #[test]

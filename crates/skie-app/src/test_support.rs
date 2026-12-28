@@ -20,7 +20,7 @@ use std::{
 use gpui::{App, AppContext as _, Entity, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 
-use crate::{app::Skie, engine::Engine, extensions::Extensions, settings};
+use crate::{app::Skie, engine::Engine, settings};
 
 /// One scripted response. `path` matches as a suffix of the request path with the API version
 /// prefix removed, so `"/libpod/containers/json"` is the container list.
@@ -425,6 +425,7 @@ pub fn connected_engine(cx: &mut TestAppContext, fake: &FakePodman) -> Entity<En
 }
 
 pub struct Harness {
+    pub core: crate::background::Core,
     pub engine: Entity<Engine>,
     pub skie: Entity<Skie>,
 }
@@ -454,12 +455,11 @@ pub fn open_skie_first_run(
 }
 
 fn open_window(cx: &mut TestAppContext, wait_for_engine: bool) -> (Harness, VisualTestContext) {
-    let engine = cx.new(Engine::new);
+    let core = cx.update(crate::background::Core::new);
+    let engine = core.engine.clone();
     let mut skie_slot = None;
     let window = cx.add_window(|window, cx| {
-        let provider = engine.read(cx).client_provider();
-        let extensions = cx.new(|cx| Extensions::new(provider, cx));
-        let skie = cx.new(|cx| Skie::new(engine.clone(), extensions, window, cx));
+        let skie = cx.new(|cx| Skie::new(core.clone(), window, cx));
         skie_slot = Some(skie.clone());
         Root::new(skie, window, cx)
     });
@@ -471,6 +471,7 @@ fn open_window(cx: &mut TestAppContext, wait_for_engine: bool) -> (Harness, Visu
     }
     (
         Harness {
+            core: core.clone(),
             engine,
             skie: skie_slot.unwrap(),
         },
@@ -641,6 +642,9 @@ pub mod fake_kube {
     const POD: &str = r#"{"items":[{"metadata":{"name":"api-0","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"n1","containers":[{"name":"c"}]},"status":{"phase":"Running","containerStatuses":[{"name":"c","ready":true,"restartCount":0,"state":{"running":{}}}]}}]}"#;
     const DEPLOY: &str = r#"{"items":[{"metadata":{"name":"api","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"replicas":2},"status":{"replicas":2,"readyReplicas":2,"updatedReplicas":2,"availableReplicas":2}}]}"#;
     const SERVICE: &str = r#"{"items":[{"metadata":{"name":"web","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"type":"ClusterIP","clusterIP":"10.43.0.9","ports":[{"port":80,"protocol":"TCP"}]}}]}"#;
+    const JOBS: &str = r#"{"items":[{"metadata":{"name":"migrate","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"spec":{"completions":1},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}]}"#;
+    const SECRETS: &str = r#"{"items":[{"metadata":{"name":"db","namespace":"web","creationTimestamp":"2026-01-01T00:00:00Z"},"type":"Opaque","data":{"password":"aHVudGVyMg=="}}]}"#;
+    const SECRET_YAML: &str = "data:\n  password: aHVudGVyMg==\nkind: Secret\n";
     const NAMESPACES: &str = r#"{"items":[{"metadata":{"name":"default"},"status":{"phase":"Active"}},{"metadata":{"name":"web"},"status":{"phase":"Active"}}]}"#;
 
     impl Runner for FakeKubectl {
@@ -658,7 +662,13 @@ pub mod fake_kube {
                 DEPLOY.into()
             } else if has("get") && has("services") {
                 SERVICE.into()
-            } else if has("get") && has("nodes") {
+            } else if has("yaml") && has("secret") {
+                SECRET_YAML.into()
+            } else if has("get") && has("job.batch") && has("json") {
+                JOBS.into()
+            } else if has("get") && has("secret") {
+                SECRETS.into()
+            } else if has("get") && has("json") {
                 r#"{"items":[]}"#.into()
             } else if has("yaml") {
                 "apiVersion: v1\nkind: Pod\n".into()

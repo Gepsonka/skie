@@ -3,11 +3,14 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use skie_podman::models::Volume;
+use skie_podman::Prune;
+use skie_podman::models::{Volume, parse_rfc3339};
 
+use crate::detail::Tab;
 use crate::engine::{Command, Resource};
 use crate::forms::FormKind;
-use crate::list::{ListState, PageKey, Row, dispatch};
+use crate::list::{ListState, PageKey, Row, SortKey, dispatch};
+use crate::ops::Op;
 
 impl Row for Volume {
     fn id(&self) -> Cow<'_, str> {
@@ -27,6 +30,22 @@ impl Row for Volume {
         .iter()
         .any(|field| field.to_lowercase().contains(needle))
     }
+
+    fn sort_columns() -> &'static [&'static str] {
+        &["name", "newest", "size"]
+    }
+
+    fn sort_key(&self, column: usize) -> SortKey {
+        match column {
+            1 => SortKey::Number(
+                parse_rfc3339(&self.created_at)
+                    .unwrap_or(0)
+                    .saturating_neg(),
+            ),
+            2 => SortKey::Weight,
+            _ => SortKey::Text(self.name.to_lowercase()),
+        }
+    }
 }
 
 /// Handle one key press against the current volume list.
@@ -36,7 +55,7 @@ pub fn handle_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKe
         key,
         all,
         |name, _| Command::RemoveVolume { name },
-        Some(Command::PruneVolumes),
+        Some(Command::Op(Op::Prune(Prune::Volumes))),
         own_key,
     )
 }
@@ -52,16 +71,20 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKey {
             list.ask_prune();
             PageKey::Handled
         }
-        KeyCode::Enter | KeyCode::Char('i') => {
-            list.selected(all)
-                .map_or(PageKey::Handled, |row| PageKey::Open {
-                    resource: Resource::Volume,
-                    id: row.name.clone(),
-                    name: row.name.clone(),
-                })
-        }
+        KeyCode::Enter | KeyCode::Char('v') => open(list, all, Tab::Summary),
+        KeyCode::Char('i') => open(list, all, Tab::Inspect),
         _ => PageKey::Ignored,
     }
+}
+
+fn open(list: &ListState, all: &[Volume], tab: Tab) -> PageKey {
+    list.selected(all)
+        .map_or(PageKey::Handled, |row| PageKey::Open {
+            resource: Resource::Volume,
+            id: row.name.clone(),
+            name: row.name.clone(),
+            tab,
+        })
 }
 
 #[cfg(test)]
@@ -72,6 +95,8 @@ mod tests {
     use super::handle_key;
     use crate::engine::Command;
     use crate::list::{ListState, Mode, PageKey};
+    use crate::ops::Op;
+    use skie_podman::Prune;
 
     fn volume(name: &str, driver: &str) -> Volume {
         Volume {
@@ -130,7 +155,7 @@ mod tests {
         assert_eq!(*list.mode(), Mode::ConfirmPrune, "asks first");
         assert_eq!(
             handle_key(&mut list, key(KeyCode::Char('y')), &all),
-            PageKey::Command(Command::PruneVolumes),
+            PageKey::Command(Command::Op(Op::Prune(Prune::Volumes))),
             "y prunes"
         );
         handle_key(&mut list, key(KeyCode::Char('P')), &[]);

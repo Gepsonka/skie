@@ -29,6 +29,53 @@ pub fn format_size(bytes: i64) -> String {
     }
 }
 
+/// `1 layer`, `3 layers`.
+#[must_use]
+pub fn count(number: usize, noun: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{plural}")
+}
+
+/// A share as a bar of `width` characters: `████░░░░`.
+#[must_use]
+pub fn bar(fraction: f64, width: usize) -> String {
+    let full = (0..width)
+        .filter(|cell| {
+            let middle = f64::from(u32::try_from(*cell).unwrap_or(u32::MAX)) + 0.5;
+            middle / f64::from(u32::try_from(width).unwrap_or(1).max(1)) <= fraction
+        })
+        .count();
+    format!(
+        "{}{}",
+        "█".repeat(full),
+        "░".repeat(width.saturating_sub(full))
+    )
+}
+
+/// The last `width` values as a line of bars, the highest one full height. `top` is the least
+/// that counts as full height, so that noise near zero stays low.
+#[must_use]
+pub fn sparkline(values: &[f64], width: usize, top: f64) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let from = values.len().saturating_sub(width);
+    let shown = values.get(from..).unwrap_or_default();
+    let highest = shown.iter().copied().fold(top, f64::max);
+    shown
+        .iter()
+        .map(|value| {
+            let level = LEVELS
+                .iter()
+                .enumerate()
+                .take_while(|(index, _)| {
+                    let step = f64::from(u32::try_from(*index).unwrap_or(0));
+                    highest > 0.0 && value / highest * 8.0 >= step
+                })
+                .last();
+            level.map_or('▁', |(_, bar)| *bar)
+        })
+        .collect()
+}
+
 /// How long ago `created` was at `now` (both unix seconds): `3 hours ago`, `2 years ago`.
 #[must_use]
 pub fn format_age(created: i64, now: i64) -> String {
@@ -52,7 +99,7 @@ pub fn format_age(created: i64, now: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_age, format_size};
+    use super::{bar, count, format_age, format_size, sparkline};
 
     #[test]
     fn sizes_use_decimal_units_with_one_truncated_decimal() {
@@ -86,5 +133,17 @@ mod tests {
         assert_eq!(ago(45 * 86_400), "1 month ago", "months");
         assert_eq!(ago(2 * 365 * 86_400), "2 years ago", "years");
         assert_eq!(format_age(now + 100, now), "just now", "the future clamps");
+    }
+
+    #[test]
+    fn shares_and_histories_are_drawn_as_bars() {
+        assert_eq!(count(1, "layer"), "1 layer");
+        assert_eq!(count(0, "layer"), "0 layers");
+        assert_eq!(bar(0.5, 4), "██░░");
+        assert_eq!(bar(0.0, 3), "░░░");
+        assert_eq!(bar(1.0, 3), "███");
+        assert_eq!(sparkline(&[0.0, 50.0, 100.0], 5, 10.0), "▁▅█");
+        assert_eq!(sparkline(&[9.0, 0.0, 0.1], 2, 10.0), "▁▁", "the last two");
+        assert_eq!(sparkline(&[], 5, 0.0), "");
     }
 }

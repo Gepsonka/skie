@@ -6,7 +6,7 @@ use gpui::{Context, Task};
 use serde_json::Value;
 use skie_extensions::{
     EngineProvider, ExtensionHost, ExtensionInfo, HostEvent, Level, MenuInfo, ProviderInfo,
-    default_extensions_dir, when::Context as WhenContext,
+    SuggestedRegistry, default_extensions_dir, when::Context as WhenContext,
 };
 
 #[derive(Clone, Debug)]
@@ -34,13 +34,6 @@ pub struct TrayItem {
     pub checked: Option<bool>,
     /// Command (of the same extension) to run on click.
     pub command: String,
-}
-
-/// A registry suggested by an active extension, and which extension that was.
-pub struct SuggestedRegistry {
-    pub extension: String,
-    pub name: String,
-    pub url: String,
 }
 
 pub struct Extensions {
@@ -80,20 +73,7 @@ impl Extensions {
 
     /// Registries the active extensions suggest, sorted by name, without duplicate hosts.
     pub fn suggested_registries(&self) -> Vec<SuggestedRegistry> {
-        let mut out: Vec<SuggestedRegistry> = Vec::new();
-        for ext in self.list.iter().filter(|e| e.is_active()) {
-            for r in &ext.registries {
-                if !out.iter().any(|o| o.url == r.url) {
-                    out.push(SuggestedRegistry {
-                        extension: ext.name.clone(),
-                        name: r.name.clone(),
-                        url: r.url.clone(),
-                    });
-                }
-            }
-        }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
+        skie_extensions::suggested_registries(&self.list)
     }
 
     /// Polls the host's event channel; cheap (a non-blocking `try_recv` every 150 ms).
@@ -399,24 +379,11 @@ impl Extensions {
     /// `skie_extensions::when::menu_context`); entries whose `when` clause does not hold for it
     /// are left out.
     pub fn menu_items(&self, menu: &str, context: &WhenContext) -> Vec<(String, MenuInfo)> {
-        self.list
-            .iter()
-            .filter(|x| x.is_active())
-            .flat_map(|x| {
-                x.menus
-                    .iter()
-                    .filter(|m| m.menu == menu && m.is_visible(context))
-                    .map(|m| (x.id.clone(), m.clone()))
-            })
-            .collect()
+        skie_extensions::menu_items(&self.list, menu, context)
     }
 
     /// Providers registered by running extensions: `(extension id, provider)`.
     pub fn providers(&self) -> Vec<(String, ProviderInfo)> {
-        self.list
-            .iter()
-            .filter(|x| x.is_active())
-            .flat_map(|x| x.providers.iter().map(|p| (x.id.clone(), p.clone())))
-            .collect()
+        skie_extensions::providers(&self.list)
     }
 }

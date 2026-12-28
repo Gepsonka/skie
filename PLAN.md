@@ -79,6 +79,10 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Multi-platform images: build for several platforms, view, push, delete (`manifests.rs`)
 - [x] Secrets: list, create (typed or from a file), replace, delete, use in the run form (`secrets.rs`)
 - [x] Rename and commit containers, list their processes (`container_tools.rs`); disk usage on the dashboard (`disk.rs`)
+- [x] Kubernetes YAML of a single container (Kube tab)
+- [x] Networks of a container: connect, disconnect, addresses; its health check; published ports open in the browser (`connections.rs`)
+- [x] Volume sizes in the volume list and on the volume page, measured when asked (`disk.rs`)
+- [x] Troubleshooting page: checks each step of the way to the engine, restarts the machine, writes a report (`trouble.rs`, `skie-podman/src/diagnostics.rs`)
 - [x] Pause, resume and kill containers (container page and palette); start, stop and restart work on paused ones
 - [x] Prune on every list: stopped containers and pods, untagged or all unused images, unused volumes and networks (`prune.rs`)
 - [x] Volumes & networks: create, details (inspect, used-by containers), prune
@@ -86,6 +90,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Registries: credentials (system keychain), `X-Registry-Auth` for pull/push, search Docker Hub / Quay, pull from search
 - [x] Container stats (CPU/mem/network charts) and dashboard resource usage (polled)
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
+- [x] Kubernetes jobs, cron jobs, ingresses, config maps, secrets (values hidden until asked) and volume claims (`skie-kube/src/objects.rs`)
 - [x] Kubernetes manager: inspect YAML / describe / logs, delete, scale, rolling restart, namespaces, apply YAML with dry run
 - [x] Local Kubernetes cluster (k3s in the Podman machine): enable/start/stop/delete, `skie` kubeconfig context, cgroup delegation fix, load local images, port-forward services to localhost (`skie-kube::cluster`, `portforward`)
 - [x] Quadlet manager (`skie-quadlet`): list, create from templates, edit with lint, start/stop/restart, delete, generated unit, status, logs; Linux locally, macOS/Windows inside the Podman machine
@@ -94,7 +99,8 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Onboarding: detect/install Podman (install guidance), create the first machine
 - [x] Extensions: providers API (Dashboard card), `contributes.configuration` (Settings UI, persisted), `contributes.menus` on container/image rows, clickable status area, enable/disable (persisted), install from folder or OCI image, uninstall
 - [x] WASM extension kind (wasmtime component model + WIT host API, `skie-wasm`), alongside the JS host
-- [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`; macOS + Windows tray, Linux has none)
+- [x] Background mode: tray/menu bar icon with status and machine start/stop, keep running after the window closes, start at login (+ hidden), desktop notifications for finished/failed tasks (`background.rs`, `tray.rs`; on Linux a StatusNotifierItem)
+- [x] One Skie per user: starting it again brings the running one forward (`instance.rs`)
 - [x] `when` clauses in `contributes.menus` (`skie-extensions/src/when.rs`; documented in docs/extensions.md)
 - [x] Extension tray items: `tray.registerMenuItem` (JS), shown in the tray menu, check items, click runs a command (docs/extensions.md)
 - [x] WASM guests: tray items (`set-tray-item`) and config-change events (`configuration-changed`), WIT 0.2.0
@@ -118,6 +124,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Custom title bar (drag, minimise, maximise/restore, close) on Windows/Linux; macOS keeps its traffic lights
 - [x] Strict linting: clippy all/pedantic/nursery/cargo + restriction lints, rustdoc, cargo-deny, machete, typos, taplo, ruff, actionlint, shellcheck, PSScriptAnalyzer (see README)
 - [x] Real icon artwork (`packaging/assets/gen_icon.py`: container cube + sparkle)
+- [x] Terminal UI on par with the desktop app (`skie-tui`): every page (dashboard, containers, pods, images, volumes, networks, Kubernetes, machines, Quadlets, Compose, secrets, registries, Docker, troubleshooting, tasks, extensions, settings), an action menu, a command palette and a key reference made from one table of keys, so everything can be done from the keyboard; settings, registry logins and extensions are shared with the desktop app
 - [ ] Real signing identity/secrets, first tagged dry run of the release workflow (enable the Windows job with `SKIE_BUILD_WINDOWS=true` once a dry run gives a good MSI)
 - [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)
 

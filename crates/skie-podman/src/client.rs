@@ -40,7 +40,12 @@ impl Client {
     /// Returns an error if the Podman socket cannot be reached or Podman answers with a non-2xx
     /// status.
     pub fn ping(&self) -> Result<()> {
-        self.send("GET", "/libpod/_ping", None).map(|_| ())
+        self.ping_within(http::DEFAULT_TIMEOUT)
+    }
+
+    pub(crate) fn ping_within(&self, timeout: Duration) -> Result<()> {
+        self.send_with_timeout("GET", "/libpod/_ping", None, timeout)
+            .map(|_| ())
     }
 
     /// Engine and host information (`podman info`).

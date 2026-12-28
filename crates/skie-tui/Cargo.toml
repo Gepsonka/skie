@@ -18,12 +18,15 @@ base64.workspace = true
 color-eyre = "0.6"
 # 3, not 2: ed25519-dalek 2 pulls curve25519-dalek 4.x (RUSTSEC-2026-0620, no patched 4.x).
 # Only verification is used, so no default features (no RNG, no signing key zeroizing).
+# The desktop app's settings folder.
+dirs = "7"
 ed25519-dalek = { version = "3", default-features = false }
 ratatui = "0.30"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
-# The engine, Kubernetes and Quadlet clients are shared with the GUI.
+# The engine, Kubernetes and Quadlet clients and the extension host are shared with the GUI.
+skie-extensions.workspace = true
 skie-kube.workspace = true
 skie-podman.workspace = true
 skie-quadlet.workspace = true

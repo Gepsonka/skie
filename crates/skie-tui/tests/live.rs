@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod engine {
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use std::process::Command;
 
@@ -16,7 +16,9 @@ mod engine {
         Resource, Snapshot,
     };
     use skie_tui::kube_worker::KubeCommand;
+    use skie_tui::ops::Op;
     use skie_tui::quadlet_worker::{QuadletCommand, QuadletView};
+    use skie_tui::tasks::TaskEvent;
 
     const WAIT: Duration = Duration::from_secs(60);
 
@@ -27,7 +29,7 @@ mod engine {
     #[ignore = "needs a running Podman engine with at least one container"]
     fn inspects_and_streams_logs_of_an_existing_container() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
 
         let Msg::State { snapshot, .. } = inbox.recv_timeout(WAIT).expect("a first state") else {
             panic!("expected a state first");
@@ -52,13 +54,18 @@ mod engine {
             })
             .expect("the worker is alive");
 
+        // The container may never print anything, so output is checked but not waited for.
+        let deadline = Instant::now() + WAIT;
+        let next = || {
+            let left = deadline.saturating_duration_since(Instant::now());
+            inbox
+                .recv_timeout(left)
+                .expect("the engine answers in time")
+        };
         let mut inspected = false;
-        let mut got_logs_or_end = false;
-        while !(inspected && got_logs_or_end) {
-            match inbox
-                .recv_timeout(WAIT)
-                .expect("the engine keeps answering")
-            {
+        let mut ended = false;
+        while !inspected {
+            match next() {
                 Msg::Inspect {
                     id: answered,
                     result,
@@ -75,35 +82,24 @@ mod engine {
                 Msg::LogChunk { session, text } => {
                     assert_eq!(session, 41, "chunks carry the requested session");
                     assert!(!text.is_empty(), "empty chunks are never sent");
-                    got_logs_or_end = true;
                 }
                 Msg::LogEnded { session, error } => {
                     assert_eq!(session, 41, "the end carries the requested session");
                     assert_eq!(error, None, "the stream ended cleanly");
-                    got_logs_or_end = true;
+                    ended = true;
                 }
-                Msg::State { .. }
-                | Msg::Done(_)
-                | Msg::KubeConfig { .. }
-                | Msg::KubeNamespaces { .. }
-                | Msg::KubeItems { .. }
-                | Msg::Machines(_)
-                | Msg::Quadlets(_)
-                | Msg::Cluster(_)
-                | Msg::QuadletSource { .. } => {}
+                _ => {}
             }
         }
 
-        // Closing the stream must unblock the reading thread, which then reports the end.
+        // Closing the stream must unblock the reading thread, which then reports the end, even
+        // when a quiet container leaves it waiting for output.
         commands
             .send(EngineCommand::StopLogs)
             .expect("the worker is alive");
-        while !matches!(
-            inbox
-                .recv_timeout(WAIT)
-                .expect("the stream closes after StopLogs"),
-            Msg::LogEnded { session: 41, .. }
-        ) {}
+        while !ended {
+            ended = matches!(next(), Msg::LogEnded { session: 41, .. });
+        }
     }
 
     /// Runs `podman` with `args`, panicking on failure; only used on throwaway resources.
@@ -119,7 +115,13 @@ mod engine {
     fn next_notice(inbox: &mpsc::Receiver<Msg>) -> Result<String, String> {
         loop {
             match inbox.recv_timeout(WAIT) {
-                Ok(Msg::Done(notice)) => return notice,
+                Ok(
+                    Msg::Done(notice)
+                    | Msg::Task {
+                        event: TaskEvent::Finished(notice),
+                        ..
+                    },
+                ) => return notice,
                 Ok(_) => {}
                 Err(error) => return Err(format!("no answer: {error}")),
             }
@@ -154,7 +156,7 @@ mod engine {
         podman(&["volume", "create", &volume]);
 
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         let commands = engine.commands();
 
         commands
@@ -213,7 +215,7 @@ mod engine {
         let container = format!("skie-tui-live-run-ctr-{suffix}");
 
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         let commands = engine.commands();
 
         let Msg::State { snapshot, .. } = inbox.recv_timeout(WAIT).expect("a first state") else {
@@ -255,18 +257,13 @@ mod engine {
         );
 
         commands
-            .send(EngineCommand::RunContainer(Box::new(RunSpec {
+            .send(EngineCommand::Op(Op::Run(Box::new(RunSpec {
                 image: image.clone(),
                 name: container.clone(),
                 command: vec!["sleep".to_owned(), "60".to_owned()],
                 ..RunSpec::default()
-            })))
+            }))))
             .expect("the worker is alive");
-        assert_eq!(
-            next_notice(&inbox),
-            Ok(format!("Starting {image}…")),
-            "the run is announced"
-        );
         assert_eq!(
             next_notice(&inbox),
             Ok(format!("Started {container} from {image}")),
@@ -333,7 +330,7 @@ mod engine {
     #[ignore = "reads the real kubeconfig of whoever runs it"]
     fn reads_the_kubeconfig_without_contacting_a_cluster() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         engine
             .commands()
             .send(EngineCommand::Kube(KubeCommand::LoadConfig))
@@ -378,7 +375,7 @@ mod engine {
     #[ignore = "needs a running Podman machine (or Linux with systemd)"]
     fn creates_reads_saves_and_removes_a_throwaway_quadlet() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         let commands = engine.commands();
         let name = format!("skie-tui-live-{}.volume", std::process::id());
         let _cleanup = RemoveOnDrop(name.clone());
@@ -448,7 +445,7 @@ mod engine {
     #[ignore = "needs podman on PATH"]
     fn lists_podman_machines_by_clean_names() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
         engine
             .commands()
             .send(EngineCommand::Machine(MachineCommand::List))
@@ -474,7 +471,7 @@ mod engine {
     #[ignore = "needs a running Podman engine"]
     fn connects_lists_and_refreshes() {
         let (reports, inbox) = mpsc::channel();
-        let engine = Engine::spawn(None, reports, |msg| msg);
+        let engine = Engine::spawn(None, None, reports, |msg| msg);
 
         let first = inbox
             .recv_timeout(WAIT)

@@ -6,18 +6,26 @@
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use skie_kube::kubeconfig::{Kubeconfig, config_paths};
+use skie_kube::kubectl::find_kubectl;
+use skie_kube::objects::Object;
+use skie_kube::portforward::{Forward, Forwards};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
-use skie_kube::{Kubectl, ResourceKind, Runner, Target};
+use skie_kube::{Kubectl, ResourceKind, Runner, Target, portforward};
 
 use crate::engine::{Msg, Reporter};
 
-/// Log lines fetched for a pod.
+/// Log lines fetched for a pod or a job.
 const LOG_TAIL: u32 = 500;
+/// How often to notice that forwarding a port has stopped by itself.
+const FORWARD_CHECK: Duration = Duration::from_secs(2);
+/// Identifies the output of [`KubeCommand::Apply`].
+pub const APPLY_KEY: &str = "apply";
 
 /// One list request: which cluster, which namespace (`None` is all of them), which kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +58,8 @@ pub enum TextView {
     Describe,
     /// A pod's recent logs.
     Logs,
+    /// A secret's YAML with its values.
+    Values,
 }
 
 /// A request to the Kubernetes thread.
@@ -98,6 +108,44 @@ pub enum KubeCommand {
         /// The deployment.
         object: KubeObject,
     },
+    /// Create a namespace, then list them again.
+    CreateNamespace {
+        /// The context to talk to.
+        context: String,
+        /// The new namespace.
+        name: String,
+    },
+    /// Make a context the kubeconfig's current one, which every other tool then uses.
+    UseContext {
+        /// The context.
+        context: String,
+    },
+    /// Apply YAML, or only check it; the output is answered with a [`Msg::Inspect`] for
+    /// [`APPLY_KEY`].
+    Apply {
+        /// The cluster and namespace, and the list to show again afterwards.
+        target: KubeQuery,
+        /// The YAML.
+        yaml: String,
+        /// Only check it.
+        dry_run: bool,
+    },
+    /// Forward a port to this computer; answered with [`Msg::Forwards`].
+    Forward {
+        /// The context to talk to.
+        context: String,
+        /// A pod, service or deployment.
+        object: KubeObject,
+        /// Its port.
+        remote: u16,
+        /// The port on this computer, or one that fits.
+        local: Option<u16>,
+    },
+    /// Stop forwarding; answered with [`Msg::Forwards`].
+    StopForward {
+        /// Which one.
+        id: u64,
+    },
     /// Stop the thread.
     Shutdown,
 }
@@ -111,6 +159,8 @@ pub enum KubeItems {
     Deployments(Vec<Deployment>),
     /// Services.
     Services(Vec<Service>),
+    /// Jobs, config maps, …: the kinds that share one shape.
+    Objects(Vec<Object>),
     /// Nodes.
     Nodes(Vec<Node>),
     /// Namespaces.
@@ -125,6 +175,7 @@ impl KubeItems {
             Self::Pods(items) => items.len(),
             Self::Deployments(items) => items.len(),
             Self::Services(items) => items.len(),
+            Self::Objects(items) => items.len(),
             Self::Nodes(items) => items.len(),
             Self::Namespaces(items) => items.len(),
         }
@@ -139,18 +190,97 @@ impl KubeItems {
 
 /// Start the Kubernetes thread; it reports through `send` and stops on [`KubeCommand::Shutdown`]
 /// or when the returned sender is dropped.
-pub fn spawn(send: Arc<Reporter>) -> Sender<KubeCommand> {
+///
+/// The `kubectl port-forward` processes are kept in `forwards`, so that whoever ends the app can
+/// stop them without waiting for this thread.
+pub fn spawn(send: Arc<Reporter>, forwards: Arc<Mutex<Forwards>>) -> Sender<KubeCommand> {
     let (commands, inbox) = mpsc::channel();
-    thread::spawn(move || run(&inbox, send.as_ref(), &Kubectl::new()));
+    thread::spawn(move || run(&inbox, send.as_ref(), &Kubectl::new(), &forwards));
     commands
 }
 
-fn run<R: Runner>(inbox: &Receiver<KubeCommand>, send: &dyn Fn(Msg) -> bool, kubectl: &Kubectl<R>) {
-    while let Ok(command) = inbox.recv() {
-        if command == KubeCommand::Shutdown || !handle(kubectl, send, command) {
+fn run<R: Runner>(
+    inbox: &Receiver<KubeCommand>,
+    send: &dyn Fn(Msg) -> bool,
+    kubectl: &Kubectl<R>,
+    forwards: &Mutex<Forwards>,
+) {
+    loop {
+        let alive = match inbox.recv_timeout(FORWARD_CHECK) {
+            Ok(KubeCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(KubeCommand::Forward {
+                context,
+                object,
+                remote,
+                local,
+            }) => {
+                let outcome = forward(forwards, &context, &object, remote, local);
+                send(Msg::Done(outcome)) && report_forwards(forwards, send)
+            }
+            Ok(KubeCommand::StopForward { id }) => {
+                lock(forwards).stop(id);
+                send(Msg::Done(Ok("Stopped forwarding".to_owned())))
+                    && report_forwards(forwards, send)
+            }
+            Ok(command) => handle(kubectl, send, command),
+            Err(RecvTimeoutError::Timeout) => {
+                let gone = lock(forwards).reap();
+                gone.is_empty()
+                    || (send(Msg::Done(Err(format!(
+                        "Forwarding stopped: {}",
+                        gone.iter()
+                            .map(Forward::label)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )))) && report_forwards(forwards, send))
+            }
+        };
+        if !alive {
             return;
         }
     }
+}
+
+fn lock(forwards: &Mutex<Forwards>) -> MutexGuard<'_, Forwards> {
+    forwards.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn report_forwards(forwards: &Mutex<Forwards>, send: &dyn Fn(Msg) -> bool) -> bool {
+    let list = lock(forwards).list();
+    send(Msg::Forwards(list))
+}
+
+fn forward(
+    forwards: &Mutex<Forwards>,
+    context: &str,
+    object: &KubeObject,
+    remote: u16,
+    local: Option<u16>,
+) -> Result<String, String> {
+    let failed = |error: &dyn std::fmt::Display| {
+        format!(
+            "Could not forward port {remote} of {}: {error}",
+            object.name
+        )
+    };
+    let kubectl = find_kubectl().ok_or_else(|| failed(&"kubectl was not found"))?;
+    let id = lock(forwards).next_id();
+    let (started, child) = target(context, object)
+        .and_then(|target| {
+            portforward::spawn(
+                &kubectl,
+                id,
+                &target,
+                object.kind,
+                &object.name,
+                remote,
+                local.unwrap_or_else(|| portforward::suggested_local(remote)),
+            )
+        })
+        .map_err(|error| failed(&error))?;
+    let done = format!("{} is at {}", started.label(), started.url());
+    lock(forwards).add(started, child);
+    Ok(done)
 }
 
 /// Run one command and report. `false` means the UI is gone.
@@ -160,7 +290,10 @@ fn handle<R: Runner>(
     command: KubeCommand,
 ) -> bool {
     match command {
-        KubeCommand::Shutdown => false,
+        // These need the running forwards; `run` handles them.
+        KubeCommand::Shutdown | KubeCommand::Forward { .. } | KubeCommand::StopForward { .. } => {
+            false
+        }
         KubeCommand::LoadConfig => {
             let paths = config_paths(env::var_os("KUBECONFIG").as_deref(), home_dir().as_deref());
             let (config, warnings) = Kubeconfig::load_files(&paths);
@@ -176,6 +309,46 @@ fn handle<R: Runner>(
                 .namespaces(&context)
                 .map_err(|error| error.to_string());
             send(Msg::KubeNamespaces { context, result })
+        }
+        KubeCommand::CreateNamespace { context, name } => {
+            let notice = kubectl
+                .create_namespace(&context, &name)
+                .map(|_| format!("Created namespace {name}"))
+                .map_err(|error| format!("Could not create namespace {name}: {error}"));
+            let refresh = KubeQuery {
+                context,
+                namespace: None,
+                kind: ResourceKind::Namespace,
+            };
+            send(Msg::Done(notice)) && list_and_report(kubectl, send, refresh)
+        }
+        KubeCommand::UseContext { context } => {
+            let notice = kubectl
+                .use_context(&context)
+                .map(|()| format!("{context} is now the current context"))
+                .map_err(|error| format!("Could not make {context} the current context: {error}"));
+            send(Msg::Done(notice)) && handle(kubectl, send, KubeCommand::LoadConfig)
+        }
+        KubeCommand::Apply {
+            target,
+            yaml,
+            dry_run,
+        } => {
+            let result = Target::new(target.context.clone(), target.namespace.clone())
+                .and_then(|place| kubectl.apply(&place, &yaml, dry_run))
+                .map(|output| {
+                    if dry_run {
+                        format!("It fits; nothing was changed:\n{output}")
+                    } else {
+                        output
+                    }
+                })
+                .map_err(|error| error.to_string());
+            send(Msg::Inspect {
+                resource: crate::engine::Resource::Kube,
+                id: APPLY_KEY.to_owned(),
+                result,
+            }) && list_and_report(kubectl, send, target)
         }
         KubeCommand::List(query) => list_and_report(kubectl, send, query),
         KubeCommand::Text {
@@ -278,6 +451,12 @@ fn list<R: Runner>(kubectl: &Kubectl<R>, query: &KubeQuery) -> skie_kube::Result
         ResourceKind::Pod => KubeItems::Pods(kubectl.pods(&target)?),
         ResourceKind::Deployment => KubeItems::Deployments(kubectl.deployments(&target)?),
         ResourceKind::Service => KubeItems::Services(kubectl.services(&target)?),
+        ResourceKind::Job
+        | ResourceKind::CronJob
+        | ResourceKind::Ingress
+        | ResourceKind::ConfigMap
+        | ResourceKind::Secret
+        | ResourceKind::VolumeClaim => KubeItems::Objects(kubectl.objects(&target, query.kind)?),
         ResourceKind::Node => KubeItems::Nodes(kubectl.nodes(&query.context)?),
         ResourceKind::Namespace => KubeItems::Namespaces(kubectl.namespaces(&query.context)?),
     })
@@ -292,8 +471,9 @@ fn text<R: Runner>(
     let target = target(context, object)?;
     match view {
         TextView::Yaml => kubectl.yaml(&target, object.kind, &object.name),
+        TextView::Values => kubectl.full_yaml(&target, object.kind, &object.name),
         TextView::Describe => kubectl.describe(&target, object.kind, &object.name),
-        TextView::Logs => kubectl.logs(&target, &object.name, LOG_TAIL),
+        TextView::Logs => kubectl.logs(&target, object.kind, &object.name, LOG_TAIL),
     }
 }
 

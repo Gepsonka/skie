@@ -5,12 +5,16 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use skie_podman::Prune;
 use skie_podman::models::Image;
 
 use crate::cluster_worker::ClusterCommand;
-use crate::engine::Command;
+use crate::detail::Tab;
+use crate::engine::{Command, Resource};
 use crate::forms::FormKind;
-use crate::list::{ListKey, ListState, Mode, PageKey as KeyResult, Row};
+use crate::list::{ListKey, ListState, Mode, PageKey as KeyResult, Row, SortKey};
+use crate::ops::Op;
+use crate::picker::{Choice, Item, Picker};
 
 impl Row for Image {
     fn id(&self) -> Cow<'_, str> {
@@ -29,6 +33,18 @@ impl Row for Image {
             .map(String::as_str)
             .chain([self.short_id()])
             .any(|field| field.to_lowercase().contains(needle))
+    }
+
+    fn sort_columns() -> &'static [&'static str] {
+        &["name", "newest", "largest"]
+    }
+
+    fn sort_key(&self, column: usize) -> SortKey {
+        match column {
+            1 => SortKey::Number(self.created.saturating_neg()),
+            2 => SortKey::Number(self.size.saturating_neg()),
+            _ => SortKey::Text(Row::label(self).to_lowercase()),
+        }
     }
 }
 
@@ -69,13 +85,32 @@ impl ImagesView {
         self.list.selected(all)
     }
 
+    /// Selection and filter state.
+    #[must_use]
+    pub const fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    /// Selection and filter state, for pasting into the filter.
+    pub const fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
+    }
+
     /// Handle one key press against the current image list.
     pub fn handle_key(&mut self, key: KeyEvent, all: &[Image]) -> KeyResult {
+        let remove = |id, name| Command::RemoveImage { id, name };
         match self.list.handle_key(key, all) {
             ListKey::Handled | ListKey::Prune => KeyResult::Handled,
             ListKey::Refresh => KeyResult::Command(Command::Refresh),
-            ListKey::Remove { id, name } => KeyResult::Command(Command::RemoveImage { id, name }),
-            ListKey::Submitted(reference) => KeyResult::Command(Command::PullImage { reference }),
+            ListKey::Remove { id, name } => KeyResult::Command(remove(id, name)),
+            ListKey::RemoveMarked(rows) => KeyResult::Commands(
+                rows.into_iter()
+                    .map(|(id, name)| remove(id, name))
+                    .collect(),
+            ),
+            ListKey::Submitted(reference) => {
+                KeyResult::Command(Command::Op(Op::Pull { reference }))
+            }
             ListKey::Unhandled => self.browsing_key(key, all),
         }
     }
@@ -87,32 +122,102 @@ impl ImagesView {
         match key.code {
             KeyCode::Char('p') => self.list.start_prompt(),
             KeyCode::Char('d') => self.list.ask_remove(all),
-            KeyCode::Char('L') => {
-                return self.selected(all).map_or(KeyResult::Handled, |image| {
-                    // Podman can save an image by id too, so a dangling one works.
-                    let reference = if image.repo_tags.is_empty() && image.names.is_empty() {
-                        image.id.clone()
-                    } else {
-                        Row::label(image)
-                    };
-                    KeyResult::Command(Command::Cluster(ClusterCommand::LoadImage { reference }))
+            KeyCode::Char('f') => return KeyResult::Form(FormKind::Search),
+            KeyCode::Char('b') => return KeyResult::Form(FormKind::Build),
+            KeyCode::Char('o') => return KeyResult::Form(FormKind::LoadImages),
+            KeyCode::Char('I') => return KeyResult::Form(FormKind::ImportImage),
+            KeyCode::Char('w') => {
+                let references: Vec<String> =
+                    self.list.targets(all).into_iter().map(reference).collect();
+                if !references.is_empty() {
+                    return KeyResult::Form(FormKind::SaveImages { references });
+                }
+            }
+            KeyCode::Char('P') => return prune(all),
+            code => {
+                return self.selected(all).map_or(KeyResult::Ignored, |image| {
+                    selected_key(code, image).unwrap_or(KeyResult::Ignored)
                 });
             }
-            KeyCode::Char('r') | KeyCode::Enter => {
-                return self.selected(all).map_or(KeyResult::Handled, |image| {
-                    // A dangling image has no name to run by, only its id.
-                    let reference = if image.repo_tags.is_empty() && image.names.is_empty() {
-                        image.id.clone()
-                    } else {
-                        Row::label(image)
-                    };
-                    KeyResult::Form(FormKind::Run { image: reference })
-                });
-            }
-            _ => return KeyResult::Ignored,
         }
         KeyResult::Handled
     }
+}
+
+/// What a key does to the image under the cursor, if anything.
+fn selected_key(code: KeyCode, image: &Image) -> Option<KeyResult> {
+    let open = |tab| KeyResult::Open {
+        resource: Resource::Image,
+        id: image.id.clone(),
+        name: Row::label(image),
+        tab,
+    };
+    Some(match code {
+        KeyCode::Enter | KeyCode::Char('v') => open(Tab::Summary),
+        KeyCode::Char('i') => open(Tab::Inspect),
+        KeyCode::Char('y') => open(Tab::History),
+        KeyCode::Char('r') => KeyResult::Form(FormKind::Run {
+            image: reference(image),
+        }),
+        KeyCode::Char('t') => KeyResult::Form(FormKind::Tag {
+            source: reference(image),
+        }),
+        KeyCode::Char('u') if has_name(image) => KeyResult::Form(FormKind::Push {
+            source: reference(image),
+        }),
+        KeyCode::Char('u') => {
+            KeyResult::Refused("Give the image a name first (t), so it can be pushed".to_owned())
+        }
+        KeyCode::Char('L') => KeyResult::Command(Command::Cluster(ClusterCommand::LoadImage {
+            reference: reference(image),
+        })),
+        _ => return None,
+    })
+}
+
+const fn has_name(image: &Image) -> bool {
+    !(image.repo_tags.is_empty() && image.names.is_empty())
+}
+
+/// What to call an image by: its name, or its id when it is dangling.
+fn reference(image: &Image) -> String {
+    if has_name(image) {
+        Row::label(image)
+    } else {
+        image.id.clone()
+    }
+}
+
+/// Offer the two ways of removing images nothing uses.
+fn prune(all: &[Image]) -> KeyResult {
+    let unused = |image: &&Image| image.containers <= 0;
+    let count = |named_too: bool| {
+        all.iter()
+            .filter(unused)
+            .filter(|image| named_too || !has_name(image))
+            .count()
+    };
+    let item = |what: Prune, label: &str, number: usize| {
+        Item::new(
+            label,
+            crate::fmt::count(number, "image"),
+            Choice::Ask {
+                question: format!("Remove {}?", crate::fmt::count(number, "image")),
+                command: Command::Op(Op::Prune(what)),
+            },
+        )
+    };
+    KeyResult::Pick(Picker::new(
+        "Remove images",
+        vec![
+            item(Prune::UntaggedImages, "Without a name", count(false)),
+            item(
+                Prune::UnusedImages,
+                "Every image no container uses",
+                count(true),
+            ),
+        ],
+    ))
 }
 
 #[cfg(test)]
@@ -124,6 +229,7 @@ mod tests {
     use crate::engine::Command;
     use crate::forms::FormKind;
     use crate::list::Mode;
+    use crate::ops::Op;
 
     fn image(id: &str, tags: &[&str]) -> Image {
         Image {
@@ -220,9 +326,9 @@ mod tests {
         }
         assert_eq!(
             view.handle_key(key(KeyCode::Enter), &all),
-            KeyResult::Command(Command::PullImage {
+            KeyResult::Command(Command::Op(Op::Pull {
                 reference: "redis:7".to_owned()
-            }),
+            })),
             "enter pulls what was typed"
         );
     }
@@ -231,7 +337,7 @@ mod tests {
     fn container_keys_are_not_claimed() {
         let all = sample();
         let mut view = ImagesView::default();
-        for code in ['s', 'x', 'i', 'o'] {
+        for code in ['s', 'x', 'z', 'K'] {
             assert_eq!(
                 view.handle_key(key(KeyCode::Char(code)), &all),
                 KeyResult::Ignored,
@@ -239,14 +345,14 @@ mod tests {
             );
         }
         assert_eq!(
-            view.handle_key(key(KeyCode::Enter), &[]),
+            view.handle_key(key(KeyCode::Char('d')), &[]),
             KeyResult::Handled,
-            "enter with nothing selected"
+            "d with nothing selected"
         );
     }
 
     #[test]
-    fn r_and_enter_open_the_run_form_for_the_selected_image() {
+    fn r_opens_the_run_form_for_the_selected_image() {
         let all = sample();
         let mut view = ImagesView::default();
         view.handle_key(key(KeyCode::Char('j')), &all);
@@ -260,14 +366,9 @@ mod tests {
             run("docker.io/library/alpine:3.20"),
             "r"
         );
-        assert_eq!(
-            view.handle_key(key(KeyCode::Enter), &all),
-            run("docker.io/library/alpine:3.20"),
-            "enter"
-        );
         view.handle_key(key(KeyCode::Char('g')), &all);
         assert_eq!(
-            view.handle_key(key(KeyCode::Enter), &all),
+            view.handle_key(key(KeyCode::Char('r')), &all),
             run("sha256:ccc111222333"),
             "an untagged image is run by id"
         );
@@ -278,5 +379,43 @@ mod tests {
         let mut view = ImagesView::default();
         view.handle_key(key(KeyCode::Char('d')), &[]);
         assert_eq!(*view.mode(), Mode::Browsing, "no prompt without an image");
+    }
+
+    #[test]
+    fn an_image_needs_a_name_before_it_can_be_pushed() {
+        let all = sample();
+        let mut view = ImagesView::default();
+        assert!(
+            matches!(
+                view.handle_key(key(KeyCode::Char('u')), &all),
+                KeyResult::Refused(_)
+            ),
+            "the first has none"
+        );
+        view.handle_key(key(KeyCode::Char('j')), &all);
+        assert_eq!(
+            view.handle_key(key(KeyCode::Char('u')), &all),
+            KeyResult::Form(FormKind::Push {
+                source: "docker.io/library/alpine:3.20".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn cleaning_up_offers_unnamed_or_all_unused_images() {
+        let mut all = sample();
+        for image in all.iter_mut().take(1) {
+            image.containers = 1;
+        }
+        let mut view = ImagesView::default();
+        let KeyResult::Pick(picker) = view.handle_key(key(KeyCode::Char('P')), &all) else {
+            panic!("a choice");
+        };
+        let notes: Vec<&str> = picker
+            .visible()
+            .iter()
+            .map(|item| item.note.as_str())
+            .collect();
+        assert_eq!(notes, ["1 image", "2 images"], "nginx is in use");
     }
 }

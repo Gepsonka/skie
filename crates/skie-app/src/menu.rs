@@ -51,6 +51,7 @@ actions_eq!(
         ShowSkie,
         OpenRepository,
         ReportIssue,
+        Troubleshoot,
     ]
 );
 
@@ -91,7 +92,7 @@ pub fn window_actions<E: InteractiveElement>(element: E) -> E {
     element
         .on_action(|_: &About, window, cx| about(window, cx))
         // The same as the red button: Skie keeps running if background mode is on.
-        .on_action(|_: &CloseWindow, window, _| window.remove_window())
+        .on_action(|_: &CloseWindow, window, cx| background::close_window(window, cx))
         .on_action(|_: &Minimize, window, _| window.minimize_window())
         .on_action(|_: &Zoom, window, _| window.zoom_window())
         .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -112,7 +113,7 @@ fn about(window: &mut Window, cx: &mut App) {
 /// Opens the Settings page, with a new window if there is none.
 fn show_settings(cx: &mut App) {
     background::show_window(cx);
-    let Some(window) = cx.windows().into_iter().find_map(|w| w.downcast::<Root>()) else {
+    let Some(window) = background::main_window(cx).and_then(|w| w.downcast::<Root>()) else {
         return;
     };
     let shown = window.update(cx, |root, window, cx| {
@@ -187,6 +188,8 @@ pub fn menus() -> Vec<Menu> {
         menu(
             "Help",
             vec![
+                MenuItem::action("Troubleshooting", Troubleshoot),
+                MenuItem::separator(),
                 MenuItem::action("Skie on GitHub", OpenRepository),
                 MenuItem::action("Report an Issue…", ReportIssue),
             ],

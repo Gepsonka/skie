@@ -44,6 +44,8 @@ pub enum View {
     Yaml,
     Describe,
     Logs,
+    /// A secret's YAML with its values.
+    Values,
 }
 
 impl View {
@@ -52,6 +54,7 @@ impl View {
             Self::Yaml => "YAML",
             Self::Describe => "Describe",
             Self::Logs => "Logs",
+            Self::Values => "Show values",
         }
     }
 }
@@ -148,12 +151,14 @@ impl KubeView {
                 match view {
                     View::Yaml => k.yaml(&target, kind, &name),
                     View::Describe => k.describe(&target, kind, &name),
-                    View::Logs => k.logs(&target, &name, LOG_LINES),
+                    View::Logs => k.logs(&target, kind, &name, LOG_LINES),
+                    View::Values => k.full_yaml(&target, kind, &name),
                 }
             },
             move |this, r, _| {
                 // Drop answers for something the user has since navigated away from.
                 if let Some(i) = &mut this.inspect
+                    && i.kind == kind
                     && i.name == n2
                     && i.namespace == ns2
                     && i.view == view
@@ -186,9 +191,7 @@ impl KubeView {
             if ok {
                 after(this, cx);
             }
-            this.pods = None;
-            this.deployments = None;
-            this.services = None;
+            this.clear_lists();
             this.refresh(cx);
         });
         cx.notify();
@@ -284,13 +287,14 @@ impl KubeView {
         };
         if self
             .forwards
+            .read(cx)
             .list()
             .iter()
             .any(|f| f.kind == kind && f.name == name && f.namespace == ns && f.remote == remote)
         {
             return;
         }
-        let id = self.forwards.next_id();
+        let id = self.forwards.update(cx, |f, _| f.next_id());
         #[cfg(test)]
         let bin = cx
             .try_global::<KubectlOverride>()
@@ -315,14 +319,14 @@ impl KubeView {
                     portforward::suggested_local(remote),
                 )
             },
-            move |this, r, _| match r {
+            move |this, r, cx| match r {
                 Ok((forward, child)) => {
                     this.notice = Some(Ok(format!(
                         "Forwarding {} → {}",
                         forward.label(),
                         forward.url()
                     )));
-                    this.forwards.add(forward, child);
+                    this.forwards.update(cx, |f, _| f.add(forward, child));
                 }
                 Err(e) => {
                     this.notice = Some(Err(format!("Could not forward {kind:?} {ns2}/{n2}: {e}")));
@@ -332,14 +336,20 @@ impl KubeView {
         cx.notify();
     }
 
+    /// The text the inspector shows.
+    #[cfg(test)]
+    pub fn inspected(&self) -> Option<String> {
+        self.inspect.as_ref()?.text.clone()?.ok()
+    }
+
     /// How many port-forwards are running.
     #[cfg(all(test, unix))]
-    pub fn forward_count(&self) -> usize {
-        self.forwards.list().len()
+    pub fn forward_count(&self, cx: &gpui::App) -> usize {
+        self.forwards.read(cx).list().len()
     }
 
     pub(super) fn forward_strip(&self, cx: &Context<'_, Self>) -> Option<Div> {
-        let list = self.forwards.list();
+        let list = self.forwards.read(cx).list();
         if list.is_empty() {
             return None;
         }
@@ -394,7 +404,7 @@ impl KubeView {
                                     )
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, _, cx| {
-                                            this.forwards.stop(id);
+                                            this.forwards.update(cx, |f, _| f.stop(id));
                                             cx.notify();
                                         },
                                     )),
@@ -503,17 +513,16 @@ impl KubeView {
         }))
     }
 
-    pub(super) fn logs_button(name: &str, ns: &str, cx: &Context<'_, Self>) -> Stateful<Div> {
+    pub(super) fn logs_button(
+        kind: ResourceKind,
+        name: &str,
+        ns: &str,
+        cx: &Context<'_, Self>,
+    ) -> Stateful<Div> {
         let (n, ns) = (name.to_owned(), ns.to_owned());
         button(format!("kube-logs-{name}"), "Logs", Kind::Subtle, false).on_click(cx.listener(
             move |this, _: &ClickEvent, _, cx| {
-                this.open_inspect(
-                    ResourceKind::Pod,
-                    n.clone(),
-                    Some(ns.clone()),
-                    View::Logs,
-                    cx,
-                );
+                this.open_inspect(kind, n.clone(), Some(ns.clone()), View::Logs, cx);
             },
         ))
     }
@@ -577,10 +586,10 @@ impl KubeView {
             || format!("{} {}", i.kind.label(), i.name),
             |ns| format!("{} {ns}/{}", i.kind.label(), i.name),
         );
-        let views: &[View] = if i.kind == ResourceKind::Pod {
-            &[View::Yaml, View::Describe, View::Logs]
-        } else {
-            &[View::Yaml, View::Describe]
+        let views: &[View] = match i.kind {
+            ResourceKind::Pod | ResourceKind::Job => &[View::Yaml, View::Describe, View::Logs],
+            ResourceKind::Secret => &[View::Yaml, View::Describe, View::Values],
+            _ => &[View::Yaml, View::Describe],
         };
         let header = div()
             .flex()
@@ -605,7 +614,7 @@ impl KubeView {
                     .gap_2()
                     .children(views.iter().map(|&v| {
                         button(
-                            format!("kube-view-{}", v.label().to_lowercase()),
+                            format!("kube-view-{}", v.label().to_lowercase().replace(' ', "-")),
                             v.label(),
                             if v == i.view {
                                 Kind::Primary
@@ -677,50 +686,55 @@ impl KubeView {
                     )),
                 ),
         );
-        let table = list_or_state("namespaces", &self.namespaces, self.pending, |items| {
-            let cols = [
-                ("Status", W::Fixed(120.)),
-                ("Name", W::Flex),
-                ("", W::Fixed(110.)),
-            ];
-            let rows = items
-                .iter()
-                .map(|n| {
-                    let system = n.name == "default" || n.name.starts_with("kube-");
-                    table_row()
-                        .child(cell(
-                            cols[0].1,
-                            badge(
-                                n.status.clone(),
-                                if n.status == "Active" {
-                                    theme::green()
-                                } else {
-                                    theme::amber()
-                                },
-                            ),
-                        ))
-                        .child(Self::name_link(
-                            cols[1].1,
-                            ResourceKind::Namespace,
-                            &n.name,
-                            "",
-                            cx,
-                        ))
-                        .child(cell(
-                            cols[2].1,
-                            div().when(!system, |d| {
-                                d.child(self.delete_button(
-                                    ResourceKind::Namespace,
-                                    &n.name,
-                                    "",
-                                    cx,
-                                ))
-                            }),
-                        ))
-                })
-                .collect();
-            table("kube-namespaces", table_header(&cols), rows)
-        });
+        let table = list_or_state(
+            "namespaces",
+            self.namespaces.as_ref(),
+            self.pending,
+            |items| {
+                let cols = [
+                    ("Status", W::Fixed(120.)),
+                    ("Name", W::Flex),
+                    ("", W::Fixed(110.)),
+                ];
+                let rows = items
+                    .iter()
+                    .map(|n| {
+                        let system = n.name == "default" || n.name.starts_with("kube-");
+                        table_row()
+                            .child(cell(
+                                cols[0].1,
+                                badge(
+                                    n.status.clone(),
+                                    if n.status == "Active" {
+                                        theme::green()
+                                    } else {
+                                        theme::amber()
+                                    },
+                                ),
+                            ))
+                            .child(Self::name_link(
+                                cols[1].1,
+                                ResourceKind::Namespace,
+                                &n.name,
+                                "",
+                                cx,
+                            ))
+                            .child(cell(
+                                cols[2].1,
+                                div().when(!system, |d| {
+                                    d.child(self.delete_button(
+                                        ResourceKind::Namespace,
+                                        &n.name,
+                                        "",
+                                        cx,
+                                    ))
+                                }),
+                            ))
+                    })
+                    .collect();
+                table("kube-namespaces", table_header(&cols), rows)
+            },
+        );
         div()
             .flex()
             .flex_col()
@@ -856,7 +870,7 @@ impl KubeView {
     // ---- list tables --------------------------------------------------------------------
 
     pub(super) fn pods_table(&self, cx: &Context<'_, Self>) -> Div {
-        list_or_state("pods", &self.pods, self.pending, |items| {
+        list_or_state("pods", self.pods.as_ref(), self.pending, |items| {
             let cols = [
                 ("Status", W::Fixed(105.)),
                 ("Name", W::Flex),
@@ -888,7 +902,12 @@ impl KubeView {
                             div()
                                 .flex()
                                 .gap_1p5()
-                                .child(Self::logs_button(&p.name, &p.namespace, cx))
+                                .child(Self::logs_button(
+                                    ResourceKind::Pod,
+                                    &p.name,
+                                    &p.namespace,
+                                    cx,
+                                ))
                                 .child(self.delete_button(
                                     ResourceKind::Pod,
                                     &p.name,
@@ -903,49 +922,54 @@ impl KubeView {
     }
 
     pub(super) fn deployments_table(&self, cx: &Context<'_, Self>) -> Div {
-        list_or_state("deployments", &self.deployments, self.pending, |items| {
-            let cols = [
-                ("Status", W::Fixed(105.)),
-                ("Name", W::Flex),
-                ("Namespace", W::Fixed(100.)),
-                ("Ready", W::Fixed(55.)),
-                ("Age", W::Fixed(45.)),
-                ("", W::Fixed(230.)),
-            ];
-            let now = now_unix();
-            let rows = items
-                .iter()
-                .map(|d| {
-                    let label = match d.health {
-                        resources::Health::Ok => "Available",
-                        resources::Health::Warn => "Progressing",
-                        resources::Health::Bad => "Unavailable",
-                        resources::Health::Unknown => "Unknown",
-                    };
-                    table_row()
-                        .child(cell(cols[0].1, badge(label, health(d.health))))
-                        .child(Self::name_link(
-                            cols[1].1,
-                            ResourceKind::Deployment,
-                            &d.name,
-                            &d.namespace,
-                            cx,
-                        ))
-                        .child(text_cell(cols[2].1, d.namespace.clone()))
-                        .child(text_cell(cols[3].1, format!("{}/{}", d.ready, d.desired)))
-                        .child(text_cell(cols[4].1, resources::age(&d.created, now)))
-                        .child(cell(
-                            cols[5].1,
-                            self.deployment_actions(&d.name, &d.namespace, d.desired, cx),
-                        ))
-                })
-                .collect();
-            table("kube-deployments", table_header(&cols), rows)
-        })
+        list_or_state(
+            "deployments",
+            self.deployments.as_ref(),
+            self.pending,
+            |items| {
+                let cols = [
+                    ("Status", W::Fixed(105.)),
+                    ("Name", W::Flex),
+                    ("Namespace", W::Fixed(100.)),
+                    ("Ready", W::Fixed(55.)),
+                    ("Age", W::Fixed(45.)),
+                    ("", W::Fixed(230.)),
+                ];
+                let now = now_unix();
+                let rows = items
+                    .iter()
+                    .map(|d| {
+                        let label = match d.health {
+                            resources::Health::Ok => "Available",
+                            resources::Health::Warn => "Progressing",
+                            resources::Health::Bad => "Unavailable",
+                            resources::Health::Unknown => "Unknown",
+                        };
+                        table_row()
+                            .child(cell(cols[0].1, badge(label, health(d.health))))
+                            .child(Self::name_link(
+                                cols[1].1,
+                                ResourceKind::Deployment,
+                                &d.name,
+                                &d.namespace,
+                                cx,
+                            ))
+                            .child(text_cell(cols[2].1, d.namespace.clone()))
+                            .child(text_cell(cols[3].1, format!("{}/{}", d.ready, d.desired)))
+                            .child(text_cell(cols[4].1, resources::age(&d.created, now)))
+                            .child(cell(
+                                cols[5].1,
+                                self.deployment_actions(&d.name, &d.namespace, d.desired, cx),
+                            ))
+                    })
+                    .collect();
+                table("kube-deployments", table_header(&cols), rows)
+            },
+        )
     }
 
     pub(super) fn services_table(&self, cx: &Context<'_, Self>) -> Div {
-        list_or_state("services", &self.services, self.pending, |items| {
+        list_or_state("services", self.services.as_ref(), self.pending, |items| {
             let cols = [
                 ("Name", W::Flex),
                 ("Namespace", W::Fixed(100.)),
@@ -1009,8 +1033,60 @@ impl KubeView {
         })
     }
 
+    /// Any kind that is a name, perhaps a state, and a few facts.
+    pub(super) fn objects_table(&self, kind: ResourceKind, cx: &Context<'_, Self>) -> Div {
+        let what = kind.plural().to_lowercase();
+        list_or_state(&what, self.objects.get(&kind), self.pending, |items| {
+            let mut cols = Vec::new();
+            if kind.has_status() {
+                cols.push(("Status", W::Fixed(105.)));
+            }
+            cols.extend([("Name", W::Flex), ("Namespace", W::Fixed(100.))]);
+            let facts = kind.columns().iter().map(|&title| {
+                let width = match title {
+                    "Keys" | "Hosts" => W::Flex,
+                    "Done" | "Access" | "Capacity" => W::Fixed(75.),
+                    _ => W::Fixed(120.),
+                };
+                (title, width)
+            });
+            cols.extend(facts.clone());
+            let actions = if kind == ResourceKind::Job { 128. } else { 75. };
+            let (age, last) = (W::Fixed(45.), W::Fixed(actions));
+            cols.extend([("Age", age), ("", last)]);
+            let now = now_unix();
+            let rows = items
+                .iter()
+                .map(|o| {
+                    let status = kind.has_status().then(|| {
+                        let badge = o.status.as_ref().map(|(l, h)| badge(l.clone(), health(*h)));
+                        cell(W::Fixed(105.), div().children(badge))
+                    });
+                    let logs = (kind == ResourceKind::Job)
+                        .then(|| Self::logs_button(kind, &o.name, &o.namespace, cx));
+                    let values = o.facts.iter().zip(facts.clone());
+                    table_row()
+                        .children(status)
+                        .child(Self::name_link(W::Flex, kind, &o.name, &o.namespace, cx))
+                        .child(text_cell(W::Fixed(100.), o.namespace.clone()))
+                        .children(values.map(|(fact, (_, width))| text_cell(width, fact.text(now))))
+                        .child(text_cell(age, resources::age(&o.created, now)))
+                        .child(cell(
+                            last,
+                            div()
+                                .flex()
+                                .gap_1p5()
+                                .children(logs)
+                                .child(self.delete_button(kind, &o.name, &o.namespace, cx)),
+                        ))
+                })
+                .collect();
+            table("kube-objects", table_header(&cols), rows)
+        })
+    }
+
     pub(super) fn nodes_table(&self, cx: &Context<'_, Self>) -> Div {
-        list_or_state("nodes", &self.nodes, self.pending, |items| {
+        list_or_state("nodes", self.nodes.as_ref(), self.pending, |items| {
             let cols = [
                 ("Status", W::Fixed(110.)),
                 ("Name", W::Flex),

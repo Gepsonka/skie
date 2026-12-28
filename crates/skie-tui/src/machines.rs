@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use skie_podman::machine::Machine;
+use skie_podman::machine::{Machine, MachineResources};
 
 use crate::engine::{Command, MachineCommand};
 use crate::forms::FormKind;
@@ -53,6 +53,11 @@ impl MachinesState {
     #[must_use]
     pub const fn list(&self) -> &ListState {
         &self.list
+    }
+
+    /// Selection and filter state, for pasting into the filter.
+    pub const fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
     }
 
     /// The machines, the reason they could not be listed, or `None` while waiting.
@@ -106,7 +111,43 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Machine]) -> PageKey {
         }
         KeyCode::Char('s') => act(list, all, true),
         KeyCode::Char('x') => act(list, all, false),
+        KeyCode::Char('r') => list.selected(all).map_or(PageKey::Handled, restart),
+        KeyCode::Char('e') => list.selected(all).map_or(PageKey::Handled, |machine| {
+            if machine.running || machine.starting {
+                PageKey::Refused(format!("Stop {} first (x), then change it", machine.name))
+            } else {
+                PageKey::Form(FormKind::MachineResources {
+                    name: machine.name.clone(),
+                    current: MachineResources {
+                        cpus: machine.cpus,
+                        memory_mib: machine.memory >> 20,
+                        disk_gib: machine.disk_size >> 30,
+                        rootful: machine.rootful,
+                    },
+                })
+            }
+        }),
+        KeyCode::Char('u') => list.selected(all).map_or(PageKey::Handled, |machine| {
+            PageKey::Command(Command::Machine(MachineCommand::MakeDefault {
+                name: machine.name.clone(),
+                rootful: machine.rootful,
+            }))
+        }),
         _ => PageKey::Ignored,
+    }
+}
+
+/// Restarting stops everything in the machine, so it asks first.
+fn restart(machine: &Machine) -> PageKey {
+    let name = &machine.name;
+    if !(machine.running || machine.starting) {
+        return PageKey::Refused(format!("{name} is not running"));
+    }
+    PageKey::Confirm {
+        question: format!("Restart machine {name}? Its containers stop"),
+        commands: vec![Command::Machine(MachineCommand::Restart {
+            name: name.clone(),
+        })],
     }
 }
 
@@ -121,7 +162,12 @@ fn act(list: &ListState, all: &[Machine], start: bool) -> PageKey {
     } else if !start && machine.running {
         PageKey::Command(Command::Machine(MachineCommand::Stop { name }))
     } else {
-        PageKey::Handled
+        let state = if start {
+            "already running"
+        } else {
+            "not running"
+        };
+        PageKey::Refused(format!("{name} is {state}"))
     }
 }
 
@@ -193,15 +239,19 @@ mod tests {
             }),
             "a stopped machine starts"
         );
-        assert_eq!(
-            state.handle_key(key(KeyCode::Char('x'))),
-            PageKey::Handled,
+        assert!(
+            matches!(
+                state.handle_key(key(KeyCode::Char('x'))),
+                PageKey::Refused(_)
+            ),
             "not running"
         );
         state.handle_key(key(KeyCode::Char('j')));
-        assert_eq!(
-            state.handle_key(key(KeyCode::Char('s'))),
-            PageKey::Handled,
+        assert!(
+            matches!(
+                state.handle_key(key(KeyCode::Char('s'))),
+                PageKey::Refused(_)
+            ),
             "already running"
         );
         assert_eq!(
@@ -212,14 +262,18 @@ mod tests {
             "a running machine stops"
         );
         state.handle_key(key(KeyCode::Char('j')));
-        assert_eq!(
-            state.handle_key(key(KeyCode::Char('s'))),
-            PageKey::Handled,
+        assert!(
+            matches!(
+                state.handle_key(key(KeyCode::Char('s'))),
+                PageKey::Refused(_)
+            ),
             "already starting"
         );
-        assert_eq!(
-            state.handle_key(key(KeyCode::Char('x'))),
-            PageKey::Handled,
+        assert!(
+            matches!(
+                state.handle_key(key(KeyCode::Char('x'))),
+                PageKey::Refused(_)
+            ),
             "not running yet"
         );
     }

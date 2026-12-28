@@ -16,17 +16,17 @@ GPUI is built with `runtime_shaders`, so no Xcode Metal Toolchain is needed to c
 ## Terminal UI
 
 `skie-tui` is the same app for the terminal, built with [ratatui](https://ratatui.rs) on the same
-engine, Kubernetes and Quadlet crates as the GUI. It has the containers, images, pods, volumes,
-networks, Kubernetes (with the local k3s cluster), machines and quadlets pages, and needs none of
-the GUI's system libraries to build.
+engine, Kubernetes, Quadlet and extension crates as the GUI. It has every page the GUI has, works
+entirely with the keyboard, shares the GUI's settings, registry logins and extensions, and needs none
+of the GUI's system libraries to build.
 
 ```bash
 cargo run -p skie-tui                          # run it from the checkout
 cargo install --path crates/skie-tui --locked  # or install it as ~/.cargo/bin/skie-tui
 ```
 
-Switch pages with `Tab` or `1`-`8`, move with `j`/`k`, filter with `/`, and press `?` for the
-keys of the current page; `q` quits. Key reference, updates and the page-by-page guide:
+Switch pages with `Tab` or `0`-`9`, move with `j`/`k` and filter with `/`. `m` opens a menu of
+everything a page can do, `:` goes to anything by name, `?` lists the keys and `q` quits. Key reference, updates and the page-by-page guide:
 [crates/skie-tui/README.md](crates/skie-tui/README.md).
 
 ## Linting
@@ -68,16 +68,22 @@ unwrap, index and panic. Unsafe code is denied except in the Windows named-pipe 
 - `crates/skie-terminal` – interactive container terminal: libpod exec session, VT emulation (`alacritty_terminal`), GPUI view
 - `crates/skie-app` – GPUI application (engine state, pages, UI components)
 - `crates/skie-release` – opt-in update check and local crash logs
-- `crates/skie-tui` – terminal UI (ratatui) on the same engine, Kubernetes and Quadlet crates; see [its README](crates/skie-tui/README.md)
+- `crates/skie-tui` – terminal UI (ratatui) on the same engine, Kubernetes, Quadlet and extension crates; see [its README](crates/skie-tui/README.md)
 - `packaging/` – macOS app/DMG, Linux deb/rpm/AppImage, Windows MSI; see [packaging/README.md](packaging/README.md)
 
 Lists (containers, images, pods, volumes, networks) sort by clicking a column header and support multi-select with bulk start/stop/remove. **Prune…** on each of them removes what is not in use, after asking: stopped containers and pods, untagged or all unused images, unused volumes and networks. Long-running operations appear on the Tasks page. The UI updates live from Podman's `/libpod/events` stream, with a slow fallback poll.
 
-Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|processes|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `image-detail:<ref>` / `image-load` / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+Dev helpers: `SKIE_PAGE=containers`, `SKIE_OPEN=container:<name>[:logs|processes|kube|inspect|terminal]` / `SKIE_OPEN=run:<image>` / `SKIE_OPEN=palette[:query]` / `SKIE_OPEN=build` / `SKIE_OPEN=image:<ref>` (tag & push) / `image-detail:<ref>` / `image-load` / `volume:<name>` / `network:<name>` / `pod-create` / `play-kube` / `volume-create` / `network-create` / `setup` (the first-run checklist) / `troubleshooting` open a view directly; `SKIE_CONFIG_DIR=<dir>` keeps settings out of your real config dir; `cargo run -p skie-podman --example probe [-- --write]` checks the engine.
+
+## Troubleshooting
+
+When Podman cannot be reached, **Troubleshoot** (also in Settings, the Help menu and the command palette) checks every step of the way to it: the `podman` program, the machine and each socket. It names the first thing that is wrong and offers what helps, such as starting or restarting the machine. The report below it can be copied or saved for an issue; Skie sends it nowhere.
 
 ## Containers
 
-A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too. **Rename** changes its name, **Save as image** keeps its files and settings (not its volumes) as a new image, and the **Processes** tab lists what runs in it.
+A container's page can **Pause** it (its processes freeze but keep their memory), **Resume** it, and **Kill** it when it does not react to Stop. Start, stop and restart work on a paused container too. **Rename** changes its name, **Save as image** keeps its files and settings (not its volumes) as a new image, the **Processes** tab lists what runs in it, and the **Kube** tab has it as Kubernetes YAML to copy or save.
+
+A published port is a link that opens it in the browser, in the list and on the container's page. The page also lists the **networks** the container is in, with its address in each; it can be connected to others and disconnected while it runs, unless it uses the engine's own network or shares its pod's. A container with a **health check** shows Healthy, Unhealthy or Starting instead of Running, and its page says what the check runs, what it last printed and how often it failed; **Check now** runs it.
 
 The dashboard's **Disk** card shows how full the engine's disk is. **Measure** adds what images, containers and volumes take up, and how much of that nothing uses.
 
@@ -100,7 +106,7 @@ All of these stream through `skie-podman`'s own incremental reader (`stream.rs`)
 ## Pods, volumes and networks
 
 - **Pods** – create (name, port mappings, and optionally move existing containers in: Podman can't re-parent a container, so each is recreated inside the pod with its image, command, env, labels and mounts, then the original is removed — volumes are kept). The pod page lists its containers, shows `inspect`, and generates Kubernetes YAML (optionally with a Service) that you can copy or save. **Play Kube** creates pods from pasted YAML or a file.
-- **Volumes** – create (name, driver, labels), details with the containers using the volume, `inspect`, and *Prune unused* (click twice to confirm).
+- **Volumes** – create (name, driver, labels), **Measure sizes** (Podman reads every file for it, so only when asked) with sorting by size, details with the containers using the volume, `inspect`, and *Prune unused* (click twice to confirm).
 - **Networks** – create (name, driver, subnet/gateway, DNS, internal, IPv6, labels), details with attached containers, `inspect`, and *Prune unused*.
 
 ## Compose, registries, stats
@@ -146,8 +152,9 @@ Skie runs its own **local Kubernetes cluster**, like OrbStack: press **Enable Ku
 
 The page also browses and manages **any** cluster in your kubeconfig, but only after you click its context. It drives clusters through `kubectl` (so exec plugins, OIDC and cloud auth work as usual); every call pins `--context=<your choice>` and the object's own namespace, nothing polls, and Skie never uses kubectl's implicit current context. "Make default" runs `kubectl config use-context` on request. Needs `kubectl` on `PATH` (or in `/usr/local/bin`, `/opt/homebrew/bin`).
 
-- **Inspect:** click any name for its YAML, `describe` output (with events) or, for pods, the last 500 log lines of all containers.
-- **Manage:** delete pods, deployments, services and namespaces (a second click confirms), scale a deployment with − / +, rolling-restart it, create namespaces. `default` and `kube-*` namespaces can't be deleted from here, nodes are read-only, and object names are validated so they can never be read as flags.
+- **Browse:** pods, deployments, jobs, cron jobs, services, ingresses, config maps, secrets, volume claims, nodes and namespaces.
+- **Inspect:** click any name for its YAML, `describe` output (with events) or, for pods and jobs, the last 500 log lines of all containers. A secret's values are left out of its YAML until you press **Show values** (they are base64, as Kubernetes keeps them).
+- **Manage:** delete anything listed except nodes (a second click confirms), scale a deployment with − / +, rolling-restart it, create namespaces. `default` and `kube-*` namespaces can't be deleted from here, nodes are read-only, and object names are validated so they can never be read as flags.
 - **Apply YAML:** paste any manifest, pick a namespace, **Dry run** (`--dry-run=server`), then **Apply** with a confirming click.
 - **Deploy a Podman pod:** pick a pod (YAML comes from `/libpod/generate/kube`), pick a namespace, optionally dry run, then deploy with a second click.
 
@@ -162,7 +169,16 @@ Quadlets live where systemd runs. On Linux that is your own user session (`~/.co
 The **Docker Compatibility** page probes `$DOCKER_HOST`, `/var/run/docker.sock` and the usual Docker Desktop / Colima / Rancher Desktop / OrbStack sockets with `GET /version` and tells you whether `docker` talks to Podman, a real Docker engine, or nothing, with copy-paste steps (`sudo podman-mac-helper install` on macOS, `podman.socket` + `podman-docker` on Linux). Detection is read-only; real Docker daemons are collected in `docker_compat::Compat::docker_engines()` so the engine abstraction can target them later.
 ## Background mode
 
-Like Podman Desktop, Skie can keep working with its window closed. On macOS and Windows a tray (menu bar) icon shows Podman's status — hollow ring when the engine is down, filled when it is running — with a menu to show the window, start or stop each Podman machine, and quit. Closing the window leaves Skie running (the engine, event stream and running tasks live at app level, so reopening loses nothing); on macOS the dock icon also reopens it. Optional **start at login** installs a launchd agent (macOS), an XDG autostart entry (Linux) or a `Run` registry value (Windows), with **start hidden** to go straight to the tray (`skie --background`). While Skie isn't focused you get a desktop notification when a long task finishes or fails and when Podman stops. All of it is under **Settings → Background**; Linux has no tray, so there Skie quits when its window closes.
+Like Podman Desktop, Skie can keep working with its window closed. A tray (menu bar) icon shows Podman's status — hollow ring when the engine is down, filled when it is running — with a menu to show the window, start or stop each Podman machine, and quit. Closing the window leaves Skie running: the engine, pulls, pushes, builds and Kubernetes port-forwards carry on, and reopening the window shows them again.
+
+To get the window back, use the tray, the dock on macOS, or start Skie again: there is only ever one Skie per user, and starting it a second time brings the first one forward.
+
+Optional **start at login** installs a launchd agent (macOS), an XDG autostart entry (Linux) or a `Run` registry value (Windows), with **start hidden** to open no window (`skie --background`). While Skie isn't focused you get a desktop notification when a long task finishes or fails and when Podman stops. All of it is under **Settings → Background**.
+
+Two things are different on Linux:
+
+- The tray icon is a StatusNotifierItem, which KDE, Xfce, Cinnamon and others show. GNOME needs its AppIndicator extension. Without a tray Skie still runs in the background and says so the first time; start it again to get the window back.
+- The UI library ends its event loop with the last window, so Skie restarts itself without one. A task, transfer or port-forward would not survive that, so while one runs, closing the window minimises it instead.
 
 ## Settings, themes and shortcuts
 

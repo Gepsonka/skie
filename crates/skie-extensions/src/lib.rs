@@ -10,6 +10,7 @@
 mod bridge;
 mod host;
 pub mod install;
+mod listing;
 mod manifest;
 mod state;
 pub mod when;
@@ -18,6 +19,9 @@ pub use bridge::{ConnectionInfo, ProviderInfo, RegistrySuggestion};
 pub use host::{
     CommandInfo, ConfigField, ConfigKind, EngineProvider, ExtState, ExtensionHost, ExtensionInfo,
     HostEvent, Level, MenuInfo, default_extensions_dir,
+};
+pub use listing::{
+    SuggestedRegistry, menu_items, parse_setting, providers, setting_text, suggested_registries,
 };
 pub use manifest::{
     CommandContribution, ConfigProperty, ConfigSection, Kind, Manifest, MenuContribution,

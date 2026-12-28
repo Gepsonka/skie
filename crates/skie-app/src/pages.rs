@@ -11,12 +11,13 @@ use gpui_component::{
 };
 use skie_podman::{
     Client,
-    models::{Container, ContainerState, Image},
+    models::{Container, Image},
 };
 use skie_terminal::TerminalView;
 
 use crate::{
     app::{DetailTab, Page, Route, Skie},
+    connections::{container_badge, port_links},
     engine::{Connection, Engine},
     fmt,
     image_detail::image_size,
@@ -26,8 +27,8 @@ use crate::{
     sort::{List, SortKey, sort_containers, sort_images},
     theme,
     ui::{
-        Kind, MONO, W, badge, button, card, cell, code_block, eid, empty, kv, page, table,
-        table_row, text_cell,
+        Kind, MONO, W, badge, button, card, cell, eid, empty, kv, kv_with, page, table, table_row,
+        text_cell,
     },
 };
 
@@ -47,14 +48,12 @@ pub fn run(
     })
 }
 
-fn container_badge(state: ContainerState) -> (gpui::Rgba, &'static str) {
-    match state {
-        ContainerState::Running => (theme::green(), "Running"),
-        ContainerState::Paused => (theme::amber(), "Paused"),
-        ContainerState::Created => (theme::amber(), "Created"),
-        ContainerState::Exited => (theme::gray(), "Exited"),
-        ContainerState::Other => (theme::gray(), "Unknown"),
-    }
+fn troubleshoot_button(kind: Kind, cx: &Context<'_, Skie>) -> Div {
+    div().mt_3().child(
+        button("troubleshoot", "Troubleshoot", kind, false).on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| this.go(Route::Troubleshooting, window, cx),
+        )),
+    )
 }
 
 /// What the button that gets a container going is called.
@@ -124,8 +123,10 @@ impl Skie {
             }
             Connection::MachineStarting(name) => {
                 empty(&format!("Starting “{name}”…"), "This can take a minute.")
+                    .child(troubleshoot_button(Kind::Subtle, cx))
             }
-            Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg),
+            Connection::Unreachable(msg) => empty("Can't reach the Podman engine", msg)
+                .child(troubleshoot_button(Kind::Primary, cx)),
             Connection::Connecting | Connection::Running => empty("Connecting to Podman…", ""),
         }
     }
@@ -324,14 +325,9 @@ impl Skie {
                     .map(|c| {
                         let key = format!("container:{}", c.id);
                         let busy = engine.is_busy(&key);
-                        let (color, label) = container_badge(c.container_state());
-                        let ports = c
-                            .ports
-                            .iter()
-                            .filter(|p| p.host_port > 0)
-                            .map(|p| format!("{}→{}", p.host_port, p.container_port))
-                            .collect::<Vec<_>>()
-                            .join(", ");
+                        let (color, label) = container_badge(c);
+                        let ports =
+                            port_links(c, |p| format!("{}→{}", p.host_port, p.container_port), cx);
                         let id = c.id.clone();
                         let name = c.name().to_owned();
                         let toggle = {
@@ -404,7 +400,10 @@ impl Skie {
                                     ),
                             ))
                             .child(text_cell(cols[2].1, fmt::short_image(&c.image).to_owned()))
-                            .child(text_cell(cols[3].1, ports))
+                            .child(cell(
+                                cols[3].1,
+                                div().flex().flex_wrap().gap_x_2().children(ports),
+                            ))
                             .child(text_cell(
                                 cols[4].1,
                                 fmt::ago(c.created_unix().unwrap_or(0)),
@@ -544,7 +543,7 @@ impl Skie {
         };
         let key = format!("container:{}", c.id);
         let busy = engine.is_busy(&key);
-        let (_, label) = container_badge(c.container_state());
+        let (_, label) = container_badge(c);
 
         let name = c.name().to_owned();
         let state_buttons = Self::state_buttons(c, &key, busy, cx);
@@ -569,6 +568,7 @@ impl Skie {
                 DetailTab::Summary,
                 DetailTab::Logs,
                 DetailTab::Processes,
+                DetailTab::Kube,
                 DetailTab::Inspect,
                 DetailTab::Terminal,
             ]
@@ -578,6 +578,7 @@ impl Skie {
                     DetailTab::Summary => "Summary",
                     DetailTab::Logs => "Logs",
                     DetailTab::Processes => "Processes",
+                    DetailTab::Kube => "Kube",
                     DetailTab::Inspect => "Inspect",
                     DetailTab::Terminal => "Terminal",
                 };
@@ -601,18 +602,11 @@ impl Skie {
             }),
         );
 
-        // Err carries (title, hint) for an empty-state placeholder.
-        let text_of = |r: &Option<Result<String, String>>, what: &str| match r {
-            None => Err((format!("Loading {what}…"), String::new())),
-            Some(Err(e)) => Err((format!("Couldn't load {what}"), e.clone())),
-            Some(Ok(t)) => Ok(t.clone()),
-        };
         let body = match self.detail.tab {
             DetailTab::Summary => {
-                let ports = c
-                    .ports
-                    .iter()
-                    .map(|p| {
+                let ports = port_links(
+                    c,
+                    |p| {
                         format!(
                             "{}:{} → {}/{}",
                             p.host_ip_or_any(),
@@ -620,23 +614,20 @@ impl Skie {
                             p.container_port,
                             p.protocol
                         )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                    },
+                    cx,
+                );
                 let details = card()
                     .child(kv("State", label))
                     .child(kv("Name", c.name()))
                     .child(kv("ID", c.id.clone()))
                     .child(kv("Image", c.image.clone()))
                     .child(kv("Command", fmt::command_line(&c.command)))
-                    .child(kv(
-                        "Ports",
-                        if ports.is_empty() {
-                            "—".into()
-                        } else {
-                            ports
-                        },
-                    ))
+                    .child(if ports.is_empty() {
+                        kv("Ports", "—")
+                    } else {
+                        kv_with("Ports", div().flex().flex_wrap().gap_x_4().children(ports))
+                    })
                     .child(kv(
                         "Pod",
                         if c.pod_name.is_empty() {
@@ -657,20 +648,23 @@ impl Skie {
                         .overflow_y_scroll()
                         .gap_3()
                         .child(self.container_stats_panel(&c.id, c.is_running(), cx))
-                        .child(details),
+                        .child(details)
+                        .children(self.connection_cards(c, engine, cx)),
                 )
             }
             DetailTab::Logs => self.container_logs(cx),
             DetailTab::Processes => self.processes_tab(c.is_running()),
             DetailTab::Terminal => self.terminal_tab(),
-            DetailTab::Inspect => match text_of(&self.detail.inspect, "details") {
-                Ok(t) => div().flex().flex_col().flex_1().min_h_0().child(code_block(
-                    "inspect",
-                    &t,
-                    &self.detail.inspect_scroll,
-                )),
-                Err((title, hint)) => empty(&title, &hint),
-            },
+            DetailTab::Kube => self.kube_panel(c.name(), cx),
+            DetailTab::Inspect => Self::text_panel(
+                cx,
+                "inspect",
+                &self.detail.inspect,
+                &self.detail.inspect_scroll,
+                "details",
+                format!("{}-inspect.json", c.name()),
+                None,
+            ),
         };
 
         page(

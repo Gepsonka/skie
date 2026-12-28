@@ -79,6 +79,10 @@ pub struct Proxy {
     pub bypass: String,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an on/off setting of its own"
+)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -94,7 +98,7 @@ pub struct Settings {
     pub startup_page: String,
     /// Closing the window leaves Skie running (tray / menu bar, or the dock on macOS).
     pub run_in_background: bool,
-    /// Show the tray (menu bar) icon. Ignored on platforms without one.
+    /// Show the tray (menu bar) icon. A Linux desktop may have no place for it.
     pub show_tray_icon: bool,
     /// Launch Skie when you log in.
     pub start_at_login: bool,
@@ -102,6 +106,8 @@ pub struct Settings {
     pub start_hidden: bool,
     /// Desktop notifications for finished tasks and engine changes while Skie isn't focused.
     pub notifications: bool,
+    /// The notification that Skie keeps running after its window closed has been shown.
+    pub told_background: bool,
     /// The first-run setup screen was seen and left with "Continue".
     pub setup_done: bool,
 }
@@ -120,6 +126,7 @@ impl Default for Settings {
             start_at_login: false,
             start_hidden: false,
             notifications: true,
+            told_background: false,
             setup_done: false,
         }
     }
@@ -409,22 +416,33 @@ impl SettingsView {
 pub enum SettingsEvent {
     /// Open the first-run setup screen again.
     RunSetup,
+    /// Open the Troubleshooting page.
+    Troubleshoot,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
-/// The "Run setup again" card.
+/// The card that leads to the setup and troubleshooting screens.
 fn setup_section(cx: &Context<'_, SettingsView>) -> Div {
     section(
         "Setup",
-        "Check Podman, its engine, Quadlets, Compose and Kubernetes again, with a fix for anything missing.",
+        "Check Podman, its engine, Quadlets, Compose and Kubernetes again, with a fix for anything missing. If Podman is there but does not work, see Troubleshooting.",
     )
     .child(
-        div().flex().child(
-            ui::button("settings-run-setup", "Run setup again", Kind::Subtle, false).on_click(
-                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RunSetup)),
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                ui::button("settings-run-setup", "Run setup again", Kind::Subtle, false).on_click(
+                    cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::RunSetup)),
+                ),
+            )
+            .child(
+                ui::button("settings-troubleshoot", "Troubleshooting", Kind::Subtle, false)
+                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                        cx.emit(SettingsEvent::Troubleshoot);
+                    })),
             ),
-        ),
     )
 }
 
@@ -707,27 +725,33 @@ impl Render for SettingsView {
         } else {
             "system tray"
         };
-        let mut background = section(
+        let tray_hint = if crate::titlebar::FREEDESKTOP {
+            "Shows Podman's status and lets you start or stop machines. GNOME needs its AppIndicator extension for it."
+        } else {
+            "Shows Podman's status and lets you start or stop machines."
+        };
+        let background = section(
             "Background",
             "Keep Skie working with its window closed, like Podman Desktop.",
         )
         .child(bg_toggle(
             "bg-run",
             "Keep running when the window closes",
-            "Tasks finish and Podman stays watched; reopen from the tray or dock.",
+            if cfg!(target_os = "macos") {
+                "Tasks finish and Podman stays watched; reopen from the menu bar or dock."
+            } else {
+                "Tasks finish and Podman stays watched; reopen from the tray or by starting Skie again."
+            },
             s.run_in_background,
             |s, v| s.run_in_background = v,
-        ));
-        if background::Tray::supported() {
-            background = background.child(bg_toggle(
-                "bg-tray",
-                &format!("Show {tray_word} icon"),
-                "Shows Podman's status and lets you start or stop machines.",
-                s.show_tray_icon,
-                |s, v| s.show_tray_icon = v,
-            ));
-        }
-        background = background
+        ))
+        .child(bg_toggle(
+            "bg-tray",
+            &format!("Show {tray_word} icon"),
+            tray_hint,
+            s.show_tray_icon,
+            |s, v| s.show_tray_icon = v,
+        ))
             .child(bg_toggle(
                 "bg-login",
                 "Start Skie at login",
@@ -738,7 +762,7 @@ impl Render for SettingsView {
             .child(bg_toggle(
                 "bg-hidden",
                 "Start hidden",
-                "At login, open straight to the tray without a window.",
+                "At login, start in the background without opening a window.",
                 s.start_hidden,
                 |s, v| s.start_hidden = v,
             ))
@@ -893,6 +917,7 @@ mod tests {
             start_at_login: true,
             start_hidden: true,
             notifications: false,
+            told_background: true,
             setup_done: true,
         };
         let json = serde_json::to_string(&s).unwrap();

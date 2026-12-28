@@ -1,20 +1,18 @@
 //! The Images page.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::widgets::Cell;
 use skie_podman::models::Image;
 
-use super::table::{self, Data, Spec};
+use super::table::{self, Spec};
 use crate::app::App;
 use crate::fmt::{format_age, format_size};
+use crate::watch::now_unix;
 
 pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let view = app.images();
     let all = &app.snapshot().images;
-    let rows = view.visible(all);
     let now = now_unix();
     let spec = Spec {
         title: "Images",
@@ -56,21 +54,5 @@ pub(super) fn render(app: &App, frame: &mut Frame<'_>, area: Rect) {
         prune: "",
         prompt: "Pull image:",
     };
-    let data = Data {
-        mode: view.mode(),
-        filter: view.filter(),
-        selected: view.selected_index(&rows),
-        rows: &rows,
-        total: all.len(),
-    };
-    table::render(frame, area, &spec, &data);
-}
-
-/// Seconds since the epoch; the clock is read here, at the edge, so age formatting stays pure.
-pub(super) fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
+    table::render_list(frame, area, &spec, view.list(), all);
 }

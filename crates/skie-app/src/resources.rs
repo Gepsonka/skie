@@ -395,9 +395,29 @@ impl Skie {
         cx.notify();
     }
 
-    /// (Re)generates Kubernetes YAML for the pod being viewed.
+    /// Kubernetes YAML of the pod or container `name`, to copy or save.
+    pub fn kube_panel(&self, name: &str, cx: &Context<'_, Self>) -> Div {
+        let service = check("kube-service", "Include a Service", self.res.kube_service).on_click(
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.res.kube_service = !this.res.kube_service;
+                this.load_kube(cx);
+                cx.notify();
+            }),
+        );
+        Self::text_panel(
+            cx,
+            "kube",
+            &self.res.kube,
+            &self.res.kube_scroll,
+            "Kubernetes YAML",
+            format!("{name}.yaml"),
+            Some(service),
+        )
+    }
+
+    /// (Re)generates Kubernetes YAML for the pod or container being viewed.
     pub fn load_kube(&mut self, cx: &Context<'_, Self>) {
-        let Route::Pod(id) = self.route.clone() else {
+        let (Route::Pod(id) | Route::Container(id)) = self.route.clone() else {
             return;
         };
         let service = self.res.kube_service;

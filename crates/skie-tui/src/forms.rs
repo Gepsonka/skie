@@ -1,17 +1,28 @@
-//! The concrete forms (run a container, create a volume, network or pod): their fields, and how
+//! The concrete forms (run a container, build an image, create a volume, …): their fields, and how
 //! a filled-in form becomes an engine [`Command`].
 //!
 //! Parsing is deliberately plain: comma-separated lists, `a:b` pairs. Every parser is a pure
 //! function that says which input it did not understand.
 
-use skie_podman::machine::MachineSpec;
+use std::path::{Path, PathBuf};
+
+use skie_extensions::{ConfigKind, parse_setting};
+use skie_podman::machine::{MachineResources, MachineSpec};
+use skie_podman::registry::SearchRegistry;
 use skie_podman::{
-    Mount, NetworkMode, NetworkSpec, PodSpec, RestartPolicy, RunSpec, VolumeSpec, is_cidr,
+    BuildSpec, Credentials, Mount, NetworkMode, NetworkSpec, PodSpec, PushOptions, RestartPolicy,
+    RunSpec, Security, VolumeSpec, input, is_cidr,
 };
 
 use crate::engine::{Command, MachineCommand};
-use crate::form::{Field, Form};
+use crate::ext_worker::ExtCommand;
+use crate::form::{Field, Form, expand_home};
+use crate::kube_worker::{KubeCommand, KubeObject, KubeQuery};
+use crate::load::Load;
+use crate::local::{EditFor, Local};
+use crate::ops::{ContainerOp, Hidden, Op};
 use crate::quadlet_worker::QuadletCommand;
+use crate::settings::Settings;
 
 /// Which form is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +37,126 @@ pub enum FormKind {
     /// Create a network.
     Network,
     /// Create a pod.
-    Pod,
+    Pod {
+        /// Names of the containers to move into it.
+        containers: Vec<String>,
+    },
+    /// Give a container another name.
+    Rename {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+    },
+    /// Save a container as an image.
+    Commit {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+    },
+    /// Write a container's files to an archive.
+    Export {
+        /// Its id.
+        id: String,
+        /// Its name.
+        name: String,
+    },
+    /// Give an image another name.
+    Tag {
+        /// The image.
+        source: String,
+    },
+    /// Push an image to a registry.
+    Push {
+        /// The image.
+        source: String,
+    },
+    /// Look for images in a registry.
+    Search,
+    /// Build an image.
+    Build,
+    /// Write images to an archive.
+    SaveImages {
+        /// The images.
+        references: Vec<String>,
+    },
+    /// Read images from an archive.
+    LoadImages,
+    /// Make an image of an archive of files.
+    ImportImage,
+    /// Create pods from Kubernetes YAML.
+    PlayKube,
+    /// Create a pod in a Kubernetes cluster.
+    Deploy {
+        /// The pod's id.
+        id: String,
+        /// The pod's name.
+        name: String,
+    },
+    /// Create a secret, or replace the value of one.
+    Secret {
+        /// The secret whose value to replace.
+        replace: Option<String>,
+    },
+    /// Save the login for a registry.
+    Login {
+        /// The registry, if it is known already.
+        registry: String,
+    },
+    /// Change what a machine may use.
+    MachineResources {
+        /// The machine.
+        name: String,
+        /// What it may use now.
+        current: MachineResources,
+    },
+    /// Save some text to a file.
+    SaveText {
+        /// The suggested file name.
+        name: String,
+        /// The text.
+        text: String,
+    },
+    /// Install an extension from a folder.
+    InstallFolder,
+    /// Install an extension from an image.
+    InstallImage,
+    /// Change an extension's setting.
+    ExtensionSetting {
+        /// The setting's name.
+        key: String,
+        /// What it holds.
+        kind: ConfigKind,
+        /// Its value now.
+        text: String,
+    },
+    /// Create a namespace in a cluster.
+    Namespace {
+        /// The cluster's context.
+        context: String,
+    },
+    /// Apply Kubernetes YAML to a cluster.
+    Apply {
+        /// The cluster and namespace, and the list to show again afterwards.
+        target: KubeQuery,
+    },
+    /// Forward a port of something in a cluster to this computer.
+    Forward {
+        /// The cluster's context.
+        context: String,
+        /// What to forward to.
+        object: KubeObject,
+        /// Its port, if it is known.
+        remote: Option<u16>,
+    },
+    /// Change the settings.
+    Settings {
+        /// The ones shared with the desktop app.
+        settings: Settings,
+        /// Whether to look for a newer release at every start.
+        check_updates: bool,
+    },
     /// Create a Podman machine.
     Machine,
     /// Create a quadlet from the starter template for its kind.
@@ -60,6 +190,19 @@ pub fn new_form(kind: &FormKind) -> Form {
                 Field::text("memory", "Memory", "MiB, or with m/g: 512, 2g"),
                 Field::text("cpus", "CPUs", "e.g. 1.5"),
                 Field::toggle("remove", "Remove when it exits", false),
+                Field::toggle("interactive", "Keep a terminal open", false),
+                Field::text("entrypoint", "Entrypoint", "overrides the image's"),
+                Field::text("workdir", "Directory", "where the command starts"),
+                Field::text("user", "User", "name or number, with or without :group"),
+                Field::text("hostname", "Hostname", "optional"),
+                Field::text("dns", "DNS servers", "1.1.1.1, 9.9.9.9"),
+                Field::text("hosts", "Extra hosts", "db:10.0.0.5, me:host-gateway"),
+                Field::text("secrets", "Secrets", "server-key, TOKEN=api-token"),
+                Field::text("cap_add", "Add capabilities", "NET_ADMIN"),
+                Field::text("cap_drop", "Drop capabilities", "ALL"),
+                Field::toggle("read_only", "Read-only file system", false),
+                Field::toggle("no_new", "No new privileges", false),
+                Field::toggle("privileged", "Privileged", false),
             ],
         ),
         FormKind::Volume => Form::new(
@@ -114,16 +257,320 @@ pub fn new_form(kind: &FormKind) -> Form {
                 "web.container; also .pod .volume .network .kube .image .build",
             )],
         ),
-        FormKind::Pod => Form::new(
+        FormKind::Pod { containers } => Form::new(
             "Create a pod",
             "Create",
             vec![
                 Field::text("name", "Name", "optional; generated if empty"),
                 Field::text("ports", "Ports", "8080:80, 9090:90  (host:container)"),
+                Field::text("containers", "Move in containers", "web, db; optional")
+                    .with_text(&containers.join(", ")),
             ],
         ),
+        FormKind::Rename { name, .. } => Form::new(
+            &format!("Rename {name}"),
+            "Rename",
+            vec![Field::text("name", "New name", "").with_text(name)],
+        ),
+        FormKind::Commit { name, .. } => Form::new(
+            &format!("Save {name} as an image"),
+            "Save",
+            vec![Field::text("image", "Image name", "localhost/name:tag")],
+        ),
+        FormKind::Export { name, .. } => Form::new(
+            &format!("Export the files of {name}"),
+            "Export",
+            vec![Field::path("path", "Archive", "").with_text(&format!("~/{name}.tar"))],
+        ),
+        FormKind::Tag { source } => Form::new(
+            &format!("Add a name to {source}"),
+            "Add",
+            vec![Field::text(
+                "name",
+                "Name",
+                "registry/name:tag, ready to push",
+            )],
+        ),
+        FormKind::Push { source } => Form::new(
+            &format!("Push {source}"),
+            "Push",
+            vec![
+                Field::text("to", "To", "registry/name:tag").with_text(source),
+                Field::text("user", "User", "empty for the saved login"),
+                Field::hidden("password", "Password or token", "empty for the saved login"),
+                Field::toggle("insecure", "Do not check the certificate", false),
+            ],
+        ),
+        FormKind::MachineResources { name, current } => Form::new(
+            &format!("Change machine {name}"),
+            "Change",
+            vec![
+                Field::text("cpus", "CPUs", "").with_text(&current.cpus.to_string()),
+                Field::text("memory", "Memory (MiB)", "")
+                    .with_text(&current.memory_mib.to_string()),
+                Field::text("disk", "Disk (GiB)", "it can only grow")
+                    .with_text(&current.disk_gib.to_string()),
+                Field::toggle(
+                    "rootful",
+                    "Rootful (containers run as root)",
+                    current.rootful,
+                ),
+            ],
+        ),
+        FormKind::Secret { replace } => new_secret_form(replace.as_deref()),
+        FormKind::Login { registry } => Form::new(
+            "Save a registry login",
+            "Save",
+            vec![
+                Field::text("registry", "Registry", "docker.io, quay.io, ghcr.io …")
+                    .with_text(registry),
+                Field::text("user", "User", ""),
+                Field::hidden("password", "Password or token", "kept in the keychain"),
+            ],
+        ),
+        FormKind::Namespace { context } => Form::new(
+            &format!("Create a namespace in {context}"),
+            "Create",
+            vec![Field::text("name", "Name", "letters, digits and -")],
+        ),
+        FormKind::InstallFolder | FormKind::InstallImage | FormKind::ExtensionSetting { .. } => {
+            new_extension_form(kind)
+        }
+        FormKind::Forward { object, remote, .. } => {
+            let port = remote.map(|port| port.to_string()).unwrap_or_default();
+            Form::new(
+                &format!("Forward a port of {}", object.name),
+                "Forward",
+                vec![
+                    Field::text("remote", "Its port", "the one it listens on, such as 80")
+                        .with_text(&port),
+                    Field::text("local", "Port on this computer", "empty for a fitting one"),
+                ],
+            )
+        }
+        FormKind::Settings {
+            settings,
+            check_updates,
+        } => new_settings_form(settings, *check_updates),
+        FormKind::Search
+        | FormKind::Build
+        | FormKind::SaveImages { .. }
+        | FormKind::LoadImages
+        | FormKind::ImportImage
+        | FormKind::PlayKube
+        | FormKind::Deploy { .. }
+        | FormKind::Apply { .. }
+        | FormKind::SaveText { .. } => new_file_form(kind),
     }
 }
+
+/// The forms that are about extensions.
+fn new_extension_form(kind: &FormKind) -> Form {
+    match kind {
+        FormKind::InstallFolder => Form::new(
+            "Install an extension",
+            "Install",
+            vec![Field::path("folder", "Folder", "with its package.json")],
+        ),
+        FormKind::InstallImage => Form::new(
+            "Install an extension from an image",
+            "Install",
+            vec![Field::text(
+                "image",
+                "Image",
+                "ghcr.io/someone/extension:latest",
+            )],
+        ),
+        FormKind::ExtensionSetting { key, kind, text } => Form::new(
+            &format!("Change {key}"),
+            "Save",
+            vec![
+                Field::text(
+                    "value",
+                    "Value",
+                    match kind {
+                        ConfigKind::Integer => "a whole number; empty for the default",
+                        ConfigKind::Number => "a number; empty for the default",
+                        _ => "empty for the default",
+                    },
+                )
+                .with_text(text),
+            ],
+        ),
+        _ => Form::new("", "", Vec::new()),
+    }
+}
+
+/// The forms that are about files and archives.
+fn new_file_form(kind: &FormKind) -> Form {
+    match kind {
+        FormKind::Search => Form::new(
+            "Look for images in a registry",
+            "Search",
+            vec![
+                Field::text("query", "Look for", "nginx"),
+                Field::choice("registry", "In", REGISTRIES),
+            ],
+        ),
+        FormKind::Build => Form::new(
+            "Build an image",
+            "Build",
+            vec![
+                Field::path("context", "Folder", "with everything the build needs"),
+                Field::path("file", "Containerfile", "empty to look for it there"),
+                Field::text("tag", "Image name", "localhost/name:tag"),
+                Field::text("args", "Build arguments", "KEY=value, OTHER=value"),
+                Field::text("target", "Stage", "empty for the last one"),
+                Field::text("platform", "Platforms", "linux/amd64, linux/arm64"),
+                Field::toggle("no_cache", "Build every step again", false),
+            ],
+        ),
+        FormKind::SaveImages { references } => {
+            let name = match references.as_slice() {
+                [one] => one
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(one)
+                    .chars()
+                    .map(|letter| if letter == ':' { '-' } else { letter })
+                    .collect(),
+                _ => "images".to_owned(),
+            };
+            Form::new(
+                &format!(
+                    "Save {} to an archive",
+                    crate::fmt::count(references.len(), "image")
+                ),
+                "Save",
+                vec![Field::path("path", "Archive", "").with_text(&format!("~/{name}.tar"))],
+            )
+        }
+        FormKind::LoadImages => Form::new(
+            "Load images from an archive",
+            "Load",
+            vec![Field::path("path", "Archive", "made by podman save")],
+        ),
+        FormKind::ImportImage => Form::new(
+            "Make an image of an archive of files",
+            "Import",
+            vec![
+                Field::path("path", "Archive", "a .tar with a file system"),
+                Field::text("name", "Image name", "localhost/name:tag"),
+            ],
+        ),
+        FormKind::PlayKube => Form::new(
+            "Create pods from Kubernetes YAML",
+            "Create",
+            vec![
+                Field::path("path", "File", "empty to write it in your editor"),
+                Field::toggle("start", "Start them", true),
+            ],
+        ),
+        FormKind::Deploy { name, .. } => Form::new(
+            &format!("Create pod {name} in Kubernetes"),
+            "Create",
+            vec![
+                Field::text("context", "Context", "as on the Kubernetes page"),
+                Field::text("namespace", "Namespace", "").with_text("default"),
+                Field::toggle("service", "With a Service for its ports", true),
+                Field::toggle("dry_run", "Only check it", false),
+            ],
+        ),
+        FormKind::Apply { target } => Form::new(
+            &format!("Apply Kubernetes YAML to {}", target.context),
+            "Apply",
+            vec![
+                Field::path("path", "File", "empty to write it in your editor"),
+                Field::text("namespace", "Namespace", "")
+                    .with_text(target.namespace.as_deref().unwrap_or("default")),
+                Field::toggle("dry_run", "Only check it", false),
+            ],
+        ),
+        FormKind::SaveText { name, .. } => Form::new(
+            "Save to a file",
+            "Save",
+            vec![Field::path("path", "File", "").with_text(&format!("~/{name}"))],
+        ),
+        _ => Form::new("", "", Vec::new()),
+    }
+}
+
+/// Where images can be looked for.
+const REGISTRIES: &[&str] = &["Docker Hub", "Quay"];
+
+fn new_secret_form(replace: Option<&str>) -> Form {
+    let mut fields = Vec::new();
+    if replace.is_none() {
+        fields.push(Field::text("name", "Name", "letters, digits, _ . -"));
+    }
+    fields.push(Field::hidden("value", "Value", "type or paste it"));
+    fields.push(Field::path(
+        "path",
+        "Or from a file",
+        "for keys and certificates",
+    ));
+    replace
+        .map_or_else(
+            || Form::new("Create a secret", "Create", Vec::new()),
+            |name| {
+                Form::new(
+                    &format!("Give secret {name} a new value"),
+                    "Replace",
+                    Vec::new(),
+                )
+            },
+        )
+        .with_fields(fields)
+}
+
+fn new_settings_form(settings: &Settings, check_updates: bool) -> Form {
+    Form::new(
+        "Settings",
+        "Save",
+        vec![
+            Field::path("podman", "Podman program", "empty to look for it")
+                .with_text(&settings.podman_path),
+            Field::path("socket", "Engine socket", "empty to look for it")
+                .with_text(&settings.socket_path),
+            Field::text("http", "HTTP proxy", "http://proxy:3128").with_text(&settings.http_proxy),
+            Field::text("https", "HTTPS proxy", "http://proxy:3128")
+                .with_text(&settings.https_proxy),
+            Field::text("no_proxy", "Without the proxy", "localhost,.example.com")
+                .with_text(&settings.no_proxy),
+            Field::choice("startup", "First page", STARTUP_PAGES).with_text(
+                STARTUP_PAGES
+                    .iter()
+                    .find(|page| page.to_lowercase() == settings.startup_page)
+                    .or_else(|| STARTUP_PAGES.first())
+                    .copied()
+                    .unwrap_or_default(),
+            ),
+            Field::toggle(
+                "updates",
+                "Look for a newer skie-tui at every start",
+                check_updates,
+            ),
+        ],
+    )
+}
+
+/// The pages to start on; the first stands for no choice.
+const STARTUP_PAGES: &[&str] = &[
+    "Not set",
+    "Dashboard",
+    "Containers",
+    "Pods",
+    "Images",
+    "Volumes",
+    "Networks",
+    "Kubernetes",
+    "Machines",
+    "Quadlets",
+    "Compose",
+    "Secrets",
+    "Registries",
+    "Tasks",
+];
 
 /// Turn a filled-in form into the command that carries it out, or say what is wrong with it.
 ///
@@ -132,7 +579,7 @@ pub fn new_form(kind: &FormKind) -> Form {
 /// What is wrong with the form, ready to show the user.
 pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
     match kind {
-        FormKind::Run { .. } => build_run(form).map(|spec| Command::RunContainer(Box::new(spec))),
+        FormKind::Run { .. } => build_run(form).map(|spec| Command::Op(Op::Run(Box::new(spec)))),
         FormKind::Volume => Ok(Command::CreateVolume(VolumeSpec {
             name: form.text("name").to_owned(),
             driver: form.text("driver").to_owned(),
@@ -149,11 +596,329 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
                 name: name.to_owned(),
             }))
         }
-        FormKind::Pod => Ok(Command::CreatePod(PodSpec {
-            name: form.text("name").to_owned(),
-            ports: parse_ports(form.text("ports"))?,
+        FormKind::Pod { .. } => Ok(Command::Op(Op::CreatePod {
+            spec: PodSpec {
+                name: form.text("name").to_owned(),
+                ports: parse_ports(form.text("ports"))?,
+            },
+            containers: input::parse_names(form.text("containers")),
         })),
+        FormKind::Rename { id, name } => Ok(container_op(
+            id,
+            name,
+            ContainerOp::Rename(required(form, "name", "A name")?),
+        )),
+        FormKind::Commit { id, name } => {
+            let image = required(form, "image", "An image name")?;
+            Ok(container_op(id, name, ContainerOp::Commit(image)))
+        }
+        FormKind::Export { id, name } => Ok(container_op(
+            id,
+            name,
+            ContainerOp::Export(file(form, "path")?),
+        )),
+        FormKind::Tag { source } => Ok(Command::Op(Op::Tag {
+            source: source.clone(),
+            name: required(form, "name", "A name")?,
+        })),
+        FormKind::Push { source } => build_push(source, form),
+        FormKind::MachineResources { name, current } => {
+            let resources = MachineResources {
+                cpus: whole_number(form, "cpus", "CPUs")?,
+                memory_mib: whole_number(form, "memory", "Memory")?,
+                disk_gib: whole_number(form, "disk", "Disk")?,
+                rootful: form.is_on("rootful"),
+            };
+            resources.validate()?;
+            if resources.disk_gib < current.disk_gib {
+                return Err(format!(
+                    "Disk: it cannot shrink below {} GiB",
+                    current.disk_gib
+                ));
+            }
+            Ok(Command::Machine(MachineCommand::Resources {
+                name: name.clone(),
+                resources,
+            }))
+        }
+        FormKind::Secret { replace } => build_secret(replace.as_deref(), form),
+        FormKind::Login { .. } => Ok(Command::Op(Op::Login {
+            registry: required(form, "registry", "A registry")?,
+            username: required(form, "user", "A user")?,
+            password: Hidden(required(form, "password", "A password or token")?),
+        })),
+        FormKind::Namespace { context } => Ok(Command::Kube(KubeCommand::CreateNamespace {
+            context: context.clone(),
+            name: required(form, "name", "A name")?,
+        })),
+        FormKind::InstallFolder => {
+            let folder = expand_home(&required(form, "folder", "A folder")?);
+            if !folder.is_dir() {
+                return Err(format!("{} is not a folder", folder.display()));
+            }
+            Ok(Command::Extension(ExtCommand::InstallFolder(folder)))
+        }
+        FormKind::InstallImage => Ok(Command::Extension(ExtCommand::InstallImage(required(
+            form, "image", "An image",
+        )?))),
+        FormKind::ExtensionSetting { key, kind, .. } => {
+            Ok(Command::Extension(ExtCommand::SetConfig {
+                key: key.clone(),
+                value: parse_setting(*kind, form.text("value"))?,
+            }))
+        }
+        FormKind::Forward {
+            context, object, ..
+        } => Ok(Command::Kube(KubeCommand::Forward {
+            context: context.clone(),
+            object: object.clone(),
+            remote: whole_number(form, "remote", "Its port")?,
+            local: if form.text("local").is_empty() {
+                None
+            } else {
+                Some(whole_number(form, "local", "Port on this computer")?)
+            },
+        })),
+        FormKind::Settings { .. } => {
+            let page = form.text("startup").to_lowercase();
+            Ok(Command::Local(Local::SaveSettings {
+                settings: Settings {
+                    podman_path: form.text("podman").to_owned(),
+                    socket_path: form.text("socket").to_owned(),
+                    http_proxy: form.text("http").to_owned(),
+                    https_proxy: form.text("https").to_owned(),
+                    no_proxy: form.text("no_proxy").to_owned(),
+                    startup_page: if page == "not set" {
+                        String::new()
+                    } else {
+                        page
+                    },
+                },
+                check_updates: form.is_on("updates"),
+            }))
+        }
+        FormKind::Search
+        | FormKind::Build
+        | FormKind::SaveImages { .. }
+        | FormKind::LoadImages
+        | FormKind::ImportImage
+        | FormKind::PlayKube
+        | FormKind::Deploy { .. }
+        | FormKind::Apply { .. }
+        | FormKind::SaveText { .. } => build_file_form(kind, form),
     }
+}
+
+fn build_file_form(kind: &FormKind, form: &Form) -> Result<Command, String> {
+    match kind {
+        FormKind::Search => Ok(Command::Load(Load::Search {
+            registry: if form.text("registry") == "Quay" {
+                SearchRegistry::Quay
+            } else {
+                SearchRegistry::DockerHub
+            },
+            query: required(form, "query", "Something to look for")?,
+        })),
+        FormKind::Build => build_image(form),
+        FormKind::SaveImages { references } => Ok(Command::Op(Op::SaveImages {
+            references: references.clone(),
+            dest: file(form, "path")?,
+        })),
+        FormKind::LoadImages => Ok(Command::Op(Op::LoadImages {
+            archive: existing_file(form, "path")?,
+        })),
+        FormKind::ImportImage => Ok(Command::Op(Op::ImportImage {
+            archive: existing_file(form, "path")?,
+            name: required(form, "name", "An image name")?,
+        })),
+        FormKind::PlayKube => {
+            let start = form.is_on("start");
+            if form.text("path").is_empty() {
+                return Ok(Command::Local(Local::Edit(EditFor::PlayKube { start })));
+            }
+            Ok(Command::Op(Op::PlayKube {
+                yaml: read_text(form, "path")?,
+                start,
+            }))
+        }
+        FormKind::Deploy { id, name } => Ok(Command::Op(Op::Deploy {
+            id: id.clone(),
+            name: name.clone(),
+            context: required(form, "context", "A context")?,
+            namespace: required(form, "namespace", "A namespace")?,
+            service: form.is_on("service"),
+            dry_run: form.is_on("dry_run"),
+        })),
+        FormKind::Apply { target } => {
+            let target = KubeQuery {
+                namespace: Some(required(form, "namespace", "A namespace")?),
+                ..target.clone()
+            };
+            let dry_run = form.is_on("dry_run");
+            if form.text("path").is_empty() {
+                return Ok(Command::Local(Local::Edit(EditFor::Apply {
+                    target,
+                    dry_run,
+                })));
+            }
+            Ok(Command::Kube(KubeCommand::Apply {
+                target,
+                yaml: read_text(form, "path")?,
+                dry_run,
+            }))
+        }
+        FormKind::SaveText { text, .. } => Ok(Command::Local(Local::SaveText {
+            path: file(form, "path")?,
+            text: text.clone(),
+        })),
+        _ => Err("This form cannot be sent".to_owned()),
+    }
+}
+
+/// What to ask before doing what a form says, if it would change something it cannot undo.
+#[must_use]
+pub fn question(command: &Command) -> Option<String> {
+    let written: Option<&Path> = match command {
+        Command::Op(
+            Op::SaveImages { dest, .. }
+            | Op::Container {
+                op: ContainerOp::Export(dest),
+                ..
+            },
+        ) => Some(dest),
+        Command::Local(Local::SaveText { path, .. }) => Some(path),
+        Command::Op(Op::Deploy {
+            name,
+            context,
+            namespace,
+            dry_run: false,
+            ..
+        }) => {
+            return Some(format!(
+                "Create {name} in {context}, namespace {namespace}?"
+            ));
+        }
+        Command::Kube(KubeCommand::Apply {
+            target,
+            dry_run: false,
+            ..
+        }) => {
+            return Some(format!(
+                "Apply the YAML to {}, namespace {}?",
+                target.context,
+                target.namespace.as_deref().unwrap_or_default()
+            ));
+        }
+        _ => None,
+    };
+    written
+        .filter(|path| path.exists())
+        .map(|path| format!("{} exists. Replace it?", path.display()))
+}
+
+fn container_op(id: &str, name: &str, op: ContainerOp) -> Command {
+    Command::Op(Op::Container {
+        op,
+        id: id.to_owned(),
+        name: name.to_owned(),
+    })
+}
+
+fn required(form: &Form, id: &str, what: &str) -> Result<String, String> {
+    let text = form.text(id);
+    if text.is_empty() {
+        Err(format!("{what} is needed"))
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
+/// The file a field names, whether it exists or not.
+fn file(form: &Form, id: &str) -> Result<PathBuf, String> {
+    let path = expand_home(&required(form, id, "A file")?);
+    if path.is_dir() {
+        return Err(format!("{} is a folder", path.display()));
+    }
+    Ok(path)
+}
+
+fn existing_file(form: &Form, id: &str) -> Result<PathBuf, String> {
+    let path = file(form, id)?;
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("{} does not exist", path.display()))
+    }
+}
+
+fn read_text(form: &Form, id: &str) -> Result<String, String> {
+    let path = existing_file(form, id)?;
+    std::fs::read_to_string(&path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))
+}
+
+fn whole_number<T: std::str::FromStr>(form: &Form, id: &str, label: &str) -> Result<T, String> {
+    required(form, id, label)?
+        .parse()
+        .map_err(|_error| format!("{label}: \"{}\" does not fit", form.text(id)))
+}
+
+fn build_push(source: &str, form: &Form) -> Result<Command, String> {
+    let credentials = match (form.text("user"), form.text("password")) {
+        ("", "") => None,
+        ("", _) => return Err("A user is needed with the password".to_owned()),
+        (_, "") => return Err("A password or token is needed with the user".to_owned()),
+        (username, password) => Some(Credentials {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        }),
+    };
+    Ok(Command::Op(Op::Push {
+        source: source.to_owned(),
+        options: PushOptions {
+            destination: required(form, "to", "A destination")?,
+            skip_tls_verify: form.is_on("insecure"),
+            credentials,
+        },
+    }))
+}
+
+fn build_secret(replace: Option<&str>, form: &Form) -> Result<Command, String> {
+    let name = match replace {
+        Some(name) => name.to_owned(),
+        None => required(form, "name", "A name")?,
+    };
+    let value = match (form.raw("value"), form.text("path")) {
+        ("", "") => return Err("A value or a file is needed".to_owned()),
+        ("", _) => read_text(form, "path")?,
+        (typed, "") => typed.to_owned(),
+        (_, _) => return Err("Give a value or a file, not both".to_owned()),
+    };
+    Ok(Command::Op(Op::CreateSecret {
+        name,
+        value: Hidden(value),
+        replace: replace.is_some(),
+    }))
+}
+
+fn build_image(form: &Form) -> Result<Command, String> {
+    let context = expand_home(&required(form, "context", "A folder")?);
+    if !context.is_dir() {
+        return Err(format!("{} is not a folder", context.display()));
+    }
+    let optional = |id: &str| Some(form.text(id).to_owned()).filter(|text| !text.is_empty());
+    let spec = BuildSpec {
+        context,
+        containerfile: optional("file").map(|path| expand_home(&path)),
+        tags: input::parse_names(form.text("tag")),
+        build_args: parse_pairs(form.text("args"), "Build arguments")?,
+        target: optional("target"),
+        platform: optional("platform"),
+        no_cache: form.is_on("no_cache"),
+    };
+    spec.resolve_containerfile()
+        .map_err(|error| error.to_string())?;
+    Ok(Command::Op(Op::Build(Box::new(spec))))
 }
 
 fn build_run(form: &Form) -> Result<RunSpec, String> {
@@ -166,18 +931,28 @@ fn build_run(form: &Form) -> Result<RunSpec, String> {
         name: form.text("name").to_owned(),
         ports: parse_ports(form.text("ports"))?,
         env: parse_pairs(form.text("env"), "Environment")?,
-        command: form
-            .text("command")
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
+        command: input::split_command(form.text("command"))?,
         remove_on_exit: form.is_on("remove"),
         mounts: parse_mounts(form.text("volumes"))?,
         network: parse_network(form.text("network")),
         restart: parse_restart(form.text("restart"))?,
         memory_bytes: parse_memory(form.text("memory"))?,
         cpus: parse_cpus(form.text("cpus"))?,
-        ..RunSpec::default()
+        interactive: form.is_on("interactive"),
+        entrypoint: input::split_command(form.text("entrypoint"))?,
+        workdir: form.text("workdir").to_owned(),
+        user: form.text("user").to_owned(),
+        hostname: form.text("hostname").to_owned(),
+        dns: input::parse_dns(form.text("dns"))?,
+        hosts: input::parse_hosts(form.text("hosts"))?,
+        secrets: input::parse_secrets(form.text("secrets"))?,
+        security: Security {
+            privileged: form.is_on("privileged"),
+            read_only_root: form.is_on("read_only"),
+            no_new_privileges: form.is_on("no_new"),
+            cap_add: input::parse_capabilities(form.text("cap_add"))?,
+            cap_drop: input::parse_capabilities(form.text("cap_drop"))?,
+        },
     })
 }
 
@@ -297,7 +1072,7 @@ pub fn parse_mounts(text: &str) -> Result<Vec<Mount>, String> {
             let container = container.to_owned();
             Ok(if looks_like_path(source) {
                 Mount::Bind {
-                    host: source.to_owned(),
+                    host: expand_home(source).display().to_string(),
                     container,
                     read_only,
                 }
@@ -396,7 +1171,12 @@ mod tests {
     };
     use crate::engine::{Command, MachineCommand};
     use crate::form::Form;
+    use crate::forms::question;
+    use crate::kube_worker::{KubeCommand, KubeQuery};
+    use crate::local::{EditFor, Local};
+    use crate::ops::Op;
     use crate::quadlet_worker::QuadletCommand;
+    use skie_podman::machine::MachineResources;
 
     fn fill(form: &mut Form, id: &str, text: &str) {
         // Focus the field by tabbing to it, type the text, then come back to the start.
@@ -592,13 +1372,13 @@ mod tests {
         fill(&mut form, "name", "web");
         fill(&mut form, "ports", "8080:80");
         fill(&mut form, "env", "MODE=prod");
-        fill(&mut form, "command", "nginx -g  daemon off;");
+        fill(&mut form, "command", "nginx -g  'daemon off;'");
         fill(&mut form, "volumes", "html:/usr/share/nginx/html:ro");
         fill(&mut form, "network", "host");
         fill(&mut form, "restart", "always");
         fill(&mut form, "memory", "256");
         fill(&mut form, "cpus", "0.5");
-        let Ok(Command::RunContainer(spec)) = build(&kind, &form) else {
+        let Ok(Command::Op(Op::Run(spec))) = build(&kind, &form) else {
             panic!("expected a run command");
         };
         assert_eq!(spec.image, "nginx", "image");
@@ -607,8 +1387,8 @@ mod tests {
         assert_eq!(spec.env, [("MODE".to_owned(), "prod".to_owned())], "env");
         assert_eq!(
             spec.command,
-            ["nginx", "-g", "daemon", "off;"],
-            "command split on whitespace"
+            ["nginx", "-g", "daemon off;"],
+            "split like a shell does"
         );
         assert_eq!(spec.mounts.len(), 1, "one mount");
         assert_eq!(spec.network, NetworkMode::Host, "network");
@@ -764,10 +1544,13 @@ mod tests {
 
     #[test]
     fn the_pod_form_parses_ports() {
-        let mut form = new_form(&FormKind::Pod);
+        let kind = FormKind::Pod {
+            containers: vec!["web".to_owned(), "db".to_owned()],
+        };
+        let mut form = new_form(&kind);
         fill(&mut form, "name", "api");
         fill(&mut form, "ports", "8080:80");
-        let Ok(Command::CreatePod(spec)) = build(&FormKind::Pod, &form) else {
+        let Ok(Command::Op(Op::CreatePod { spec, containers })) = build(&kind, &form) else {
             panic!("expected a create command");
         };
         assert_eq!(
@@ -775,5 +1558,128 @@ mod tests {
             ("api", &[(8080, 80)][..]),
             "pod spec"
         );
+        assert_eq!(containers, ["web", "db"], "the marked ones");
+    }
+
+    #[test]
+    fn the_run_form_has_the_less_common_options_too() {
+        let kind = FormKind::Run {
+            image: "nginx".to_owned(),
+        };
+        let mut form = new_form(&kind);
+        fill(&mut form, "user", "1000:1000");
+        fill(&mut form, "dns", "1.1.1.1");
+        fill(&mut form, "secrets", "server-key");
+        fill(&mut form, "cap_drop", "all");
+        let Ok(Command::Op(Op::Run(spec))) = build(&kind, &form) else {
+            panic!("expected a run command");
+        };
+        assert_eq!(spec.user, "1000:1000");
+        assert_eq!(spec.dns.len(), 1);
+        assert_eq!(spec.secrets.len(), 1);
+        assert_eq!(spec.security.cap_drop, ["ALL"]);
+        assert!(!spec.security.privileged);
+    }
+
+    #[test]
+    fn a_secret_is_typed_or_read_from_a_file_but_not_both() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("key.pem");
+        std::fs::write(&path, " from a file\n").expect("write");
+        let kind = FormKind::Secret { replace: None };
+        let value = |form: &Form| match build(&kind, form) {
+            Ok(Command::Op(Op::CreateSecret { value, .. })) => Ok(value.0),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error),
+        };
+        let mut form = new_form(&kind);
+        fill(&mut form, "name", "server-key");
+        assert!(value(&form).is_err(), "neither");
+        fill(&mut form, "value", " spaces count ");
+        assert_eq!(value(&form), Ok(" spaces count ".to_owned()));
+        fill(&mut form, "path", &path.display().to_string());
+        assert!(value(&form).is_err(), "both");
+        let mut form = new_form(&kind);
+        fill(&mut form, "name", "server-key");
+        fill(&mut form, "path", &path.display().to_string());
+        assert_eq!(value(&form), Ok(" from a file\n".to_owned()));
+    }
+
+    #[test]
+    fn a_machine_s_disk_only_grows() {
+        let kind = FormKind::MachineResources {
+            name: "dev".to_owned(),
+            current: MachineResources {
+                cpus: 4,
+                memory_mib: 4096,
+                disk_gib: 100,
+                rootful: false,
+            },
+        };
+        assert!(build(&kind, &new_form(&kind)).is_ok(), "unchanged");
+        let mut form = new_form(&kind);
+        form.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        form.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        form.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert!(
+            build(&kind, &form).is_err_and(|error| error.contains("shrink")),
+            "10 GiB is less than 100"
+        );
+    }
+
+    #[test]
+    fn yaml_comes_from_a_file_or_from_the_editor() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("pod.yaml");
+        std::fs::write(&path, "kind: Pod\n").expect("write");
+        let kind = FormKind::PlayKube;
+        let mut form = new_form(&kind);
+        assert_eq!(
+            build(&kind, &form),
+            Ok(Command::Local(Local::Edit(EditFor::PlayKube {
+                start: true
+            })))
+        );
+        fill(&mut form, "path", &path.display().to_string());
+        assert_eq!(
+            build(&kind, &form),
+            Ok(Command::Op(Op::PlayKube {
+                yaml: "kind: Pod\n".to_owned(),
+                start: true
+            }))
+        );
+        let mut form = new_form(&kind);
+        fill(&mut form, "path", "/no/such/file.yaml");
+        assert!(build(&kind, &form).is_err_and(|error| error.contains("does not exist")));
+    }
+
+    #[test]
+    fn changing_a_cluster_is_asked_about_but_checking_is_not() {
+        let apply = |dry_run| {
+            Command::Kube(KubeCommand::Apply {
+                target: KubeQuery {
+                    context: "prod".to_owned(),
+                    namespace: Some("apps".to_owned()),
+                    kind: skie_kube::ResourceKind::Pod,
+                },
+                yaml: String::new(),
+                dry_run,
+            })
+        };
+        assert!(question(&apply(false)).is_some_and(|text| text.contains("prod, namespace apps")),);
+        assert_eq!(question(&apply(true)), None);
+    }
+
+    #[test]
+    fn a_push_needs_both_halves_of_a_login_or_neither() {
+        let kind = FormKind::Push {
+            source: "quay.io/me/app:1".to_owned(),
+        };
+        let mut form = new_form(&kind);
+        assert!(build(&kind, &form).is_ok(), "the saved login is used");
+        fill(&mut form, "user", "me");
+        assert!(build(&kind, &form).is_err());
+        fill(&mut form, "password", "token");
+        assert!(build(&kind, &form).is_ok());
     }
 }

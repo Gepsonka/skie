@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::form::{Field, FieldKind, Form};
 
 /// Width reserved for the label column.
-const LABEL_WIDTH: usize = 24;
+const LABEL_WIDTH: usize = 30;
 
 pub(super) fn render(form: &Form, frame: &mut Frame<'_>, area: Rect) {
     let block = Block::bordered().title(format!(" {} ", form.title()));
@@ -53,19 +53,41 @@ fn field_line(field: &Field, focused: bool, value_width: usize) -> Line<'static>
     );
     let value = match field.kind {
         FieldKind::Toggle => Span::raw(if field.on { "[x]" } else { "[ ]" }),
-        FieldKind::Text if field.text.is_empty() && !focused => Span::styled(
-            clip_start(field.hint, value_width),
-            Style::new().add_modifier(Modifier::DIM),
-        ),
-        FieldKind::Text => {
-            let cursor = if focused { "█" } else { "" };
-            Span::raw(format!(
-                "{}{cursor}",
-                clip_end(&field.text, value_width.saturating_sub(1))
-            ))
+        FieldKind::Choice(_) => Span::raw(format!("‹ {} ›", field.text)),
+        FieldKind::Text | FieldKind::Path | FieldKind::Hidden
+            if field.text.is_empty() && !focused =>
+        {
+            Span::styled(
+                clip_start(field.hint, value_width),
+                Style::new().add_modifier(Modifier::DIM),
+            )
+        }
+        FieldKind::Text | FieldKind::Path | FieldKind::Hidden => {
+            let shown = if field.kind == FieldKind::Hidden {
+                "•".repeat(field.text.chars().count())
+            } else {
+                field.text.clone()
+            };
+            if focused {
+                let (before, at, after) = around(&shown, field.cursor, value_width);
+                return Line::from(vec![
+                    label,
+                    Span::raw(before),
+                    Span::styled(at, Style::new().add_modifier(Modifier::REVERSED)),
+                    if field.text.is_empty() {
+                        Span::styled(
+                            format!(" {}", clip_start(field.hint, value_width.saturating_sub(2))),
+                            Style::new().add_modifier(Modifier::DIM),
+                        )
+                    } else {
+                        Span::raw(after)
+                    },
+                ]);
+            }
+            Span::raw(clip_start(&shown, value_width))
         }
     };
-    let hint = if focused && field.kind == FieldKind::Text && field.text.is_empty() {
+    let hint = if focused && !field.kind.is_typed() && !field.hint.is_empty() {
         Span::styled(
             format!(" {}", clip_start(field.hint, value_width.saturating_sub(1))),
             Style::new().add_modifier(Modifier::DIM),
@@ -81,34 +103,39 @@ fn clip_start(text: &str, width: usize) -> String {
     text.chars().take(width).collect()
 }
 
-/// The last `width` characters of `text`, so the end being typed stays visible.
-fn clip_end(text: &str, width: usize) -> String {
-    let count = text.chars().count();
-    text.chars().skip(count.saturating_sub(width)).collect()
+/// The part of `text` that fits in `width` with the character at `cursor` in it: what is before
+/// it, the character itself (a space at the end), and what is after.
+fn around(text: &str, cursor: usize, width: usize) -> (String, String, String) {
+    let first = cursor.saturating_add(1).saturating_sub(width.max(1));
+    let mut shown = text.chars().skip(first).take(width.max(1));
+    let before = shown.by_ref().take(cursor.saturating_sub(first)).collect();
+    let at = shown.next().unwrap_or(' ').to_string();
+    (before, at, shown.collect())
 }
 
 /// The key hint line for `form`.
 pub(super) fn help(form: &Form) -> String {
     format!(
-        " Tab/↓ next   Shift-Tab/↑ back   Space: toggle   Ctrl-U: clear   Enter: {}   Esc: cancel ",
+        " Enter: {}   Tab/↓ next   Shift-Tab/↑ back   Space: change   → complete   Esc: cancel ",
         form.submit_label().to_lowercase()
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{clip_end, clip_start};
+    use super::{around, clip_start};
 
     #[test]
-    fn clipping_keeps_the_right_end_and_respects_characters() {
+    fn the_cursor_stays_visible_and_characters_count_once() {
         assert_eq!(clip_start("abcdef", 3), "abc", "start");
-        assert_eq!(clip_end("abcdef", 3), "def", "end");
-        assert_eq!(clip_end("ab", 5), "ab", "short text unchanged");
-        assert_eq!(
-            clip_end("héllo✓", 2),
-            "o✓",
-            "multi-byte characters count as one"
-        );
-        assert_eq!(clip_end("abc", 0), "", "zero width");
+        let parts = |text, cursor, width| {
+            let (before, at, after) = around(text, cursor, width);
+            format!("{before}[{at}]{after}")
+        };
+        assert_eq!(parts("ab", 2, 5), "ab[ ]", "at the end");
+        assert_eq!(parts("abcdef", 6, 3), "ef[ ]", "a long text ends in view");
+        assert_eq!(parts("abcdef", 0, 3), "[a]bc", "and starts in view");
+        assert_eq!(parts("héllo✓", 5, 9), "héllo[✓]", "multi-byte");
+        assert_eq!(parts("abc", 1, 0), "[b]", "no room at all");
     }
 }

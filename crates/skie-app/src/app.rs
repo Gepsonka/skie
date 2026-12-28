@@ -1,9 +1,12 @@
 //! Root view: window chrome, routing, sidebar, toasts, and the state shared by pages.
 
 use crate::ui::Clickable as _;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 use futures::{StreamExt as _, channel::mpsc::unbounded};
@@ -18,6 +21,8 @@ use skie_release::{Prefs, UpdateInfo, autoupdate};
 use skie_terminal::{Palette as TermPalette, TerminalView};
 
 use crate::{
+    background::Core,
+    connections::Seen,
     docker::DockerView,
     engine::{Connection, Engine},
     ext_page::ExtUi,
@@ -42,6 +47,7 @@ use crate::{
     stats::StatsStore,
     theme, titlebar,
     transfers::Transfers,
+    trouble::TroubleState,
     ui::{self, Kind, eid},
 };
 
@@ -155,6 +161,8 @@ pub enum Route {
     NetworkCreate,
     /// The first-run checklist (see `setup_page.rs`).
     Setup,
+    /// Why Podman cannot be reached (see `trouble.rs`).
+    Troubleshooting,
     /// The form for a new secret, or for a new value of the named one.
     SecretCreate(Option<String>),
 }
@@ -164,6 +172,7 @@ pub enum DetailTab {
     Summary,
     Logs,
     Processes,
+    Kube,
     Inspect,
     Terminal,
 }
@@ -173,6 +182,11 @@ pub struct Detail {
     pub logs: LogView,
     pub logs_focus: FocusHandle,
     pub inspect: Option<Result<String, String>>,
+    /// Reading `inspect` again after a change.
+    pub inspect_task: Option<Task<()>>,
+    pub seen: Option<Seen>,
+    /// When `inspect` was last asked for.
+    pub read_at: Option<Instant>,
     pub inspect_scroll: ScrollHandle,
     /// Opened lazily the first time the Terminal tab is shown; dropped when leaving the page.
     pub terminal: Option<Entity<TerminalView>>,
@@ -238,23 +252,24 @@ pub struct Skie {
     pub stats: Entity<StatsStore>,
     /// The setup screen's checks and messages.
     pub setup: SetupState,
+    pub trouble: TroubleState,
     _subs: Vec<Subscription>,
 }
 
 impl Skie {
-    pub fn new(
-        engine: Entity<Engine>,
-        extensions: Entity<Extensions>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Self {
+    pub fn new(core: Core, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let Core {
+            engine,
+            extensions,
+            transfers,
+            forwards,
+        } = core;
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let pull = cx
             .new(|cx| InputState::new(window, cx).placeholder("Image to pull, e.g. nginx:alpine"));
         let machines_view = cx.new(|cx| MachinesView::new(engine.clone(), window, cx));
         let settings_view = cx.new(|cx| SettingsView::new(engine.clone(), window, cx));
         let focus = cx.focus_handle();
-        let transfers = cx.new(|_| Transfers::new());
         let registries = cx.new(|cx| Registries::new(window, cx));
         let stats = cx.new(|cx| StatsStore::new(engine.clone(), cx));
         let search_input = registries.read(cx).search.clone();
@@ -284,6 +299,8 @@ impl Skie {
             }),
             cx.observe(&engine, |this, _, cx| {
                 this.setup_engine_changed(cx);
+                this.trouble_engine_changed(cx);
+                this.container_engine_changed(cx);
                 cx.notify();
             }),
             cx.subscribe_in(
@@ -291,6 +308,7 @@ impl Skie {
                 window,
                 |this, _, ev: &SettingsEvent, window, cx| match ev {
                     SettingsEvent::RunSetup => this.go(Route::Setup, window, cx),
+                    SettingsEvent::Troubleshoot => this.go(Route::Troubleshooting, window, cx),
                 },
             ),
             cx.observe(&transfers, |_, _, cx| cx.notify()),
@@ -326,7 +344,7 @@ impl Skie {
         let dev_open = std::env::var("SKIE_OPEN").is_ok_and(|v| !v.is_empty());
         let first_run = !settings::get(cx).setup_done && forced.is_none() && !dev_open;
 
-        let kube = cx.new(|cx| KubeView::new(engine.clone(), window, cx));
+        let kube = cx.new(|cx| KubeView::new(engine.clone(), forwards, window, cx));
         let quadlets = cx.new(|cx| QuadletsView::new(engine.clone(), window, cx));
         let docker = cx.new(|cx| DockerView::new(engine.clone(), cx));
         let ext_ui = ExtUi::new(window, cx);
@@ -346,6 +364,9 @@ impl Skie {
                 logs: LogView::new(),
                 logs_focus: cx.focus_handle(),
                 inspect: None,
+                inspect_task: None,
+                seen: None,
+                read_at: None,
                 inspect_scroll: ScrollHandle::new(),
                 terminal: None,
                 processes: None,
@@ -367,6 +388,7 @@ impl Skie {
             registries,
             stats,
             setup: SetupState::default(),
+            trouble: TroubleState::default(),
             _subs: subs,
         };
         settings::apply_appearance(window, cx);
@@ -459,7 +481,7 @@ impl Skie {
 
     /// Dev convenience for screenshots: `SKIE_OPEN=palette[:query]`, `run:nginx`, `build`, `image:<ref>`,
     /// `container:<name>[:logs|inspect|terminal]`, `volume:<name>`, `network:<name>`, `pod-create`,
-    /// `play-kube`, `volume-create`, `network-create`, `setup`.
+    /// `play-kube`, `volume-create`, `network-create`, `setup`, `troubleshooting`.
     fn dev_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Ok(spec) = std::env::var("SKIE_OPEN") else {
             return;
@@ -485,6 +507,7 @@ impl Skie {
             (Some("volume-create"), _) => self.go(Route::VolumeCreate, window, cx),
             (Some("network-create"), _) => self.go(Route::NetworkCreate, window, cx),
             (Some("setup"), _) => self.go(Route::Setup, window, cx),
+            (Some("troubleshooting"), _) => self.go(Route::Troubleshooting, window, cx),
             (Some("volume"), Some(name)) => self.go(Route::Volume(name.to_owned()), window, cx),
             (Some("network"), Some(name)) => self.go(Route::Network(name.to_owned()), window, cx),
             (Some("container"), Some(target)) => {
@@ -493,6 +516,7 @@ impl Skie {
                     Some("logs") => DetailTab::Logs,
                     Some("inspect") => DetailTab::Inspect,
                     Some("processes") => DetailTab::Processes,
+                    Some("kube") => DetailTab::Kube,
                     Some("terminal") => DetailTab::Terminal,
                     _ => DetailTab::Summary,
                 };
@@ -537,6 +561,9 @@ impl Skie {
         self.detail.tab = DetailTab::Summary;
         self.detail.logs = LogView::new();
         self.detail.inspect = None;
+        self.detail.inspect_task = None;
+        self.detail.seen = None;
+        self.detail.read_at = None;
         self.detail.terminal = None;
         self.detail.processes_task = None;
         self.run = None;
@@ -558,10 +585,15 @@ impl Skie {
         self.sync_stats(cx);
         if let Some(id) = container {
             self.watch_container(id, cx);
+            self.container_engine_changed(cx);
         }
         self.enter_resource_route(window, cx);
         if self.route == Route::Setup {
             self.start_setup_checks(cx);
+        }
+        self.trouble = TroubleState::default();
+        if self.route == Route::Troubleshooting {
+            self.start_diagnosis(cx);
         }
         cx.notify();
     }
@@ -574,6 +606,10 @@ impl Skie {
         self.detail.processes_task = None;
         if tab == DetailTab::Processes {
             self.watch_processes(cx);
+        }
+        // The container may have changed since it was last generated.
+        if tab == DetailTab::Kube {
+            self.load_kube(cx);
         }
         cx.notify();
     }
@@ -768,7 +804,7 @@ impl Skie {
             .update(cx, |t, cx| t.start_pull(&engine, reference, cx));
     }
 
-    /// The sidebar entry to highlight; none for the setup screen.
+    /// The sidebar entry to highlight; none for the setup and troubleshooting screens.
     const fn active_page(&self) -> Option<Page> {
         Some(match &self.route {
             Route::Page(p) => *p,
@@ -782,7 +818,7 @@ impl Skie {
             Route::Volume(_) | Route::VolumeCreate => Page::Volumes,
             Route::Network(_) | Route::NetworkCreate => Page::Networks,
             Route::SecretCreate(_) => Page::Secrets,
-            Route::Setup => return None,
+            Route::Setup | Route::Troubleshooting => return None,
         })
     }
 
@@ -1233,6 +1269,7 @@ impl Render for Skie {
             Route::Network(name) => self.network_detail(&name, engine, cx),
             Route::NetworkCreate => self.network_create(cx),
             Route::Setup => self.setup_page(cx),
+            Route::Troubleshooting => self.trouble_page(engine, cx),
         };
 
         div()
@@ -1258,6 +1295,9 @@ impl Render for Skie {
                 this.focus_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh_all(cx)))
+            .on_action(cx.listener(|this, _: &menu::Troubleshoot, window, cx| {
+                this.go(Route::Troubleshooting, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.go(Route::Page(Page::Settings), window, cx);
             }))

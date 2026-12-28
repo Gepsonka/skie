@@ -1,8 +1,10 @@
-//! Top-level pages shown in the tab bar.
+//! Top-level pages, in the order of the sidebar.
 
 /// A top-level page, mirroring the sections of the Skie desktop app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
+    /// What is there and how busy it is.
+    Dashboard,
     /// Running and stopped containers.
     #[default]
     Containers,
@@ -20,11 +22,28 @@ pub enum Page {
     Machines,
     /// Quadlets: containers and friends run as systemd services.
     Quadlets,
+    /// Compose projects.
+    Compose,
+    /// Podman secrets.
+    Secrets,
+    /// Registries with a saved login.
+    Registries,
+    /// Who answers `docker` commands.
+    Docker,
+    /// Why Podman cannot be reached.
+    Troubleshooting,
+    /// What is running and what was run.
+    Tasks,
+    /// Programs that add to Skie.
+    Extensions,
+    /// Settings, shared with the desktop app.
+    Settings,
 }
 
 impl Page {
-    /// Every page, in tab-bar order.
-    pub const ALL: [Self; 8] = [
+    /// Every page, in display order.
+    pub const ALL: [Self; 17] = [
+        Self::Dashboard,
         Self::Containers,
         Self::Pods,
         Self::Images,
@@ -33,12 +52,21 @@ impl Page {
         Self::Kubernetes,
         Self::Machines,
         Self::Quadlets,
+        Self::Compose,
+        Self::Secrets,
+        Self::Registries,
+        Self::Docker,
+        Self::Troubleshooting,
+        Self::Tasks,
+        Self::Extensions,
+        Self::Settings,
     ];
 
-    /// The label shown in the tab bar.
+    /// The label shown in the sidebar.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Dashboard => "Dashboard",
             Self::Containers => "Containers",
             Self::Pods => "Pods",
             Self::Images => "Images",
@@ -47,59 +75,84 @@ impl Page {
             Self::Kubernetes => "Kubernetes",
             Self::Machines => "Machines",
             Self::Quadlets => "Quadlets",
+            Self::Compose => "Compose",
+            Self::Secrets => "Secrets",
+            Self::Registries => "Registries",
+            Self::Docker => "Docker",
+            Self::Troubleshooting => "Troubleshooting",
+            Self::Tasks => "Tasks",
+            Self::Extensions => "Extensions",
+            Self::Settings => "Settings",
         }
     }
 
-    /// Zero-based position in [`Page::ALL`].
+    /// The name used in the settings file.
     #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Containers => 0,
-            Self::Pods => 1,
-            Self::Images => 2,
-            Self::Volumes => 3,
-            Self::Networks => 4,
-            Self::Kubernetes => 5,
-            Self::Machines => 6,
-            Self::Quadlets => 7,
-        }
+    pub fn slug(self) -> String {
+        self.title().to_lowercase()
     }
 
-    /// The page to the right, wrapping around.
+    /// The page with this [`Page::slug`].
     #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Containers => Self::Pods,
-            Self::Pods => Self::Images,
-            Self::Images => Self::Volumes,
-            Self::Volumes => Self::Networks,
-            Self::Networks => Self::Kubernetes,
-            Self::Kubernetes => Self::Machines,
-            Self::Machines => Self::Quadlets,
-            Self::Quadlets => Self::Containers,
-        }
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.slug() == slug)
     }
 
-    /// The page to the left, wrapping around.
+    /// Position in [`Page::ALL`].
     #[must_use]
-    pub const fn previous(self) -> Self {
-        match self {
-            Self::Containers => Self::Quadlets,
-            Self::Quadlets => Self::Machines,
-            Self::Machines => Self::Kubernetes,
-            Self::Pods => Self::Containers,
-            Self::Images => Self::Pods,
-            Self::Volumes => Self::Images,
-            Self::Networks => Self::Volumes,
-            Self::Kubernetes => Self::Networks,
-        }
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|page| *page == self)
+            .unwrap_or_default()
     }
 
-    /// The page behind the one-based shortcut digit (`1` is the first tab).
+    /// The page after this one, wrapping around.
     #[must_use]
-    pub fn from_number(number: u32) -> Option<Self> {
-        let position = usize::try_from(number).ok()?.checked_sub(1)?;
-        Self::ALL.get(position).copied()
+    pub fn next(self) -> Self {
+        Self::ALL
+            .get(self.index().saturating_add(1))
+            .or_else(|| Self::ALL.first())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The page before this one, wrapping around.
+    #[must_use]
+    pub fn previous(self) -> Self {
+        self.index()
+            .checked_sub(1)
+            .and_then(|index| Self::ALL.get(index))
+            .or_else(|| Self::ALL.last())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The digit that opens this page, for the first ten.
+    #[must_use]
+    pub fn digit(self) -> Option<char> {
+        char::from_digit(u32::try_from(self.index()).ok()?, 10)
+    }
+
+    /// The page behind a shortcut digit.
+    #[must_use]
+    pub fn from_digit(digit: u32) -> Option<Self> {
+        Self::ALL.get(usize::try_from(digit).ok()?).copied()
+    }
+
+    /// Whether the page shows what the engine has, and so has nothing to show without one.
+    #[must_use]
+    pub const fn needs_engine(self) -> bool {
+        matches!(
+            self,
+            Self::Containers
+                | Self::Pods
+                | Self::Images
+                | Self::Volumes
+                | Self::Networks
+                | Self::Compose
+                | Self::Secrets
+        )
     }
 }
 
@@ -113,28 +166,25 @@ mod tests {
             assert_eq!(page.next().previous(), page, "next/previous must invert");
             assert_eq!(page.previous().next(), page, "previous/next must invert");
         }
-        assert_eq!(Page::Quadlets.next(), Page::Containers, "next wraps");
-        assert_eq!(
-            Page::Containers.previous(),
-            Page::Quadlets,
-            "previous wraps"
-        );
+        assert_eq!(Page::Settings.next(), Page::Dashboard, "next wraps");
+        assert_eq!(Page::Dashboard.previous(), Page::Settings, "previous wraps");
     }
 
     #[test]
-    fn index_matches_position_in_all() {
-        for (position, page) in Page::ALL.into_iter().enumerate() {
-            assert_eq!(page.index(), position, "index of {page:?}");
+    fn digits_open_the_first_ten_pages() {
+        assert_eq!(Page::from_digit(0), Some(Page::Dashboard));
+        assert_eq!(Page::from_digit(1), Some(Page::Containers));
+        assert_eq!(Page::from_digit(7), Some(Page::Machines));
+        assert_eq!(Page::from_digit(9), Some(Page::Compose));
+        assert_eq!(Page::Machines.digit(), Some('7'));
+        assert_eq!(Page::Secrets.digit(), None, "reached with : or Tab");
+    }
+
+    #[test]
+    fn slugs_name_one_page_each() {
+        for page in Page::ALL {
+            assert_eq!(Page::from_slug(&page.slug()), Some(page));
         }
-    }
-
-    #[test]
-    fn from_number_is_one_based_and_bounded() {
-        assert_eq!(Page::from_number(1), Some(Page::Containers));
-        assert_eq!(Page::from_number(6), Some(Page::Kubernetes));
-        assert_eq!(Page::from_number(0), None);
-        assert_eq!(Page::from_number(7), Some(Page::Machines));
-        assert_eq!(Page::from_number(8), Some(Page::Quadlets));
-        assert_eq!(Page::from_number(9), None);
+        assert_eq!(Page::from_slug(""), None);
     }
 }

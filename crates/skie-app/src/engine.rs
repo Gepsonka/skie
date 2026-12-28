@@ -4,13 +4,13 @@
 //! the cached [`Snapshot`] and call `run_op` / `start_machine` / `stop_machine` to mutate things.
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use futures::{StreamExt as _, channel::mpsc};
@@ -28,6 +28,8 @@ use crate::{settings, tasks::TaskLog};
 const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// A burst of events (a container start emits several) triggers one refresh.
 const EVENT_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How many connection changes to remember.
+const HISTORY: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
@@ -39,6 +41,27 @@ pub enum Connection {
     MachineStarting(String),
     Unreachable(String),
     Running,
+}
+
+impl Connection {
+    /// One line for the tray, the Troubleshooting page and its report.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Connecting => "Connecting to Podman…".to_owned(),
+            Self::NoPodman => "Podman is not installed".to_owned(),
+            Self::NoMachine => "No Podman machine yet".to_owned(),
+            Self::MachineStopped(n) => format!("Machine {n} is stopped"),
+            Self::MachineStarting(n) => format!("Starting machine {n}…"),
+            Self::Unreachable(_) => "Podman is not responding".to_owned(),
+            Self::Running => "Podman is running".to_owned(),
+        }
+    }
+}
+
+/// When the connection became what it was next.
+pub struct Change {
+    pub at: SystemTime,
+    pub to: Connection,
 }
 
 #[derive(Clone, Default)]
@@ -73,6 +96,8 @@ pub struct Engine {
     pub last_error: Option<String>,
     /// True while the `/libpod/events` stream is connected.
     pub events_live: bool,
+    /// The last changes of `connection`, oldest first, for the Troubleshooting page.
+    pub history: VecDeque<Change>,
     client: Option<Client>,
     /// The current connection, shared with the extension host and event threads.
     shared_client: Arc<Mutex<Option<Client>>>,
@@ -151,6 +176,7 @@ impl Engine {
             tasks: TaskLog::default(),
             last_error: None,
             events_live: false,
+            history: VecDeque::new(),
             client: None,
             shared_client,
             refreshing: false,
@@ -266,8 +292,22 @@ impl Engine {
         cx.notify();
     }
 
+    fn remember(&mut self) {
+        if self.history.back().map(|c| &c.to) == Some(&self.connection) {
+            return;
+        }
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(Change {
+            at: SystemTime::now(),
+            to: self.connection.clone(),
+        });
+    }
+
     fn apply(&mut self, r: PollResult) {
         self.connection = r.connection;
+        self.remember();
         self.client = r.client;
         if let Ok(mut shared) = self.shared_client.lock() {
             (*shared).clone_from(&self.client);
@@ -377,28 +417,39 @@ impl Engine {
     }
 
     pub fn set_machine_running(&mut self, name: String, start: bool, cx: &mut Context<'_, Self>) {
+        if start {
+            self.run_machine(name, "Start", true, machine::start_machine, cx);
+        } else {
+            self.run_machine(name, "Stop", false, machine::stop_machine, cx);
+        }
+    }
+
+    pub fn restart_machine(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        self.run_machine(name, "Restart", true, machine::restart_machine, cx);
+    }
+
+    fn run_machine(
+        &mut self,
+        name: String,
+        verb: &str,
+        starts: bool,
+        op: fn(&str) -> skie_podman::Result<()>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let key = format!("machine:{name}");
         if !self.busy.insert(key.clone()) {
             return;
         }
-        if start {
+        if starts {
             self.connection = Connection::MachineStarting(name.clone());
+            self.remember();
         }
-        let id = self.tasks.start(format!(
-            "{} machine {name}",
-            if start { "Start" } else { "Stop" }
-        ));
+        let id = self.tasks.start(format!("{verb} machine {name}"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    if start {
-                        machine::start_machine(&name)
-                    } else {
-                        machine::stop_machine(&name)
-                    }
-                })
+                .spawn(async move { op(&name) })
                 .await;
             this.update(cx, |this, cx| {
                 this.busy.remove(&key);
@@ -446,8 +497,16 @@ fn poll(previous: Option<Client>, socket_override: Option<PathBuf>) -> PollResul
     }
 
     let podman_version = machine::podman_version().ok();
-    // Fails on hosts without `podman machine` (native Linux); that's fine.
-    let machines = machine::list_machines().unwrap_or_default();
+    let listed = machine::list_machines();
+    // Fails on hosts without `podman machine` (native Linux); that's fine. Elsewhere it must not
+    // pass for having no machine.
+    let list_error = listed
+        .as_ref()
+        .err()
+        .filter(|_| machine::machines_supported())
+        .map(ToString::to_string);
+    let machines = listed.unwrap_or_default();
+    let custom = socket_override.is_some();
     let candidates =
         socket_override.map_or_else(|| machine::socket_candidates(&machines), |path| vec![path]);
     let client = candidates
@@ -456,11 +515,12 @@ fn poll(previous: Option<Client>, socket_override: Option<PathBuf>) -> PollResul
         .find(|c| c.ping().is_ok());
 
     let Some(client) = client else {
-        let default = machines
-            .iter()
-            .find(|m| m.default)
-            .or_else(|| machines.first());
-        let connection = match default {
+        let connection = match machine::default_machine(&machines) {
+            // Whatever the machines are doing, they are not what Skie was told to use.
+            _ if custom => {
+                Connection::Unreachable("The engine socket from Settings does not answer.".into())
+            }
+            None if let Some(e) = list_error => Connection::Unreachable(e),
             None if machine::machines_supported() => Connection::NoMachine,
             Some(m) if m.starting => Connection::MachineStarting(m.name.clone()),
             Some(m) if !m.running => Connection::MachineStopped(m.name.clone()),

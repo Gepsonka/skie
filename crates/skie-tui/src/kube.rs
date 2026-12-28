@@ -8,19 +8,30 @@
 use std::borrow::Cow;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use skie_kube::objects::{Fact, Object};
+use skie_kube::portforward::{Forward, tcp_ports};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
 use skie_kube::{KubeContext, ResourceKind};
 
 use crate::engine::Command;
+use crate::forms::FormKind;
 use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
 use crate::list::{ListKey, ListState, Mode, PageKey, Row};
+use crate::local::Local;
 use crate::local_cluster::LocalCluster;
+use crate::picker::{Choice, Item, Picker};
 
 /// The kinds the page can show, in the order `[` and `]` cycle through them.
-pub const KINDS: [ResourceKind; 5] = [
+pub const KINDS: [ResourceKind; 11] = [
     ResourceKind::Pod,
     ResourceKind::Deployment,
+    ResourceKind::Job,
+    ResourceKind::CronJob,
     ResourceKind::Service,
+    ResourceKind::Ingress,
+    ResourceKind::ConfigMap,
+    ResourceKind::Secret,
+    ResourceKind::VolumeClaim,
     ResourceKind::Node,
     ResourceKind::Namespace,
 ];
@@ -62,6 +73,8 @@ pub struct Session {
     context: String,
     /// The namespace listed, or `None` for all of them.
     namespace: Option<String>,
+    /// Every namespace, as far as known.
+    namespaces: Vec<String>,
     /// The namespace to return to when "all namespaces" is switched off again.
     remembered_namespace: String,
     kind: ResourceKind,
@@ -126,6 +139,7 @@ pub struct KubeState {
     config: Config,
     contexts: ListState,
     session: Option<Session>,
+    forwards: Vec<Forward>,
 }
 
 impl Default for KubeState {
@@ -135,6 +149,7 @@ impl Default for KubeState {
             config: Config::NotLoaded,
             contexts: ListState::default(),
             session: None,
+            forwards: Vec::new(),
         }
     }
 }
@@ -144,6 +159,8 @@ struct Selected {
     object: KubeObject,
     /// A deployment's desired replicas.
     replicas: Option<u32>,
+    /// The TCP ports it says it has.
+    ports: Vec<u16>,
 }
 
 /// What the Kubernetes page needs from a row.
@@ -152,6 +169,10 @@ trait KubeRow: Row {
 
     fn replicas(&self) -> Option<u32> {
         None
+    }
+
+    fn ports(&self) -> Vec<u16> {
+        Vec::new()
     }
 }
 
@@ -162,6 +183,7 @@ macro_rules! with_rows {
             Loadable::Ready(KubeItems::Pods($rows)) => $body,
             Loadable::Ready(KubeItems::Deployments($rows)) => $body,
             Loadable::Ready(KubeItems::Services($rows)) => $body,
+            Loadable::Ready(KubeItems::Objects($rows)) => $body,
             Loadable::Ready(KubeItems::Nodes($rows)) => $body,
             Loadable::Ready(KubeItems::Namespaces($rows)) => $body,
             Loadable::Loading | Loadable::Failed(_) => $empty,
@@ -173,6 +195,7 @@ fn selected<T: KubeRow>(list: &ListState, all: &[T]) -> Option<Selected> {
     list.selected(all).map(|row| Selected {
         object: row.object(),
         replicas: row.replicas(),
+        ports: row.ports(),
     })
 }
 
@@ -296,6 +319,42 @@ impl KubeRow for Service {
             name: self.name.clone(),
         }
     }
+
+    fn ports(&self) -> Vec<u16> {
+        tcp_ports(&self.ports)
+            .into_iter()
+            .map(|found| found.port)
+            .collect()
+    }
+}
+
+impl Row for Object {
+    fn id(&self) -> Cow<'_, str> {
+        Cow::Owned(qualified(&self.namespace, &self.name))
+    }
+
+    fn label(&self) -> String {
+        self.name.clone()
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        let status = self.status.as_ref().map_or("", |(label, _)| label);
+        matches_any(&[&self.name, &self.namespace, status], needle)
+            || self.facts.iter().any(|fact| match fact {
+                Fact::Text(text) => matches_any(&[text], needle),
+                Fact::Since(_) => false,
+            })
+    }
+}
+
+impl KubeRow for Object {
+    fn object(&self) -> KubeObject {
+        KubeObject {
+            kind: self.kind,
+            namespace: Some(self.namespace.clone()),
+            name: self.name.clone(),
+        }
+    }
 }
 
 impl Row for Node {
@@ -370,10 +429,41 @@ impl KubeState {
         &self.contexts
     }
 
+    /// Selection and filter state of whichever list is showing, for pasting into the filter.
+    pub const fn list_mut(&mut self) -> &mut ListState {
+        match &mut self.session {
+            Some(session) => &mut session.list,
+            None => &mut self.contexts,
+        }
+    }
+
+    /// The ports forwarded to this computer.
+    #[must_use]
+    pub fn forwards(&self) -> &[Forward] {
+        &self.forwards
+    }
+
+    /// Take in the ports forwarded to this computer.
+    pub fn apply_forwards(&mut self, forwards: Vec<Forward>) {
+        self.forwards = forwards;
+    }
+
     /// The open session, if a context has been chosen.
     #[must_use]
     pub const fn session(&self) -> Option<&Session> {
         self.session.as_ref()
+    }
+
+    /// The context that is open, else the kubeconfig's current one.
+    #[must_use]
+    pub fn context_in_use(&self) -> Option<&str> {
+        self.session
+            .as_ref()
+            .map(|open| open.context.as_str())
+            .or(match &self.config {
+                Config::Loaded { current, .. } => current.as_deref(),
+                _ => None,
+            })
     }
 
     /// Called whenever the page is shown: the first time, this returns the command that reads the
@@ -420,6 +510,7 @@ impl KubeState {
                 None
             }
             Ok(namespaces) => {
+                session.namespaces = namespaces.iter().map(|found| found.name.clone()).collect();
                 // Prefer the context's own default, then "default", then everything.
                 let has = |wanted: &str| namespaces.iter().any(|found| found.name == wanted);
                 let first = default
@@ -442,6 +533,9 @@ impl KubeState {
         if session.query() != *query {
             return;
         }
+        if let Ok(KubeItems::Namespaces(found)) = &result {
+            session.namespaces = found.iter().map(|found| found.name.clone()).collect();
+        }
         session.items = match result {
             Ok(items) => Loadable::Ready(items),
             Err(error) => Loadable::Failed(error),
@@ -456,6 +550,18 @@ impl KubeState {
             .iter()
             .find(|found| found.name == context)
             .and_then(|found| found.namespace.clone())
+    }
+
+    /// Show what `query` asks for, if it is about the open session: a list was asked for from
+    /// outside the page's own keys.
+    pub fn follow(&mut self, query: &KubeQuery) {
+        if let Some(session) = self
+            .session
+            .as_mut()
+            .filter(|open| open.context == query.context && open.query() != *query)
+        {
+            session.show(query.kind, query.namespace.clone());
+        }
     }
 
     /// Handle one key press.
@@ -483,13 +589,27 @@ impl KubeState {
             return PageKey::Ignored;
         };
         match self.contexts.handle_key(key, contexts) {
-            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune | ListKey::Remove { .. } => {
-                PageKey::Handled
-            }
+            ListKey::Handled
+            | ListKey::Submitted(_)
+            | ListKey::Prune
+            | ListKey::Remove { .. }
+            | ListKey::RemoveMarked(_) => PageKey::Handled,
             ListKey::Refresh => PageKey::Command(Command::Kube(KubeCommand::LoadConfig)),
+            ListKey::Unhandled if key.code == KeyCode::Char('F') => pick_forward(&self.forwards),
+            ListKey::Unhandled if key.code == KeyCode::Char('u') => self
+                .contexts
+                .selected(contexts)
+                .map_or(PageKey::Handled, |found| PageKey::Confirm {
+                    question: format!("Make {} the current context for every tool?", found.name),
+                    commands: vec![Command::Kube(KubeCommand::UseContext {
+                        context: found.name.clone(),
+                    })],
+                }),
             ListKey::Unhandled if key.code == KeyCode::Enter => {
                 if !kubectl_installed {
-                    return PageKey::Handled;
+                    return PageKey::Refused(
+                        "kubectl was not found: install it to browse clusters".to_owned(),
+                    );
                 }
                 let Some(chosen) = self
                     .contexts
@@ -501,6 +621,7 @@ impl KubeState {
                 self.session = Some(Session {
                     context: chosen.clone(),
                     namespace: None,
+                    namespaces: Vec::new(),
                     remembered_namespace: "default".to_owned(),
                     kind: ResourceKind::Pod,
                     items: Loadable::Loading,
@@ -533,6 +654,18 @@ impl KubeState {
                     }))
                 })
             }
+            ListKey::RemoveMarked(rows) => PageKey::Commands(
+                rows.iter()
+                    .filter_map(|(id, _)| with_rows!(&session.items, rows => find(rows, id), None))
+                    .filter(deletable)
+                    .map(|object| {
+                        Command::Kube(KubeCommand::Delete {
+                            refresh: session.query(),
+                            object,
+                        })
+                    })
+                    .collect(),
+            ),
             ListKey::Unhandled => self.session_own_key(key),
         }
     }
@@ -568,7 +701,9 @@ impl KubeState {
                         session.show(ResourceKind::Pod, Some(object.name)),
                     ))
                 }
-                Some(Selected { object, .. }) if object.kind == ResourceKind::Pod => {
+                Some(Selected { object, .. })
+                    if matches!(object.kind, ResourceKind::Pod | ResourceKind::Job) =>
+                {
                     text(session, object, TextView::Logs)
                 }
                 Some(Selected { object, .. }) => text(session, object, TextView::Describe),
@@ -581,14 +716,45 @@ impl KubeState {
                 text(session, found.object, TextView::Yaml)
             }),
             KeyCode::Char('d') => {
-                if picked
-                    .as_ref()
-                    .is_some_and(|found| deletable(&found.object))
-                {
-                    with_rows!(&session.items, rows => session.list.ask_remove(rows), ());
+                if let Some(kept) = picked.as_ref().filter(|found| !deletable(&found.object)) {
+                    return PageKey::Refused(format!(
+                        "Skie does not delete {}: the cluster needs it",
+                        kept.object.name
+                    ));
                 }
+                with_rows!(&session.items, rows => session.list.ask_remove(rows), ());
                 PageKey::Handled
             }
+            KeyCode::Char('N') => pick_namespace(session),
+            KeyCode::Char('n') => PageKey::Form(FormKind::Namespace {
+                context: session.context.clone(),
+            }),
+            KeyCode::Char('A') => PageKey::Form(FormKind::Apply {
+                target: session.query(),
+            }),
+            KeyCode::Char('F') => pick_forward(&self.forwards),
+            KeyCode::Char('f') => picked.map_or(PageKey::Handled, |found| {
+                if matches!(
+                    found.object.kind,
+                    ResourceKind::Pod | ResourceKind::Service | ResourceKind::Deployment
+                ) {
+                    PageKey::Form(FormKind::Forward {
+                        context: session.context.clone(),
+                        remote: found.ports.first().copied(),
+                        object: found.object,
+                    })
+                } else {
+                    PageKey::Refused(
+                        "Only ports of pods, services and deployments can be forwarded".to_owned(),
+                    )
+                }
+            }),
+            KeyCode::Char('v') => picked
+                .filter(|found| found.object.kind == ResourceKind::Secret)
+                .map_or_else(
+                    || PageKey::Refused("Only secrets have hidden values".to_owned()),
+                    |found| text(session, found.object, TextView::Values),
+                ),
             KeyCode::Char('+' | '=') => scale(session, picked, true),
             KeyCode::Char('-') => scale(session, picked, false),
             KeyCode::Char('r') => picked
@@ -604,13 +770,60 @@ impl KubeState {
     }
 }
 
+/// Offer the namespaces, and all of them at once.
+fn pick_namespace(session: &Session) -> PageKey {
+    let show = |namespace: Option<&String>| {
+        Choice::Run(Command::Kube(KubeCommand::List(KubeQuery {
+            namespace: namespace.cloned(),
+            ..session.query()
+        })))
+    };
+    let all = std::iter::once(Item::new("All namespaces", "", show(None)));
+    let each = session
+        .namespaces
+        .iter()
+        .map(|name| Item::new(name.clone(), "", show(Some(name))));
+    PageKey::Pick(Picker::new("Show namespace", all.chain(each).collect()))
+}
+
+/// Offer to open or stop the forwarded ports.
+fn pick_forward(forwards: &[Forward]) -> PageKey {
+    if forwards.is_empty() {
+        return PageKey::Refused("No port is forwarded: press f on a service or pod".to_owned());
+    }
+    let items = forwards
+        .iter()
+        .flat_map(|forward| {
+            let what = format!(
+                "{} port {} at {}",
+                forward.label(),
+                forward.remote,
+                forward.url()
+            );
+            [
+                Item::new(
+                    format!("Open {}", forward.url()),
+                    what.clone(),
+                    Choice::Run(Command::Local(Local::OpenUrl(forward.url()))),
+                ),
+                Item::new(
+                    format!("Stop {}", forward.url()),
+                    what,
+                    Choice::Run(Command::Kube(KubeCommand::StopForward { id: forward.id })),
+                ),
+            ]
+        })
+        .collect();
+    PageKey::Pick(Picker::new("Forwarded ports", items))
+}
+
 /// Whether Skie offers to delete `object`: never nodes, and never the namespaces a cluster
 /// cannot work without (`default` and the `kube-*` ones).
 fn deletable(object: &KubeObject) -> bool {
     match object.kind {
         ResourceKind::Node => false,
         ResourceKind::Namespace => object.name != "default" && !object.name.starts_with("kube-"),
-        ResourceKind::Pod | ResourceKind::Deployment | ResourceKind::Service => true,
+        _ => true,
     }
 }
 
@@ -640,6 +853,7 @@ fn text(session: &Session, object: KubeObject, view: TextView) -> PageKey {
         TextView::Yaml => ("yaml", "YAML"),
         TextView::Describe => ("describe", "Describe"),
         TextView::Logs => ("logs", "Logs"),
+        TextView::Values => ("values", "YAML with values"),
     };
     let key = format!(
         "{word}:{}/{}/{}",
@@ -665,6 +879,7 @@ fn scale(session: &Session, picked: Option<Selected>, up: bool) -> PageKey {
     let Some(Selected {
         object,
         replicas: Some(current),
+        ..
     }) = picked
     else {
         return PageKey::Handled;
@@ -766,6 +981,7 @@ mod tests {
             KubeItems::Pods(_) => ResourceKind::Pod,
             KubeItems::Deployments(_) => ResourceKind::Deployment,
             KubeItems::Services(_) => ResourceKind::Service,
+            KubeItems::Objects(objects) => objects[0].kind,
             KubeItems::Nodes(_) => ResourceKind::Node,
             KubeItems::Namespaces(_) => ResourceKind::Namespace,
         };
@@ -838,10 +1054,9 @@ mod tests {
     #[test]
     fn without_kubectl_a_context_cannot_be_opened() {
         let mut state = loaded(false);
-        assert_eq!(
-            state.handle_key(key(KeyCode::Enter)),
-            PageKey::Handled,
-            "refused quietly"
+        assert!(
+            matches!(state.handle_key(key(KeyCode::Enter)), PageKey::Refused(_)),
+            "refused, with the reason"
         );
         assert!(state.session().is_none(), "no session");
     }

@@ -6,6 +6,7 @@ use skie_podman::{VolumeSpec, models::Volume};
 
 use crate::{
     app::{Page, Route, Skie},
+    disk::measure_error,
     engine::Engine,
     fmt, forms,
     pages::{matches_filter, run},
@@ -24,6 +25,7 @@ impl Skie {
             .items_center()
             .gap_2()
             .child(self.search_box())
+            .child(self.measure_button("measure-volumes", ["Measure sizes", "Measure again"], cx))
             .child(Self::prune_button(List::Volumes, engine, cx))
             .child(
                 button("create-volume", "Create volume", Kind::Primary, false).on_click(
@@ -49,6 +51,7 @@ impl Skie {
                     ("Name", W::Flex),
                     ("Driver", W::Fixed(90.)),
                     ("Mountpoint", W::Flex),
+                    ("Size", W::Fixed(90.)),
                     ("Created", W::Fixed(110.)),
                     ("", W::Fixed(90.)),
                 ];
@@ -57,7 +60,11 @@ impl Skie {
                     .iter()
                     .filter(|v| matches_filter(&q, &[&v.name, &v.mountpoint]))
                     .collect();
-                sort_volumes(&mut visible, self.lists.sort(List::Volumes));
+                sort_volumes(
+                    &mut visible,
+                    self.volume_sizes(),
+                    self.lists.sort(List::Volumes),
+                );
                 let ids = visible.iter().map(|v| v.name.clone()).collect();
                 let rows = visible
                     .into_iter()
@@ -83,9 +90,10 @@ impl Skie {
                             ))
                             .child(text_cell(cols[1].1, v.driver.clone()))
                             .child(text_cell(cols[2].1, v.mountpoint.clone()))
-                            .child(text_cell(cols[3].1, fmt::date(&v.created_at)))
+                            .child(text_cell(cols[3].1, self.volume_size_text(&v.name)))
+                            .child(text_cell(cols[4].1, fmt::date(&v.created_at)))
                             .child(cell(
-                                cols[4].1,
+                                cols[5].1,
                                 button(
                                     format!("rm-vol-{}", v.name),
                                     "Delete",
@@ -104,16 +112,34 @@ impl Skie {
                 let header = self.list_header(
                     List::Volumes,
                     &cols,
-                    &[Some(SortKey::Name), None, None, Some(SortKey::Age), None],
+                    &[
+                        Some(SortKey::Name),
+                        None,
+                        None,
+                        Some(SortKey::Size),
+                        Some(SortKey::Age),
+                        None,
+                    ],
                     ids,
                     cx,
                 );
-                self.with_bulk_bar(
+                let list = self.with_bulk_bar(
                     List::Volumes,
                     engine,
                     table("volumes-table", header, rows),
                     cx,
-                )
+                );
+                match measure_error(self.res.disk.as_ref()) {
+                    None => list,
+                    Some(error) => div()
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .min_h_0()
+                        .gap_2()
+                        .child(error)
+                        .child(list),
+                }
             },
         )
     }
@@ -177,6 +203,7 @@ impl Skie {
                         .child(kv("Driver", v.driver.clone()))
                         .child(kv("Scope", v.scope.clone()))
                         .child(kv("Mountpoint", v.mountpoint.clone()))
+                        .child(kv("Size", self.volume_size_text(&v.name)))
                         .child(kv("Created", fmt::date(&v.created_at)))
                         .child(kv(
                             "Labels",

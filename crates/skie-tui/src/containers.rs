@@ -5,13 +5,17 @@
 
 use std::borrow::Cow;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use skie_podman::models::{Container, ContainerState, PortMapping};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use skie_podman::Prune;
+use skie_podman::models::{Container, ContainerState, Network, PortMapping};
 
 use crate::detail::Tab;
-use crate::engine::{Command, ContainerAction};
+use crate::engine::{Command, ContainerAction, Resource};
 use crate::forms::FormKind;
-use crate::list::{ListKey, ListState, Mode, Row};
+use crate::list::{ListState, Mode, PageKey as KeyResult, Row, SortKey, dispatch, each};
+use crate::local::Local;
+use crate::ops::{ContainerOp, Op};
+use crate::picker::{Choice, Item, Picker};
 
 impl Row for Container {
     fn id(&self) -> Cow<'_, str> {
@@ -27,28 +31,20 @@ impl Row for Container {
             .iter()
             .any(|field| field.to_lowercase().contains(needle))
     }
-}
 
-/// How the page dealt with a key press.
-#[derive(Debug, Clone, PartialEq)]
-pub enum KeyResult {
-    /// Not for this page; the caller may treat it as a global key.
-    Ignored,
-    /// Consumed, nothing else to do.
-    Handled,
-    /// Consumed, and the engine should do something.
-    Command(Command),
-    /// Consumed; open a form.
-    Form(FormKind),
-    /// Consumed; show a container's detail view on `tab`.
-    Open {
-        /// The container's full id.
-        id: String,
-        /// The container's display name.
-        name: String,
-        /// Which view to start on.
-        tab: Tab,
-    },
+    fn sort_columns() -> &'static [&'static str] {
+        &["name", "image", "state", "newest"]
+    }
+
+    fn sort_key(&self, column: usize) -> SortKey {
+        match column {
+            1 => SortKey::Text(self.image.to_lowercase()),
+            // Running first.
+            2 => SortKey::Text(format!("{}{}", u8::from(!self.is_running()), self.state)),
+            3 => SortKey::Number(self.created_unix().unwrap_or(0).saturating_neg()),
+            _ => SortKey::Text(self.name().to_lowercase()),
+        }
+    }
 }
 
 /// Selection, filter and prompt state for the container list.
@@ -88,73 +84,274 @@ impl ContainersView {
         self.list.selected(all)
     }
 
-    /// Handle one key press against the current container list.
-    pub fn handle_key(&mut self, key: KeyEvent, all: &[Container]) -> KeyResult {
-        match self.list.handle_key(key, all) {
-            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune => KeyResult::Handled,
-            ListKey::Refresh => KeyResult::Command(Command::Refresh),
-            ListKey::Remove { id, name } => KeyResult::Command(Command::Container {
-                action: ContainerAction::Remove,
-                id,
-                name,
-            }),
-            ListKey::Unhandled => self.browsing_key(key, all),
-        }
+    /// Selection and filter state.
+    #[must_use]
+    pub const fn list(&self) -> &ListState {
+        &self.list
     }
 
-    fn browsing_key(&mut self, key: KeyEvent, all: &[Container]) -> KeyResult {
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return KeyResult::Ignored;
-        }
-        match key.code {
-            KeyCode::Enter | KeyCode::Char('o') => return self.open(all, Tab::Logs),
-            KeyCode::Char('i') => return self.open(all, Tab::Inspect),
-            KeyCode::Char('n') => {
-                return KeyResult::Form(FormKind::Run {
-                    image: String::new(),
-                });
-            }
-            KeyCode::Char('s') => return self.act(all, ContainerAction::Start),
-            KeyCode::Char('x') => return self.act(all, ContainerAction::Stop),
-            KeyCode::Char('r') => return self.act(all, ContainerAction::Restart),
-            KeyCode::Char('d') => self.list.ask_remove(all),
-            _ => return KeyResult::Ignored,
-        }
-        KeyResult::Handled
+    /// Selection and filter state, for pasting into the filter.
+    pub const fn list_mut(&mut self) -> &mut ListState {
+        &mut self.list
     }
 
-    /// Open the selected container's detail view on `tab`.
-    fn open(&self, all: &[Container], tab: Tab) -> KeyResult {
-        self.selected(all)
-            .map_or(KeyResult::Handled, |container| KeyResult::Open {
-                id: container.id.clone(),
-                name: container.name().to_owned(),
-                tab,
-            })
+    /// Handle one key press against the current container list; `networks` are the ones a
+    /// container can be connected to.
+    pub fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        all: &[Container],
+        networks: &[Network],
+    ) -> KeyResult {
+        let remove = |id, name| Command::Container {
+            action: ContainerAction::Remove,
+            id,
+            name,
+        };
+        if key.code == KeyCode::Char('N') && *self.list.mode() == Mode::Browsing {
+            return self
+                .selected(all)
+                .map_or(KeyResult::Handled, |container| connect(container, networks));
+        }
+        dispatch(
+            &mut self.list,
+            key,
+            all,
+            remove,
+            Some(Command::Op(Op::Prune(Prune::Containers))),
+            own_key,
+        )
     }
+}
 
-    /// Turn `action` into a command for the selected container, if it makes sense for its state.
-    fn act(&self, all: &[Container], action: ContainerAction) -> KeyResult {
-        let Some(container) = self.selected(all) else {
+fn own_key(list: &mut ListState, key: KeyEvent, all: &[Container]) -> KeyResult {
+    match key.code {
+        KeyCode::Char('n') => {
+            return KeyResult::Form(FormKind::Run {
+                image: String::new(),
+            });
+        }
+        KeyCode::Char('d') => {
+            list.ask_remove(all);
             return KeyResult::Handled;
-        };
-        let state = container.container_state();
-        let applicable = match action {
-            ContainerAction::Start => state != ContainerState::Running,
-            ContainerAction::Stop => {
-                matches!(state, ContainerState::Running | ContainerState::Paused)
-            }
-            ContainerAction::Restart | ContainerAction::Remove => true,
-        };
-        if applicable {
-            KeyResult::Command(Command::Container {
-                action,
-                id: container.id.clone(),
-                name: container.name().to_owned(),
-            })
-        } else {
-            KeyResult::Handled
         }
+        KeyCode::Char('P') => {
+            list.ask_prune();
+            return KeyResult::Handled;
+        }
+        KeyCode::Char('s') => return act(list, all, ContainerAction::Start),
+        KeyCode::Char('x') => return act(list, all, ContainerAction::Stop),
+        KeyCode::Char('r') => return act(list, all, ContainerAction::Restart),
+        KeyCode::Char('z') => return pause(list, all),
+        KeyCode::Char('K') => return kill(list, all),
+        KeyCode::Char('a') => {
+            let containers = list
+                .targets(all)
+                .into_iter()
+                .map(|container| container.name().to_owned())
+                .collect();
+            return KeyResult::Form(FormKind::Pod { containers });
+        }
+        _ => {}
+    }
+    let Some(container) = list.selected(all) else {
+        return if ACTIONS.contains(&key.code) {
+            KeyResult::Handled
+        } else {
+            KeyResult::Ignored
+        };
+    };
+    let id = container.id.clone();
+    let name = container.name().to_owned();
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('o') => open(container, Tab::Logs),
+        KeyCode::Char('v') => open(container, Tab::Summary),
+        KeyCode::Char('u') if container.is_running() => open(container, Tab::Processes),
+        KeyCode::Char('y') => open(container, Tab::Kube),
+        KeyCode::Char('i') => open(container, Tab::Inspect),
+        KeyCode::Char('t') if container.is_running() => {
+            KeyResult::Command(Command::Local(Local::Terminal { id, name }))
+        }
+        KeyCode::Char('b') => browse(container),
+        KeyCode::Char('H') if container.is_running() => {
+            KeyResult::Command(op(container, ContainerOp::CheckHealth))
+        }
+        KeyCode::Char('t' | 'u' | 'H') => KeyResult::Refused(format!("{name} is not running")),
+        KeyCode::Char('e') => KeyResult::Form(FormKind::Rename { id, name }),
+        KeyCode::Char('c') => KeyResult::Form(FormKind::Commit { id, name }),
+        KeyCode::Char('E') => KeyResult::Form(FormKind::Export { id, name }),
+        KeyCode::Char('D') => disconnect(container),
+        _ => KeyResult::Ignored,
+    }
+}
+
+/// The keys above that need a container under the cursor.
+const ACTIONS: [KeyCode; 14] = [
+    KeyCode::Enter,
+    KeyCode::Char('o'),
+    KeyCode::Char('v'),
+    KeyCode::Char('u'),
+    KeyCode::Char('y'),
+    KeyCode::Char('i'),
+    KeyCode::Char('t'),
+    KeyCode::Char('b'),
+    KeyCode::Char('H'),
+    KeyCode::Char('e'),
+    KeyCode::Char('c'),
+    KeyCode::Char('E'),
+    KeyCode::Char('D'),
+    KeyCode::Char('N'),
+];
+
+/// Open a container's detail view on `tab`.
+fn open(container: &Container, tab: Tab) -> KeyResult {
+    KeyResult::Open {
+        resource: Resource::Container,
+        id: container.id.clone(),
+        name: container.name().to_owned(),
+        tab,
+    }
+}
+
+fn op(container: &Container, op: ContainerOp) -> Command {
+    Command::Op(Op::Container {
+        op,
+        id: container.id.clone(),
+        name: container.name().to_owned(),
+    })
+}
+
+/// Start, stop or restart, if it makes sense for the container's state.
+fn act(list: &ListState, all: &[Container], action: ContainerAction) -> KeyResult {
+    let (applies, refusal): (fn(ContainerState) -> bool, _) = match action {
+        ContainerAction::Start => (
+            |state| !matches!(state, ContainerState::Running | ContainerState::Paused),
+            "is already running",
+        ),
+        ContainerAction::Stop => (
+            |state| matches!(state, ContainerState::Running | ContainerState::Paused),
+            "is not running",
+        ),
+        ContainerAction::Restart | ContainerAction::Remove => (|_| true, ""),
+    };
+    each(
+        list,
+        all,
+        |container| applies(container.container_state()),
+        refusal,
+        |container| Command::Container {
+            action,
+            id: container.id.clone(),
+            name: container.name().to_owned(),
+        },
+    )
+}
+
+/// Pause what is running and resume what is paused.
+fn pause(list: &ListState, all: &[Container]) -> KeyResult {
+    each(
+        list,
+        all,
+        |container| container.is_running() || container.is_paused(),
+        "is not running",
+        |container| {
+            op(
+                container,
+                if container.is_paused() {
+                    ContainerOp::Resume
+                } else {
+                    ContainerOp::Pause
+                },
+            )
+        },
+    )
+}
+
+fn kill(list: &ListState, all: &[Container]) -> KeyResult {
+    let killing = each(
+        list,
+        all,
+        |container| container.is_running() || container.is_paused(),
+        "is not running",
+        |container| op(container, ContainerOp::Kill),
+    );
+    let commands = match killing {
+        KeyResult::Command(command) => vec![command],
+        KeyResult::Commands(commands) => commands,
+        other => return other,
+    };
+    let question = match (commands.len(), commands.first()) {
+        (1, Some(Command::Op(Op::Container { name, .. }))) => {
+            format!("Kill {name}? It gets no chance to save anything")
+        }
+        (count, _) => format!("Kill {count} containers? They get no chance to save anything"),
+    };
+    KeyResult::Confirm { question, commands }
+}
+
+/// Offer the networks a container is not in yet.
+fn connect(container: &Container, networks: &[Network]) -> KeyResult {
+    let name = container.name();
+    let mut names: Vec<&str> = networks
+        .iter()
+        .map(|network| network.name.as_str())
+        .filter(|network| !container.networks.iter().any(|joined| joined == network))
+        .collect();
+    names.sort_unstable();
+    if names.is_empty() {
+        return KeyResult::Refused(format!("There is no other network to connect {name} to"));
+    }
+    let items = names
+        .into_iter()
+        .map(|network| {
+            let connect = op(container, ContainerOp::Connect(network.to_owned()));
+            Item::new(network, "", Choice::Run(connect))
+        })
+        .collect();
+    KeyResult::Pick(Picker::new(format!("Connect {name} to"), items))
+}
+
+/// Offer the networks a container can leave.
+fn disconnect(container: &Container) -> KeyResult {
+    let name = container.name();
+    let leave = |network: &String| op(container, ContainerOp::Disconnect(network.clone()));
+    match container.networks.as_slice() {
+        [] => KeyResult::Refused(format!("{name} is in no network")),
+        [network] => KeyResult::Confirm {
+            question: format!("Disconnect {name} from {network}, its only network?"),
+            commands: vec![leave(network)],
+        },
+        networks => KeyResult::Pick(Picker::new(
+            format!("Disconnect {name} from"),
+            networks
+                .iter()
+                .map(|network| Item::new(network.clone(), "", Choice::Run(leave(network))))
+                .collect(),
+        )),
+    }
+}
+
+/// Open a published port in the browser, asking which when there are several.
+fn browse(container: &Container) -> KeyResult {
+    let name = container.name();
+    let mut urls: Vec<String> = container
+        .ports
+        .iter()
+        .filter_map(PortMapping::url)
+        .collect();
+    urls.sort();
+    urls.dedup();
+    let open = |url: &String| Command::Local(Local::OpenUrl(url.clone()));
+    match urls.as_slice() {
+        [] => KeyResult::Refused(format!("{name} publishes no port")),
+        _ if !container.is_running() => KeyResult::Refused(format!("{name} is not running")),
+        [url] => KeyResult::Command(open(url)),
+        urls => KeyResult::Pick(Picker::new(
+            format!("Open a port of {name}"),
+            urls.iter()
+                .map(|url| Item::new(url.clone(), "", Choice::Run(open(url))))
+                .collect(),
+        )),
     }
 }
 
@@ -193,13 +390,14 @@ pub fn format_ports(ports: &[PortMapping]) -> String {
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use skie_podman::models::{Container, PortMapping};
+    use skie_podman::models::{Container, Network, PortMapping};
 
     use super::{ContainersView, KeyResult, format_ports};
     use crate::detail::Tab;
-    use crate::engine::{Command, ContainerAction};
+    use crate::engine::{Command, ContainerAction, Resource};
     use crate::forms::FormKind;
     use crate::list::Mode;
+    use crate::local::Local;
 
     fn container(id: &str, name: &str, state: &str) -> Container {
         Container {
@@ -249,32 +447,32 @@ mod tests {
             Some("alpha"),
             "starts on top"
         );
-        view.handle_key(key(KeyCode::Char('j')), &all);
+        view.handle_key(key(KeyCode::Char('j')), &all, &[]);
         assert_eq!(
             view.selected(&all).map(Container::name),
             Some("Mid"),
             "j moves down"
         );
-        view.handle_key(key(KeyCode::Down), &all);
-        view.handle_key(key(KeyCode::Down), &all);
+        view.handle_key(key(KeyCode::Down), &all, &[]);
+        view.handle_key(key(KeyCode::Down), &all, &[]);
         assert_eq!(
             view.selected(&all).map(Container::name),
             Some("zeta"),
             "clamps at the end"
         );
-        view.handle_key(key(KeyCode::Char('g')), &all);
+        view.handle_key(key(KeyCode::Char('g')), &all, &[]);
         assert_eq!(
             view.selected(&all).map(Container::name),
             Some("alpha"),
             "g jumps to top"
         );
-        view.handle_key(key(KeyCode::Char('k')), &all);
+        view.handle_key(key(KeyCode::Char('k')), &all, &[]);
         assert_eq!(
             view.selected(&all).map(Container::name),
             Some("alpha"),
             "clamps at the top"
         );
-        view.handle_key(key(KeyCode::Char('G')), &all);
+        view.handle_key(key(KeyCode::Char('G')), &all, &[]);
         assert_eq!(
             view.selected(&all).map(Container::name),
             Some("zeta"),
@@ -286,7 +484,7 @@ mod tests {
     fn selection_follows_the_container_when_rows_reorder() {
         let mut all = sample();
         let mut view = ContainersView::default();
-        view.handle_key(key(KeyCode::Char('j')), &all);
+        view.handle_key(key(KeyCode::Char('j')), &all, &[]);
         assert_eq!(
             view.selected(&all).map(Container::name),
             Some("Mid"),
@@ -304,7 +502,7 @@ mod tests {
     fn selection_lands_nearby_when_the_container_disappears() {
         let mut all = sample();
         let mut view = ContainersView::default();
-        view.handle_key(key(KeyCode::End), &all);
+        view.handle_key(key(KeyCode::End), &all, &[]);
         all.retain(|row| row.id != "c3");
         assert_eq!(
             view.selected(&all).map(Container::name),
@@ -319,25 +517,25 @@ mod tests {
     fn filter_narrows_rows_and_esc_clears_it() {
         let all = sample();
         let mut view = ContainersView::default();
-        view.handle_key(key(KeyCode::Char('/')), &all);
+        view.handle_key(key(KeyCode::Char('/')), &all, &[]);
         assert_eq!(*view.mode(), Mode::Filtering, "slash starts filtering");
         for typed in "ZE".chars() {
-            view.handle_key(key(KeyCode::Char(typed)), &all);
+            view.handle_key(key(KeyCode::Char(typed)), &all, &[]);
         }
         assert_eq!(names(&view, &all), ["zeta"], "case-insensitive match");
-        view.handle_key(key(KeyCode::Backspace), &all);
+        view.handle_key(key(KeyCode::Backspace), &all, &[]);
         assert_eq!(names(&view, &all), ["zeta"], "z still matches only zeta");
-        view.handle_key(key(KeyCode::Enter), &all);
+        view.handle_key(key(KeyCode::Enter), &all, &[]);
         assert_eq!(*view.mode(), Mode::Browsing, "enter keeps the filter");
         assert_eq!(view.filter(), "Z", "filter kept");
         assert_eq!(
-            view.handle_key(key(KeyCode::Esc), &all),
+            view.handle_key(key(KeyCode::Esc), &all, &[]),
             KeyResult::Handled,
             "esc clears"
         );
         assert_eq!(view.filter(), "", "filter cleared");
         assert_eq!(
-            view.handle_key(key(KeyCode::Esc), &all),
+            view.handle_key(key(KeyCode::Esc), &all, &[]),
             KeyResult::Ignored,
             "esc with no filter is left to the caller"
         );
@@ -347,8 +545,8 @@ mod tests {
     fn typing_in_the_filter_never_triggers_actions() {
         let all = sample();
         let mut view = ContainersView::default();
-        view.handle_key(key(KeyCode::Char('/')), &all);
-        let result = view.handle_key(key(KeyCode::Char('d')), &all);
+        view.handle_key(key(KeyCode::Char('/')), &all, &[]);
+        let result = view.handle_key(key(KeyCode::Char('d')), &all, &[]);
         assert_eq!(result, KeyResult::Handled, "d is text here");
         assert_eq!(view.filter(), "d", "d was typed");
         assert_eq!(*view.mode(), Mode::Filtering, "no prompt opened");
@@ -359,13 +557,15 @@ mod tests {
         let all = sample();
         let mut view = ContainersView::default();
         // "alpha" is running: start makes no sense, stop does.
-        assert_eq!(
-            view.handle_key(key(KeyCode::Char('s')), &all),
-            KeyResult::Handled,
+        assert!(
+            matches!(
+                view.handle_key(key(KeyCode::Char('s')), &all, &[]),
+                KeyResult::Refused(_)
+            ),
             "no start"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('x')), &all),
+            view.handle_key(key(KeyCode::Char('x')), &all, &[]),
             KeyResult::Command(Command::Container {
                 action: ContainerAction::Stop,
                 id: "c1".to_owned(),
@@ -374,15 +574,17 @@ mod tests {
             "stop a running container"
         );
         // "zeta" is exited: stop makes no sense, start does.
-        view.handle_key(key(KeyCode::End), &all);
-        assert_eq!(
-            view.handle_key(key(KeyCode::Char('x')), &all),
-            KeyResult::Handled,
+        view.handle_key(key(KeyCode::End), &all, &[]);
+        assert!(
+            matches!(
+                view.handle_key(key(KeyCode::Char('x')), &all, &[]),
+                KeyResult::Refused(_)
+            ),
             "no stop"
         );
         assert!(
             matches!(
-                view.handle_key(key(KeyCode::Char('s')), &all),
+                view.handle_key(key(KeyCode::Char('s')), &all, &[]),
                 KeyResult::Command(Command::Container {
                     action: ContainerAction::Start,
                     ..
@@ -397,7 +599,7 @@ mod tests {
         let all = sample();
         let mut view = ContainersView::default();
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('d')), &all),
+            view.handle_key(key(KeyCode::Char('d')), &all, &[]),
             KeyResult::Handled,
             "prompt"
         );
@@ -406,14 +608,14 @@ mod tests {
             "asks first"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('n')), &all),
+            view.handle_key(key(KeyCode::Char('n')), &all, &[]),
             KeyResult::Handled,
             "cancel"
         );
         assert_eq!(*view.mode(), Mode::Browsing, "n cancels");
 
-        view.handle_key(key(KeyCode::Char('d')), &all);
-        let result = view.handle_key(key(KeyCode::Char('y')), &all);
+        view.handle_key(key(KeyCode::Char('d')), &all, &[]);
+        let result = view.handle_key(key(KeyCode::Char('y')), &all, &[]);
         assert_eq!(
             result,
             KeyResult::Command(Command::Container {
@@ -430,29 +632,30 @@ mod tests {
     fn enter_and_i_open_the_selected_container() {
         let all = sample();
         let mut view = ContainersView::default();
-        view.handle_key(key(KeyCode::Char('j')), &all);
+        view.handle_key(key(KeyCode::Char('j')), &all, &[]);
         let open = |tab| KeyResult::Open {
+            resource: Resource::Container,
             id: "c2".to_owned(),
             name: "Mid".to_owned(),
             tab,
         };
         assert_eq!(
-            view.handle_key(key(KeyCode::Enter), &all),
+            view.handle_key(key(KeyCode::Enter), &all, &[]),
             open(Tab::Logs),
             "enter: logs"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('o')), &all),
+            view.handle_key(key(KeyCode::Char('o')), &all, &[]),
             open(Tab::Logs),
             "o: logs"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('i')), &all),
+            view.handle_key(key(KeyCode::Char('i')), &all, &[]),
             open(Tab::Inspect),
             "i: inspect"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Enter), &[]),
+            view.handle_key(key(KeyCode::Enter), &[], &[]),
             KeyResult::Handled,
             "nothing to open in an empty list"
         );
@@ -462,7 +665,7 @@ mod tests {
     fn n_opens_the_run_form() {
         let mut view = ContainersView::default();
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('n')), &[]),
+            view.handle_key(key(KeyCode::Char('n')), &[], &[]),
             KeyResult::Form(FormKind::Run {
                 image: String::new()
             }),
@@ -475,7 +678,7 @@ mod tests {
         let mut view = ContainersView::default();
         for code in ['s', 'x', 'r', 'd'] {
             assert_eq!(
-                view.handle_key(key(KeyCode::Char(code)), &[]),
+                view.handle_key(key(KeyCode::Char(code)), &[], &[]),
                 KeyResult::Handled,
                 "{code}"
             );
@@ -493,17 +696,17 @@ mod tests {
         let mut view = ContainersView::default();
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(
-            view.handle_key(ctrl_c, &all),
+            view.handle_key(ctrl_c, &all, &[]),
             KeyResult::Ignored,
             "ctrl-c is global"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Tab), &all),
+            view.handle_key(key(KeyCode::Tab), &all, &[]),
             KeyResult::Ignored,
             "tab is global"
         );
         assert_eq!(
-            view.handle_key(key(KeyCode::Char('R')), &all),
+            view.handle_key(key(KeyCode::Char('R')), &all, &[]),
             KeyResult::Command(Command::Refresh),
             "R refreshes"
         );
@@ -537,5 +740,100 @@ mod tests {
             "9000-9002->80-82/tcp",
             "ranges"
         );
+    }
+
+    fn press(view: &mut ContainersView, code: char, all: &[Container]) -> KeyResult {
+        let networks = ["podman", "app-net"].map(|name| Network {
+            name: name.to_owned(),
+            ..Network::default()
+        });
+        view.handle_key(key(KeyCode::Char(code)), all, &networks)
+    }
+
+    #[test]
+    fn marked_containers_are_acted_on_together() {
+        let all = sample();
+        let mut view = ContainersView::default();
+        view.handle_key(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            &all,
+            &[],
+        );
+        let KeyResult::Commands(commands) = press(&mut view, 'r', &all) else {
+            panic!("restarts all of them");
+        };
+        assert_eq!(commands.len(), all.len());
+        assert!(
+            matches!(press(&mut view, 'x', &all), KeyResult::Command(_)),
+            "only alpha runs"
+        );
+        press(&mut view, 'd', &all);
+        let removed = press(&mut view, 'y', &all);
+        assert!(
+            matches!(&removed, KeyResult::Commands(list) if list.len() == all.len()),
+            "{removed:?}"
+        );
+    }
+
+    #[test]
+    fn killing_asks_and_a_stopped_container_cannot_be_killed() {
+        let all = sample();
+        let mut view = ContainersView::default();
+        let asked = press(&mut view, 'K', &all);
+        assert!(
+            matches!(&asked, KeyResult::Confirm { question, commands }
+                if question.contains("Kill alpha?") && commands.len() == 1),
+            "{asked:?}"
+        );
+        view.handle_key(key(KeyCode::End), &all, &[]);
+        assert!(matches!(press(&mut view, 'K', &all), KeyResult::Refused(_)));
+    }
+
+    #[test]
+    fn networks_it_is_not_in_yet_are_offered() {
+        let mut all = sample();
+        for container in &mut all {
+            container.networks = vec!["podman".to_owned()];
+        }
+        let mut view = ContainersView::default();
+        let KeyResult::Pick(picker) = press(&mut view, 'N', &all) else {
+            panic!("offers networks");
+        };
+        let names: Vec<&str> = picker
+            .visible()
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect();
+        assert_eq!(names, ["app-net"]);
+        assert!(
+            matches!(press(&mut view, 'D', &all), KeyResult::Confirm { .. }),
+            "leaving the only network is asked about"
+        );
+    }
+
+    #[test]
+    fn a_port_opens_in_the_browser_and_several_are_a_choice() {
+        let mut all = sample();
+        let port = |host_port| PortMapping {
+            host_port,
+            container_port: 80,
+            range: 1,
+            protocol: "tcp".to_owned(),
+            ..PortMapping::default()
+        };
+        for container in &mut all {
+            container.ports = vec![port(8080)];
+        }
+        let mut view = ContainersView::default();
+        assert_eq!(
+            press(&mut view, 'b', &all),
+            KeyResult::Command(Command::Local(Local::OpenUrl(
+                "http://localhost:8080".to_owned()
+            )))
+        );
+        for container in &mut all {
+            container.ports.push(port(9090));
+        }
+        assert!(matches!(press(&mut view, 'b', &all), KeyResult::Pick(_)));
     }
 }

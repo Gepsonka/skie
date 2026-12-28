@@ -1,8 +1,13 @@
-//! Parsing for the free-text fields of the image forms. Pure functions, unit-tested.
+//! Parsing for what people type into forms: ports, environment, volumes, limits and commands.
+//! Pure functions, shared by the desktop and the terminal app.
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "every error is the message to show for that input"
+)]
 
 use std::net::IpAddr;
 
-use skie_podman::{Mount, SecretUse};
+use crate::{Mount, SecretUse};
 
 /// `8080:80, 9090:90` or `8080:80 9090:90` -> `[(8080, 80), (9090, 90)]`. A bare `80` maps 80 -> 80.
 pub fn parse_ports(input: &str) -> Result<Vec<(u16, u16)>, String> {
@@ -152,6 +157,7 @@ pub fn parse_lines_env(input: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 /// Image names separated by commas or whitespace.
+#[must_use]
 pub fn parse_names(input: &str) -> Vec<String> {
     input
         .split(|c: char| c == ',' || c.is_whitespace())

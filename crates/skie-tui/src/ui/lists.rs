@@ -1,20 +1,27 @@
-//! The Pods, Volumes and Networks pages: plain tables over the shared list state.
+//! The pages that are plain tables: plain tables over the shared list state.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::widgets::{Block, Cell, Paragraph, Wrap};
+use skie_extensions::{ExtState, ExtensionInfo};
 use skie_podman::machine::{Machine, machines_supported};
 use skie_podman::models::{Network, Pod, Volume, parse_rfc3339};
 
-use super::images::now_unix;
 use super::table::{self, Spec};
 use crate::app::App;
+use crate::compose::status_text;
+use crate::extensions::state_word;
 use crate::fmt::{format_age, format_size};
 use crate::machines::state_label;
 use crate::networks::{format_flags, format_subnets};
 use crate::pods::is_running;
 use crate::quadlet_worker::unit_of;
+use crate::tasks::{Task, TaskState};
+use crate::watch::now_unix;
+use skie_podman::Secret;
+use skie_podman::compose::{ComposeProject, ProjectStatus};
+use skie_podman::registry::RegistryEntry;
 use skie_quadlet::{Kind, Quadlet};
 
 /// How long ago a Podman RFC 3339 timestamp was, or empty when it cannot be read.
@@ -27,7 +34,7 @@ pub(super) fn pods(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let spec = Spec {
         title: "Pods",
         noun: "pods",
-        empty: "No pods yet.",
+        empty: "No pods yet. Press n to create one.",
         header: &["NAME", "ID", "STATUS", "CONTAINERS", "CREATED"],
         widths: &[
             Constraint::Fill(2),
@@ -53,7 +60,7 @@ pub(super) fn pods(app: &App, frame: &mut Frame<'_>, area: Rect) {
             ]
         },
         confirm: &|name| format!("Remove pod {name} and its containers? (y/N)"),
-        prune: "",
+        prune: "Remove all stopped pods? (y/N)",
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.pods(), &app.snapshot().pods);
@@ -61,13 +68,24 @@ pub(super) fn pods(app: &App, frame: &mut Frame<'_>, area: Rect) {
 
 pub(super) fn volumes(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let now = now_unix();
+    // Adding the sizes up takes a moment; until then the column is empty.
+    let size = |name: &str| match app.disk() {
+        Some(Ok(disk)) => disk
+            .volume_sizes
+            .get(name)
+            .map_or_else(String::new, |size| {
+                format_size(i64::try_from(*size).unwrap_or(i64::MAX))
+            }),
+        _ => String::new(),
+    };
     let spec = Spec {
         title: "Volumes",
         noun: "volumes",
-        empty: "No volumes yet.",
-        header: &["NAME", "DRIVER", "MOUNTPOINT", "CREATED"],
+        empty: "No volumes yet. Press n to create one.",
+        header: &["NAME", "DRIVER", "SIZE", "MOUNTPOINT", "CREATED"],
         widths: &[
             Constraint::Fill(2),
+            Constraint::Length(9),
             Constraint::Length(9),
             Constraint::Fill(3),
             Constraint::Length(14),
@@ -76,6 +94,7 @@ pub(super) fn volumes(app: &App, frame: &mut Frame<'_>, area: Rect) {
             vec![
                 Cell::from(volume.name.clone()),
                 Cell::from(volume.driver.clone()),
+                Cell::from(size(&volume.name)),
                 Cell::from(volume.mountpoint.clone()),
                 Cell::from(age(&volume.created_at, now)),
             ]
@@ -92,7 +111,7 @@ pub(super) fn networks(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let spec = Spec {
         title: "Networks",
         noun: "networks",
-        empty: "No networks yet.",
+        empty: "No networks yet. Press n to create one.",
         header: &["NAME", "DRIVER", "SUBNETS", "OPTIONS", "CREATED"],
         widths: &[
             Constraint::Fill(2),
@@ -115,6 +134,174 @@ pub(super) fn networks(app: &App, frame: &mut Frame<'_>, area: Rect) {
         prompt: "",
     };
     table::render_list(frame, area, &spec, app.networks(), &app.snapshot().networks);
+}
+
+pub(super) fn compose(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let spec = Spec {
+        title: "Compose",
+        noun: "projects",
+        empty: "No Compose projects. Start one with podman compose up and it shows here.",
+        header: &["PROJECT", "STATUS", "SERVICES", "FOLDER"],
+        widths: &[
+            Constraint::Fill(1),
+            Constraint::Length(18),
+            Constraint::Fill(2),
+            Constraint::Fill(2),
+        ],
+        cells: &|project: &ComposeProject| {
+            let color = match project.status() {
+                ProjectStatus::Running => Color::Green,
+                ProjectStatus::Partial => Color::Yellow,
+                ProjectStatus::Stopped => Color::DarkGray,
+            };
+            vec![
+                Cell::from(project.name.clone()),
+                Cell::from(status_text(project)).style(Style::new().fg(color)),
+                Cell::from(project.services().join(", ")),
+                Cell::from(project.working_dir.clone().unwrap_or_default()),
+            ]
+        },
+        confirm: &|name| format!("Remove the containers of {name}? (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    table::render_list(frame, area, &spec, app.compose(), app.projects());
+}
+
+pub(super) fn secrets(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let now = now_unix();
+    let spec = Spec {
+        title: "Secrets",
+        noun: "secrets",
+        empty: "No secrets yet. Press n to create one.",
+        header: &["NAME", "ID", "CREATED", "CHANGED"],
+        widths: &[
+            Constraint::Fill(2),
+            Constraint::Fill(1),
+            Constraint::Length(16),
+            Constraint::Length(16),
+        ],
+        cells: &|secret: &Secret| {
+            vec![
+                Cell::from(secret.name.clone()),
+                Cell::from(secret.id.chars().take(12).collect::<String>()),
+                Cell::from(age(&secret.created_at, now)),
+                Cell::from(age(&secret.updated_at, now)),
+            ]
+        },
+        confirm: &|name| format!("Remove secret {name}? Its value is lost (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    table::render_list(frame, area, &spec, app.secrets(), &app.snapshot().secrets);
+}
+
+pub(super) fn registries(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.registries();
+    let (text, color) = match state.entries() {
+        Some(Ok(entries)) => {
+            let spec = Spec {
+                title: "Registries",
+                noun: "registries",
+                empty: "No saved logins. Press n to log in to a registry.",
+                header: &["REGISTRY", "USER"],
+                widths: &[Constraint::Fill(1), Constraint::Fill(1)],
+                cells: &|entry: &RegistryEntry| {
+                    vec![
+                        Cell::from(entry.registry.clone()),
+                        Cell::from(entry.username.clone()),
+                    ]
+                },
+                confirm: &|name| format!("Forget the login for {name}? (y/N)"),
+                prune: "",
+                prompt: "",
+            };
+            table::render_list(frame, area, &spec, state.list(), entries);
+            return;
+        }
+        Some(Err(error)) => (format!("{error}\n\nR: try again"), Color::Red),
+        None => ("Reading the saved logins…".to_owned(), Color::Reset),
+    };
+    frame.render_widget(
+        Paragraph::new(text)
+            .style(Style::new().fg(color))
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .block(Block::bordered().title(" Registries ")),
+        area,
+    );
+}
+
+pub(super) fn tasks(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let now = now_unix();
+    let spec = Spec {
+        title: "Tasks",
+        noun: "tasks",
+        empty: "Nothing yet. Pulls, builds and everything else that takes a while is listed here.",
+        header: &["TASK", "STATE", "", "STARTED"],
+        widths: &[
+            Constraint::Fill(2),
+            Constraint::Length(8),
+            Constraint::Fill(3),
+            Constraint::Length(14),
+        ],
+        cells: &|task: &Task| {
+            let (state, text, color) = match &task.state {
+                TaskState::Running(text) => ("running", text, Color::Yellow),
+                TaskState::Done(text) => ("done", text, Color::Green),
+                TaskState::Failed(text) => ("failed", text, Color::Red),
+            };
+            vec![
+                Cell::from(task.title.clone()),
+                Cell::from(state).style(Style::new().fg(color)),
+                Cell::from(text.lines().next().unwrap_or_default().to_owned()),
+                Cell::from(format_age(task.started, now)),
+            ]
+        },
+        confirm: &str::to_owned,
+        prune: "",
+        prompt: "",
+    };
+    let tasks = app.tasks();
+    table::render_list(frame, area, &spec, tasks.list(), tasks.items());
+}
+
+pub(super) fn extensions(app: &App, frame: &mut Frame<'_>, area: Rect) {
+    let state = app.extensions();
+    let spec = Spec {
+        title: "Extensions",
+        noun: "extensions",
+        empty: if state.installed().is_some() {
+            "No extensions yet. Press n to install one from a folder, p from an image."
+        } else {
+            "Starting the extensions…"
+        },
+        header: &["NAME", "VERSION", "STATE", "ABOUT"],
+        widths: &[
+            Constraint::Fill(2),
+            Constraint::Length(10),
+            Constraint::Length(9),
+            Constraint::Fill(4),
+        ],
+        cells: &|extension: &ExtensionInfo| {
+            let (color, about) = match &extension.state {
+                ExtState::Active => (Color::Green, &extension.description),
+                ExtState::Disabled => (Color::DarkGray, &extension.description),
+                ExtState::Failed(error) => (Color::Red, error),
+            };
+            vec![
+                Cell::from(extension.name.clone()),
+                Cell::from(extension.version.clone()),
+                Cell::from(state_word(&extension.state)).style(Style::new().fg(color)),
+                Cell::from(about.lines().next().unwrap_or_default().to_owned()),
+            ]
+        },
+        confirm: &|name| format!("Uninstall {name} and delete its folder? (y/N)"),
+        prune: "",
+        prompt: "",
+    };
+    let installed = state.installed().unwrap_or_default();
+    table::render_list(frame, area, &spec, state.list(), installed);
 }
 
 pub(super) fn machines(app: &App, frame: &mut Frame<'_>, area: Rect) {

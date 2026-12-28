@@ -7,6 +7,8 @@
 //! - the **worker** discovers the engine, takes snapshots and runs actions;
 //! - the **events** thread follows `/libpod/events` and asks the worker to refresh;
 //! - the worker also refreshes on a slow timer as a safety net;
+//! - every operation ([`Op`]) and everything read for one page ([`Load`]) has its own thread;
+//! - a **watch** thread keeps the live part of the screen current;
 //! - a **log** thread exists while a container's logs are open, pumping them to the UI.
 
 use std::collections::VecDeque;
@@ -17,16 +19,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use skie_extensions::{ExtensionHost, ExtensionInfo, HostEvent};
+
 use crate::cluster_worker::{self, ClusterCommand, ClusterReport};
+use crate::detail::Tab;
+use crate::ext_worker::{self, ExtCommand};
 use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
+use crate::load::{Load, Loaded};
+use crate::local::Local;
+use crate::ops::{NOT_CONNECTED, Op};
 use crate::quadlet_worker::{self, QuadletCommand, QuadletList};
+use crate::tasks::TaskEvent;
+use crate::watch::{self, Watch};
 use skie_kube::KubeContext;
+use skie_kube::portforward::{Forward, Forwards};
 use skie_kube::resources::Namespace;
 use skie_podman::events::{self, Update};
+use skie_podman::machine::MachineResources;
 use skie_podman::machine::{Machine, MachineSpec};
 use skie_podman::models::{Container, Image, Info, Network, Pod, Volume};
+use skie_podman::stats::Totals;
 use skie_podman::{CancelHandle, Client, LogOptions, LogStream, machine};
-use skie_podman::{NetworkSpec, PodSpec, PrunedNetwork, PrunedVolume, RunSpec, VolumeSpec};
+use skie_podman::{NetworkSpec, Secret, VolumeSpec};
 
 /// How often to refresh when no event arrived (events normally trigger refreshes sooner).
 const FALLBACK_POLL: Duration = Duration::from_secs(30);
@@ -78,6 +92,8 @@ impl Connection {
 /// Everything the lists show, fetched together so they are consistent with each other.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// The engine's socket.
+    pub socket: Option<PathBuf>,
     /// Engine and host information.
     pub info: Info,
     /// Containers, without pods' infrastructure containers.
@@ -90,6 +106,8 @@ pub struct Snapshot {
     pub volumes: Vec<Volume>,
     /// Container networks.
     pub networks: Vec<Network>,
+    /// Secrets: their names, never their values.
+    pub secrets: Vec<Secret>,
 }
 
 /// What can be done to a container.
@@ -106,6 +124,17 @@ pub enum ContainerAction {
 }
 
 impl ContainerAction {
+    /// What is happening while it runs ("Stopping web").
+    #[must_use]
+    pub const fn doing(self) -> &'static str {
+        match self {
+            Self::Start => "Starting",
+            Self::Stop => "Stopping",
+            Self::Restart => "Restarting",
+            Self::Remove => "Removing",
+        }
+    }
+
     /// Past-tense verb for notices ("Stopped web").
     #[must_use]
     pub const fn past_tense(self) -> &'static str {
@@ -140,8 +169,12 @@ pub enum Resource {
     Volume,
     /// A container network.
     Network,
+    /// An image.
+    Image,
     /// Text fetched by another thread than Podman's: a Kubernetes object or a quadlet.
     Kube,
+    /// An operation's output.
+    Task,
 }
 
 impl Resource {
@@ -153,7 +186,9 @@ impl Resource {
             Self::Pod => "pod",
             Self::Volume => "volume",
             Self::Network => "network",
+            Self::Image => "image",
             Self::Kube => "object",
+            Self::Task => "task",
         }
     }
 }
@@ -170,6 +205,16 @@ pub enum PodAction {
 }
 
 impl PodAction {
+    /// What is happening while it runs ("Stopping pod web").
+    #[must_use]
+    pub const fn doing(self) -> &'static str {
+        match self {
+            Self::Start => "Starting",
+            Self::Stop => "Stopping",
+            Self::Remove => "Removing",
+        }
+    }
+
     /// Past-tense verb for notices ("Stopped web").
     #[must_use]
     pub const fn past_tense(self) -> &'static str {
@@ -207,6 +252,25 @@ pub enum MachineCommand {
         /// The machine's name.
         name: String,
     },
+    /// Stop a machine and start it again.
+    Restart {
+        /// The machine's name.
+        name: String,
+    },
+    /// Give a machine other CPUs, memory or disk; it has to be stopped.
+    Resources {
+        /// The machine's name.
+        name: String,
+        /// What to change.
+        resources: MachineResources,
+    },
+    /// Make a machine the one `podman` talks to.
+    MakeDefault {
+        /// The machine's name.
+        name: String,
+        /// Talk to its root engine.
+        rootful: bool,
+    },
     /// Delete a machine and its disk.
     Remove {
         /// The machine's name.
@@ -243,15 +307,17 @@ pub enum Command {
     CreateVolume(VolumeSpec),
     /// Create a network, then refresh.
     CreateNetwork(NetworkSpec),
-    /// Create a pod, then refresh.
-    CreatePod(PodSpec),
-    /// Create and start a container, pulling its image first if it is not local. It can take
-    /// minutes, so it runs on its own thread and reports with a [`Msg::Done`].
-    RunContainer(Box<RunSpec>),
-    /// Remove every volume no container uses, then refresh. The data in them is lost.
-    PruneVolumes,
-    /// Remove every network no container uses, then refresh.
-    PruneNetworks,
+    /// Something that can take a while; it runs on its own thread and reports with
+    /// [`Msg::Task`]s, or a [`Msg::Done`] when it is quick.
+    Op(Op),
+    /// Read something for a page; answered with [`Msg::Loaded`].
+    Load(Load),
+    /// Keep reporting on this, or on nothing; replaces what was watched before.
+    Watch(Option<Watch>),
+    /// Use this socket from now on, or look for one again.
+    UseSocket(Option<PathBuf>),
+    /// Something the app does itself; it never gets here.
+    Local(Local),
     /// Remove a volume (not forced: one in use is refused), then refresh.
     RemoveVolume {
         /// The volume's name, which is also its id.
@@ -268,12 +334,6 @@ pub enum Command {
         id: String,
         /// The image's display name.
         name: String,
-    },
-    /// Pull an image. It can take minutes, so it runs on its own thread and reports with a
-    /// [`Msg::Done`] when finished.
-    PullImage {
-        /// What to pull, as typed (`alpine`, `docker.io/library/redis:7`).
-        reference: String,
     },
     /// Fetch a resource's `inspect` JSON; answered with [`Msg::Inspect`].
     Inspect {
@@ -300,6 +360,8 @@ pub enum Command {
     Quadlet(QuadletCommand),
     /// Something to do with the local Kubernetes cluster.
     Cluster(ClusterCommand),
+    /// Something to do with extensions.
+    Extension(ExtCommand),
     /// Stop the worker.
     Shutdown,
 }
@@ -316,10 +378,34 @@ pub enum Msg {
     },
     /// The result of an action: `Ok` is a notice, `Err` the failure message.
     Done(Result<String, String>),
+    /// News about an operation that takes a while.
+    Task {
+        /// The operation.
+        number: u64,
+        /// What happened.
+        event: TaskEvent,
+    },
+    /// What a page asked for.
+    Loaded(Loaded),
+    /// What all containers use together, once there are two samples to compare.
+    Usage(Option<Totals>),
+    /// The text of a detail tab, or why there is none.
+    TabText {
+        /// The detail view.
+        session: u64,
+        /// The tab.
+        tab: Tab,
+        /// The text, or the failure message.
+        result: Result<String, String>,
+    },
     /// The Podman machines, or why they could not be listed.
     Machines(Result<Vec<Machine>, String>),
     /// A report from the local Kubernetes cluster's commands.
     Cluster(ClusterReport),
+    /// The installed extensions.
+    Extensions(Vec<ExtensionInfo>),
+    /// Something an extension did.
+    ExtensionEvent(HostEvent),
     /// The quadlets, or why they could not be listed.
     Quadlets(Result<QuadletList, String>),
     /// A quadlet file's text, fetched so it can be edited.
@@ -347,6 +433,8 @@ pub enum Msg {
         /// The namespaces, or the failure.
         result: Result<Vec<Namespace>, String>,
     },
+    /// The Kubernetes ports forwarded to this computer.
+    Forwards(Vec<Forward>),
     /// The answer to a list request.
     KubeItems {
         /// What was asked.
@@ -381,19 +469,28 @@ pub enum Msg {
 }
 
 /// Handles to the engine threads. Dropping it stops them.
-#[derive(Debug)]
 pub struct Engine {
     commands: Sender<Command>,
     stop: Arc<AtomicBool>,
+    /// The `kubectl port-forward` processes, which must not outlive the app.
+    forwards: Arc<Mutex<Forwards>>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine").finish_non_exhaustive()
+    }
 }
 
 impl Engine {
-    /// Spawn the worker and events threads. `socket_override` skips discovery.
+    /// Spawn the worker and events threads. `socket_override` skips discovery; the extensions
+    /// installed in the folder `extensions` are started, or none without one.
     ///
     /// Every report is passed through `wrap` before being sent to `reports`, so the UI can fold
     /// engine messages into its own event type.
     pub fn spawn<T>(
         socket_override: Option<PathBuf>,
+        extensions: Option<PathBuf>,
         reports: Sender<T>,
         wrap: fn(Msg) -> T,
     ) -> Self
@@ -404,14 +501,28 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(None::<Client>));
 
+        let forwards = Arc::new(Mutex::new(Forwards::default()));
         let send: Arc<Reporter> = Arc::new(move |msg| reports.send(wrap(msg)).is_ok());
+        let extensions = extensions.map(|dir| {
+            let client = Arc::clone(&shared);
+            let engine = Arc::new(move || {
+                client
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            });
+            ext_worker::start(dir, engine, Arc::clone(&send))
+        });
         let worker = Worker {
             socket_override,
             client: Arc::clone(&shared),
-            kube: kube_worker::spawn(Arc::clone(&send)),
+            kube: kube_worker::spawn(Arc::clone(&send), Arc::clone(&forwards)),
+            extensions,
             commands: commands.clone(),
             send,
             logs: None,
+            watching: Arc::new(AtomicBool::new(false)),
+            operations: 0,
             backlog: VecDeque::new(),
         };
         thread::spawn(move || worker.run(&inbox));
@@ -437,7 +548,11 @@ impl Engine {
             );
         });
 
-        Self { commands, stop }
+        Self {
+            commands,
+            stop,
+            forwards,
+        }
     }
 
     /// The channel the UI sends [`Command`]s on.
@@ -451,6 +566,10 @@ impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         drop(self.commands.send(Command::Shutdown));
+        self.forwards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stop_all();
     }
 }
 
@@ -466,8 +585,14 @@ struct Worker {
     send: Arc<Reporter>,
     /// Closes the open log stream, which unblocks the thread reading it.
     logs: Option<CancelHandle>,
+    /// Stops what is being watched.
+    watching: Arc<AtomicBool>,
+    /// Operations started so far, to number them.
+    operations: u64,
     /// Commands that arrived while a refresh was being coalesced; they run before new ones.
     backlog: VecDeque<Command>,
+    /// The extensions, unless there is no folder for them.
+    extensions: Option<ExtensionHost>,
     /// The Kubernetes thread's inbox.
     kube: Sender<KubeCommand>,
     /// This worker's own inbox, for threads that must ask it to refresh when they finish.
@@ -498,10 +623,12 @@ impl Worker {
                     self.refresh()
                 }
                 Command::Container { action, id, name } => {
-                    self.act(action, &id, &name) && self.refresh()
+                    self.act(action, id, &name);
+                    true
                 }
                 Command::Pod { action, id, name } => {
-                    self.act_on_pod(action, &id, &name) && self.refresh()
+                    self.act_on_pod(action, id, &name);
+                    true
                 }
                 Command::CreateVolume(spec) => {
                     self.notify("create volume", |client| {
@@ -515,28 +642,6 @@ impl Worker {
                         client
                             .create_network(&spec)
                             .map(|network| format!("Created network {}", network.name))
-                    }) && self.refresh()
-                }
-                Command::CreatePod(spec) => {
-                    self.notify("create pod", |client| {
-                        client
-                            .create_pod(&spec)
-                            .map(|id| format!("Created pod {}", display_name(&spec.name, &id)))
-                    }) && self.refresh()
-                }
-                Command::RunContainer(spec) => self.run_container(*spec),
-                Command::PruneVolumes => {
-                    self.notify("prune volumes", |client| {
-                        client
-                            .prune_volumes()
-                            .map(|pruned| describe_volume_prune(&pruned))
-                    }) && self.refresh()
-                }
-                Command::PruneNetworks => {
-                    self.notify("prune networks", |client| {
-                        client
-                            .prune_networks()
-                            .map(|pruned| describe_network_prune(&pruned))
                     }) && self.refresh()
                 }
                 Command::RemoveVolume { name } => {
@@ -556,11 +661,37 @@ impl Worker {
                 Command::RemoveImage { id, name } => {
                     self.remove_image(&id, &name) && self.refresh()
                 }
-                Command::PullImage { reference } => self.pull_image(&reference),
                 Command::Kube(command) => self.kube.send(command).is_ok(),
-                Command::Machine(command) => self.machine(command),
+                Command::Machine(command) => {
+                    self.machine(command);
+                    true
+                }
+                Command::Op(op) => {
+                    self.operate(op);
+                    true
+                }
+                Command::Load(load) => {
+                    self.load(load);
+                    true
+                }
+                Command::Watch(watch) => {
+                    self.watch(watch);
+                    true
+                }
+                Command::Local(_) => true,
+                Command::UseSocket(socket) => {
+                    if self.socket_override != socket {
+                        self.socket_override = socket;
+                        self.set_client(None);
+                    }
+                    self.refresh()
+                }
                 Command::Quadlet(command) => self.quadlet(command),
                 Command::Cluster(command) => self.cluster(command),
+                Command::Extension(command) => {
+                    self.extension(command);
+                    true
+                }
                 Command::Inspect { resource, id } => self.inspect(resource, &id),
                 Command::FollowLogs { session, id } => self.follow_logs(session, &id),
                 Command::StopLogs => {
@@ -573,6 +704,7 @@ impl Worker {
             }
         }
         self.stop_logs();
+        self.watching.store(true, Ordering::Release);
         drop(self.kube.send(KubeCommand::Shutdown));
     }
 
@@ -585,10 +717,16 @@ impl Worker {
     /// Fetch `inspect` output. `false` means the UI is gone.
     fn inspect(&self, resource: Resource, id: &str) -> bool {
         let result = self.current_client().map_or_else(
-            || Err("Podman is not connected".to_owned()),
+            || Err(NOT_CONNECTED.to_owned()),
             |client| {
                 match resource {
-                    Resource::Kube => return Err("not a Podman object".to_owned()),
+                    Resource::Kube | Resource::Task => {
+                        return Err("not a Podman object".to_owned());
+                    }
+                    Resource::Image if client.is_multi_platform(id) => {
+                        client.inspect_multi_platform(id)
+                    }
+                    Resource::Image => client.inspect_image(id),
                     Resource::Container => client.inspect_container(id),
                     Resource::Pod => client.inspect_pod(id),
                     Resource::Volume => client.inspect_volume(id),
@@ -614,7 +752,7 @@ impl Worker {
             })
         };
         let Some(client) = self.current_client() else {
-            return failed("Podman is not connected".to_owned());
+            return failed(NOT_CONNECTED.to_owned());
         };
         let options = LogOptions {
             tail: Some(LOG_TAIL),
@@ -651,7 +789,7 @@ impl Worker {
         call: impl FnOnce(&Client) -> skie_podman::Result<String>,
     ) -> bool {
         let outcome = self.current_client().map_or_else(
-            || Err("Podman is not connected".to_owned()),
+            || Err(NOT_CONNECTED.to_owned()),
             |client| call(&client).map_err(|error| error.to_string()),
         );
         let notice = outcome.map_err(|error| format!("Could not {failed}: {error}"));
@@ -669,31 +807,72 @@ impl Worker {
     }
 
     /// Run a container action and report its outcome.
-    fn act(&self, action: ContainerAction, id: &str, name: &str) -> bool {
-        self.report(
-            &format!("{} {name}", action.past_tense()),
-            &format!("{} {name}", action.verb()),
-            |client| match action {
-                ContainerAction::Start => client.start_container(id),
-                ContainerAction::Stop => client.stop_container(id),
-                ContainerAction::Restart => client.restart_container(id),
-                ContainerAction::Remove => client.remove_container(id, true),
+    fn act(&mut self, action: ContainerAction, id: String, name: &str) {
+        self.in_background(
+            format!("container {id}"),
+            format!("{} {name}", action.doing()),
+            format!("{} {name}", action.past_tense()),
+            format!("{} {name}", action.verb()),
+            move |client| match action {
+                ContainerAction::Start => client.start_container(&id),
+                ContainerAction::Stop => client.stop_container(&id),
+                ContainerAction::Restart => client.restart_container(&id),
+                ContainerAction::Remove => client.remove_container(&id, true),
             },
-        )
+        );
     }
 
     /// Run a pod action and report its outcome.
-    fn act_on_pod(&self, action: PodAction, id: &str, name: &str) -> bool {
-        self.report(
-            &format!("{} pod {name}", action.past_tense()),
-            &format!("{} pod {name}", action.verb()),
-            |client| match action {
-                PodAction::Start => client.start_pod(id),
-                PodAction::Stop => client.stop_pod(id),
+    fn act_on_pod(&mut self, action: PodAction, id: String, name: &str) {
+        self.in_background(
+            format!("pod {id}"),
+            format!("{} pod {name}", action.doing()),
+            format!("{} pod {name}", action.past_tense()),
+            format!("{} pod {name}", action.verb()),
+            move |client| match action {
+                PodAction::Start => client.start_pod(&id),
+                PodAction::Stop => client.stop_pod(&id),
                 // Confirmed by the user, who was told the pod's containers go with it.
-                PodAction::Remove => client.remove_pod(id, true),
+                PodAction::Remove => client.remove_pod(&id, true),
             },
-        )
+        );
+    }
+
+    /// Run `call` on its own thread: what does not listen to being stopped takes ten seconds, and
+    /// everything else must go on meanwhile.
+    fn in_background(
+        &mut self,
+        target: String,
+        doing: String,
+        done: String,
+        failed: String,
+        call: impl FnOnce(&Client) -> skie_podman::Result<()> + Send + 'static,
+    ) {
+        self.operations = self.operations.wrapping_add(1);
+        let number = self.operations;
+        let client = self.current_client();
+        let send = Arc::clone(&self.send);
+        let refresh = self.commands.clone();
+        thread::spawn(move || {
+            send(Msg::Task {
+                number,
+                event: TaskEvent::Started {
+                    title: doing,
+                    target: Some(target),
+                    brief: true,
+                },
+            });
+            let result = client
+                .ok_or_else(|| NOT_CONNECTED.to_owned())
+                .and_then(|client| call(&client).map_err(|error| error.to_string()))
+                .map(|()| done)
+                .map_err(|error| format!("Could not {failed}: {error}"));
+            send(Msg::Task {
+                number,
+                event: TaskEvent::Finished(result),
+            });
+            drop(refresh.send(Command::Refresh));
+        });
     }
 
     /// Remove an image and report the outcome.
@@ -706,45 +885,84 @@ impl Worker {
         )
     }
 
-    /// Create and start a container on its own thread, pulling the image first when the engine
-    /// does not have it. `false` means the UI is gone.
-    fn run_container(&self, spec: RunSpec) -> bool {
-        let Some(client) = self.current_client() else {
-            return (self.send)(Msg::Done(Err("Podman is not connected".to_owned())));
-        };
-        if !(self.send)(Msg::Done(Ok(format!("Starting {}…", spec.image)))) {
-            return false;
-        }
-        let send = Arc::clone(&self.send);
-        thread::spawn(move || {
-            let mut outcome = client.run_container(&spec, true);
-            if let Err(error) = &outcome
-                && is_missing_image(&error.to_string())
-            {
-                send(Msg::Done(Ok(format!("Pulling {}…", spec.image))));
-                outcome = client
-                    .pull_image(&spec.image)
-                    .and_then(|()| client.run_container(&spec, true));
-            }
-            let notice = match outcome {
-                Ok(id) => Ok(format!(
-                    "Started {} from {}",
-                    display_name(&spec.name, &id),
-                    spec.image
-                )),
-                Err(error) => Err(format!("Could not run {}: {error}", spec.image)),
-            };
-            send(Msg::Done(notice));
-        });
-        true
-    }
-
-    /// Run a machine command on its own thread. `false` means the UI is gone.
-    fn machine(&self, command: MachineCommand) -> bool {
+    /// Run an operation on its own thread, so the worker keeps serving other commands.
+    fn operate(&mut self, op: Op) {
+        self.operations = self.operations.wrapping_add(1);
+        let number = self.operations;
+        let client = self.current_client();
         let send = Arc::clone(&self.send);
         let refresh = self.commands.clone();
-        thread::spawn(move || run_machine(command, send.as_ref(), &refresh));
-        true
+        thread::spawn(move || run_op(op, number, client.as_ref(), send.as_ref(), &refresh));
+    }
+
+    /// Read something for a page on its own thread.
+    fn load(&self, load: Load) {
+        let client = self.current_client();
+        let send = Arc::clone(&self.send);
+        let socket = client
+            .as_ref()
+            .map(|client| client.socket().to_path_buf())
+            .or_else(|| self.socket_override.clone());
+        thread::spawn(move || send(Msg::Loaded(load.run(client.as_ref(), socket))));
+    }
+
+    /// Watch this instead of what was watched before.
+    fn watch(&mut self, watch: Option<Watch>) {
+        self.watching.store(true, Ordering::Release);
+        self.watching = Arc::new(AtomicBool::new(false));
+        let Some(watch) = watch else { return };
+        let Some(client) = self.current_client() else {
+            if let Watch::Tab { session, tab, .. } = watch {
+                (self.send)(Msg::TabText {
+                    session,
+                    tab,
+                    result: Err(NOT_CONNECTED.to_owned()),
+                });
+            }
+            return;
+        };
+        let stop = Arc::clone(&self.watching);
+        let send = Arc::clone(&self.send);
+        thread::spawn(move || watch::run(&watch, &client, &stop, send.as_ref()));
+    }
+
+    /// Run a machine command on its own thread.
+    fn machine(&mut self, command: MachineCommand) {
+        if command == MachineCommand::List {
+            let send = Arc::clone(&self.send);
+            thread::spawn(move || send(list_machines()));
+        } else {
+            self.operate(Op::Machine(command));
+        }
+    }
+
+    /// Run an extension command on its own thread, and list the extensions again.
+    fn extension(&mut self, command: ExtCommand) {
+        let Some(host) = self.extensions.clone() else {
+            (self.send)(Msg::Done(Err(
+                "There is no folder for extensions".to_owned()
+            )));
+            return;
+        };
+        self.operations = self.operations.wrapping_add(1);
+        let number = self.operations;
+        let send = Arc::clone(&self.send);
+        thread::spawn(move || {
+            send(Msg::Task {
+                number,
+                event: TaskEvent::Started {
+                    title: command.doing(),
+                    target: command.target(),
+                    brief: command.is_brief(),
+                },
+            });
+            let result = command.run(&host);
+            send(Msg::Extensions(host.list()));
+            send(Msg::Task {
+                number,
+                event: TaskEvent::Finished(result),
+            });
+        });
     }
 
     /// Run a local cluster command on its own thread. `false` means the UI is gone.
@@ -758,27 +976,6 @@ impl Worker {
     fn quadlet(&self, command: QuadletCommand) -> bool {
         let send = Arc::clone(&self.send);
         thread::spawn(move || quadlet_worker::run(command, send.as_ref()));
-        true
-    }
-
-    /// Start pulling `reference` on its own thread, so the worker keeps serving other commands.
-    /// `false` means the UI is gone.
-    fn pull_image(&self, reference: &str) -> bool {
-        let Some(client) = self.current_client() else {
-            return (self.send)(Msg::Done(Err("Podman is not connected".to_owned())));
-        };
-        if !(self.send)(Msg::Done(Ok(format!("Pulling {reference}…")))) {
-            return false;
-        }
-        let send = Arc::clone(&self.send);
-        let reference = reference.to_owned();
-        thread::spawn(move || {
-            let report = match client.pull_image(&reference) {
-                Ok(()) => Ok(format!("Pulled {reference}")),
-                Err(error) => Err(format!("Could not pull {reference}: {error}")),
-            };
-            send(Msg::Done(report));
-        });
         true
     }
 
@@ -811,8 +1008,15 @@ fn discover(
         return (Connection::NoPodman, None, None);
     }
 
-    // Fails on hosts without `podman machine` (native Linux); that is fine.
-    let machines = machine::list_machines().unwrap_or_default();
+    let listed = machine::list_machines();
+    // Fails on hosts without `podman machine` (native Linux); that is fine. Elsewhere it must not
+    // pass for having no machine.
+    let list_error = listed
+        .as_ref()
+        .err()
+        .filter(|_| machine::machines_supported())
+        .map(ToString::to_string);
+    let machines = listed.unwrap_or_default();
     let candidates = socket_override.map_or_else(
         || machine::socket_candidates(&machines),
         |path| vec![path.to_path_buf()],
@@ -822,11 +1026,8 @@ fn discover(
         .map(Client::new)
         .find(|client| client.ping().is_ok())
     else {
-        let default = machines
-            .iter()
-            .find(|candidate| candidate.default)
-            .or_else(|| machines.first());
-        let connection = match default {
+        let connection = match machine::default_machine(&machines) {
+            None if let Some(error) = list_error => Connection::Unreachable(error),
             None if machine::machines_supported() => Connection::NoMachine,
             Some(found) if found.starting => Connection::MachineStarting(found.name.clone()),
             Some(found) if !found.running => Connection::MachineStopped(found.name.clone()),
@@ -845,105 +1046,41 @@ fn list_machines() -> Msg {
     Msg::Machines(machine::list_machines().map_err(|error| error.to_string()))
 }
 
-/// Do one machine command, report it, and re-list. After a change the engine's connection may
-/// have come or gone, so the worker is asked to look again.
-fn run_machine(command: MachineCommand, send: &dyn Fn(Msg) -> bool, refresh: &Sender<Command>) {
-    let (announce, done, failed, result) = match command {
-        MachineCommand::List => {
-            send(list_machines());
-            return;
+/// Run an operation and report how it goes: as a task with progress when it can take long, as a
+/// plain notice otherwise. What it may have changed is read again afterwards.
+fn run_op(
+    op: Op,
+    number: u64,
+    client: Option<&Client>,
+    send: &dyn Fn(Msg) -> bool,
+    refresh: &Sender<Command>,
+) {
+    let is_task = op.is_task();
+    let is_machine = matches!(op, Op::Machine(_));
+    let reload = op.reload();
+    let news = |event| {
+        if is_task {
+            send(Msg::Task { number, event });
         }
-        MachineCommand::Start { name } => (
-            format!("Starting machine {name}…"),
-            format!("Started machine {name}"),
-            format!("start machine {name}"),
-            machine::start_machine(&name),
-        ),
-        MachineCommand::Stop { name } => (
-            format!("Stopping machine {name}…"),
-            format!("Stopped machine {name}"),
-            format!("stop machine {name}"),
-            machine::stop_machine(&name),
-        ),
-        MachineCommand::Remove { name } => (
-            format!("Removing machine {name}…"),
-            format!("Removed machine {name}"),
-            format!("remove machine {name}"),
-            machine::remove_machine(&name),
-        ),
-        MachineCommand::Create(spec) => (
-            format!("Creating machine {} (this can take minutes)…", spec.name),
-            format!("Created machine {}", spec.name),
-            format!("create machine {}", spec.name),
-            machine::create_machine(&spec),
-        ),
     };
-    send(Msg::Done(Ok(announce)));
-    let notice = result
-        .map(|()| done)
-        .map_err(|error| format!("Could not {failed}: {error}"));
-    send(Msg::Done(notice));
-    send(list_machines());
-    drop(refresh.send(Command::Refresh));
-}
-
-/// What to call something the user may have left unnamed: its name, else the short id.
-fn display_name<'a>(name: &'a str, id: &'a str) -> &'a str {
-    if name.is_empty() {
-        id.get(..12).unwrap_or(id)
+    news(TaskEvent::Started {
+        title: op.title(),
+        target: op.target(),
+        brief: false,
+    });
+    let result = op.run(client, &|progress| news(TaskEvent::Progress(progress)));
+    if is_task {
+        news(TaskEvent::Finished(result));
     } else {
-        name
+        send(Msg::Done(result));
     }
-}
-
-/// Whether an error from creating a container means its image is not local (so pulling it and
-/// trying again can help).
-fn is_missing_image(error: &str) -> bool {
-    let lower = error.to_lowercase();
-    lower.contains("image not known") || lower.contains("no such image")
-}
-
-/// The notice for a finished volume prune.
-fn describe_volume_prune(pruned: &[PrunedVolume]) -> String {
-    let removed: Vec<&PrunedVolume> = pruned
-        .iter()
-        .filter(|entry| entry.error.is_none())
-        .collect();
-    let freed: u64 = removed
-        .iter()
-        .map(|entry| entry.size)
-        .fold(0, u64::saturating_add);
-    let failed = pruned.len().saturating_sub(removed.len());
-    let mut text = match removed.len() {
-        0 => "No unused volumes".to_owned(),
-        1 => "Removed 1 unused volume".to_owned(),
-        count => format!("Removed {count} unused volumes"),
-    };
-    if freed > 0 {
-        text = format!(
-            "{text}, freed {}",
-            crate::fmt::format_size(i64::try_from(freed).unwrap_or(i64::MAX))
-        );
+    if is_machine {
+        send(list_machines());
     }
-    if failed > 0 {
-        text = format!("{text} ({failed} could not be removed)");
+    if let Some(load) = reload {
+        drop(refresh.send(Command::Load(load)));
     }
-    text
-}
-
-/// The notice for a finished network prune.
-fn describe_network_prune(pruned: &[PrunedNetwork]) -> String {
-    let removed = pruned.iter().filter(|entry| entry.error.is_none()).count();
-    let failed = pruned.len().saturating_sub(removed);
-    let mut text = match removed {
-        0 => "No unused networks".to_owned(),
-        1 => "Removed 1 unused network".to_owned(),
-        count => format!("Removed {count} unused networks"),
-    };
-    if failed > 0 {
-        text = format!("{text} ({failed} could not be removed)");
-    }
-    text
+    drop(refresh.send(Command::Refresh));
 }
 
 /// Read `stream` until it ends, reporting each chunk as text. Runs on its own thread.
@@ -1011,6 +1148,7 @@ fn without_refreshes(commands: impl Iterator<Item = Command>) -> Vec<Command> {
 
 fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
     Ok(Snapshot {
+        socket: Some(client.socket().to_path_buf()),
         info: client.info()?,
         // Pod infrastructure containers are an implementation detail; Podman Desktop hides them
         // too.
@@ -1023,96 +1161,14 @@ fn fetch(client: &Client) -> skie_podman::Result<Snapshot> {
         pods: client.pods()?,
         volumes: client.volumes()?,
         networks: client.networks()?,
+        // Secrets came to Podman later than the rest: an engine without them still works.
+        secrets: client.secrets().unwrap_or_default(),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use skie_podman::{PrunedNetwork, PrunedVolume};
-
-    use super::{
-        Command, Connection, ContainerAction, Utf8Decoder, describe_network_prune,
-        describe_volume_prune, display_name, is_missing_image, without_refreshes,
-    };
-
-    fn volume(name: &str, size: u64, error: Option<&str>) -> PrunedVolume {
-        PrunedVolume {
-            name: name.to_owned(),
-            size,
-            error: error.map(str::to_owned),
-        }
-    }
-
-    #[test]
-    fn unnamed_things_are_called_by_their_short_id() {
-        assert_eq!(display_name("web", "0123456789abcdef"), "web", "name wins");
-        assert_eq!(
-            display_name("", "0123456789abcdef"),
-            "0123456789ab",
-            "short id"
-        );
-        assert_eq!(display_name("", "abc"), "abc", "short ids are kept whole");
-    }
-
-    #[test]
-    fn only_missing_image_errors_trigger_a_pull() {
-        for error in [
-            "creating container: image not known",
-            "Error: No such image: alpine",
-        ] {
-            assert!(is_missing_image(error), "{error}");
-        }
-        for error in ["name already in use", "port is already allocated", ""] {
-            assert!(!is_missing_image(error), "{error}");
-        }
-    }
-
-    #[test]
-    fn volume_prune_notices_count_what_was_removed_and_freed() {
-        assert_eq!(
-            describe_volume_prune(&[]),
-            "No unused volumes",
-            "nothing to do"
-        );
-        assert_eq!(
-            describe_volume_prune(&[volume("a", 0, None)]),
-            "Removed 1 unused volume",
-            "one, nothing measurable freed"
-        );
-        assert_eq!(
-            describe_volume_prune(&[volume("a", 1_500_000, None), volume("b", 500_000, None)]),
-            "Removed 2 unused volumes, freed 2.0 MB",
-            "sizes add up"
-        );
-        assert_eq!(
-            describe_volume_prune(&[volume("a", 1000, None), volume("b", 9999, Some("busy"))]),
-            "Removed 1 unused volume, freed 1.0 kB (1 could not be removed)",
-            "failures are reported and not counted as freed"
-        );
-    }
-
-    #[test]
-    fn network_prune_notices_count_what_was_removed() {
-        let network = |error: Option<&str>| PrunedNetwork {
-            name: "n".to_owned(),
-            error: error.map(str::to_owned),
-        };
-        assert_eq!(
-            describe_network_prune(&[]),
-            "No unused networks",
-            "nothing to do"
-        );
-        assert_eq!(
-            describe_network_prune(&[network(None)]),
-            "Removed 1 unused network",
-            "one"
-        );
-        assert_eq!(
-            describe_network_prune(&[network(None), network(Some("in use"))]),
-            "Removed 1 unused network (1 could not be removed)",
-            "failures reported"
-        );
-    }
+    use super::{Command, Connection, ContainerAction, Utf8Decoder, without_refreshes};
 
     #[test]
     fn coalescing_refreshes_keeps_every_other_command_in_order() {

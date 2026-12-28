@@ -20,19 +20,33 @@ pub enum Health {
 pub enum ResourceKind {
     Pod,
     Deployment,
+    Job,
+    CronJob,
     Service,
+    Ingress,
+    ConfigMap,
+    Secret,
+    /// A `PersistentVolumeClaim`.
+    VolumeClaim,
     Node,
     Namespace,
 }
 
 impl ResourceKind {
-    /// The name `kubectl` takes (`kubectl get pod web`).
+    /// The name `kubectl` takes (`kubectl get pod web`). Kinds whose short name another API may
+    /// also use carry their group.
     #[must_use]
     pub const fn kubectl(self) -> &'static str {
         match self {
             Self::Pod => "pod",
             Self::Deployment => "deployment",
+            Self::Job => "job.batch",
+            Self::CronJob => "cronjob.batch",
             Self::Service => "service",
+            Self::Ingress => "ingress.networking.k8s.io",
+            Self::ConfigMap => "configmap",
+            Self::Secret => "secret",
+            Self::VolumeClaim => "persistentvolumeclaim",
             Self::Node => "node",
             Self::Namespace => "namespace",
         }
@@ -43,10 +57,57 @@ impl ResourceKind {
         match self {
             Self::Pod => "Pod",
             Self::Deployment => "Deployment",
+            Self::Job => "Job",
+            Self::CronJob => "Cron job",
             Self::Service => "Service",
+            Self::Ingress => "Ingress",
+            Self::ConfigMap => "Config map",
+            Self::Secret => "Secret",
+            Self::VolumeClaim => "Volume claim",
             Self::Node => "Node",
             Self::Namespace => "Namespace",
         }
+    }
+
+    #[must_use]
+    pub const fn plural(self) -> &'static str {
+        match self {
+            Self::Pod => "Pods",
+            Self::Deployment => "Deployments",
+            Self::Job => "Jobs",
+            Self::CronJob => "Cron jobs",
+            Self::Service => "Services",
+            Self::Ingress => "Ingresses",
+            Self::ConfigMap => "Config maps",
+            Self::Secret => "Secrets",
+            Self::VolumeClaim => "Volume claims",
+            Self::Node => "Nodes",
+            Self::Namespace => "Namespaces",
+        }
+    }
+
+    /// Titles of an [`Object`](crate::objects::Object)'s facts; none for kinds with a summary of
+    /// their own.
+    #[must_use]
+    pub const fn columns(self) -> &'static [&'static str] {
+        match self {
+            Self::Job => &["Done"],
+            Self::CronJob => &["Schedule", "Last run"],
+            Self::Ingress => &["Class", "Hosts", "Address"],
+            Self::ConfigMap => &["Keys"],
+            Self::Secret => &["Type", "Keys"],
+            Self::VolumeClaim => &["Capacity", "Access", "Storage class"],
+            Self::Pod | Self::Deployment | Self::Service | Self::Node | Self::Namespace => &[],
+        }
+    }
+
+    /// Whether its objects have a state to show.
+    #[must_use]
+    pub const fn has_status(self) -> bool {
+        !matches!(
+            self,
+            Self::Service | Self::Ingress | Self::ConfigMap | Self::Secret
+        )
     }
 
     /// Lives inside a namespace (so commands need one).
@@ -108,7 +169,7 @@ pub struct Node {
     pub created: String,
 }
 
-fn items(json: &str) -> Result<Vec<Value>> {
+pub(crate) fn items(json: &str) -> Result<Vec<Value>> {
     let v: Value = serde_json::from_str(json)?;
     Ok(match v {
         Value::Object(mut o) => match o.remove("items") {
@@ -119,20 +180,20 @@ fn items(json: &str) -> Result<Vec<Value>> {
     })
 }
 
-fn s(v: &Value, ptr: &str) -> String {
+pub(crate) fn s(v: &Value, ptr: &str) -> String {
     v.pointer(ptr)
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
 }
 
-fn n(v: &Value, ptr: &str) -> u32 {
+pub(crate) fn n(v: &Value, ptr: &str) -> u32 {
     v.pointer(ptr)
         .and_then(Value::as_u64)
         .map_or(0, |x| u32::try_from(x).unwrap_or(u32::MAX))
 }
 
-fn arr<'a>(v: &'a Value, ptr: &str) -> &'a [Value] {
+pub(crate) fn arr<'a>(v: &'a Value, ptr: &str) -> &'a [Value] {
     v.pointer(ptr)
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice)
