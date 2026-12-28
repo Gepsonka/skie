@@ -428,6 +428,8 @@ fn gsettings(text: &str) -> SystemProxy {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     const LOCAL: &str = "localhost,127.0.0.1,::1";
@@ -531,28 +533,35 @@ mod tests {
     /// The only test that sets the choice, which all of them share.
     #[test]
     fn programs_get_the_chosen_proxy() {
+        // Windows takes both spellings for one variable, so the names are compared in lower case.
         let vars = |mode, proxy: &Proxy| {
             set(mode, proxy.clone());
             let mut cmd = Command::new("x");
             add_to(&mut cmd);
             cmd.get_envs()
-                .map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
-                .collect::<Vec<_>>()
+                .map(|(name, value)| {
+                    (
+                        name.to_ascii_lowercase().into_string().unwrap(),
+                        value.map(ToOwned::to_owned),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
         };
         let typed = Proxy {
             https: "http://p:1".into(),
             ..Proxy::default()
         };
-        let manual = vars(ProxyMode::Manual, &typed);
-        assert_eq!(manual.len(), 2);
-        assert!(
-            manual
-                .iter()
-                .all(|(_, value)| value.as_deref() == Some("http://p:1".as_ref()))
+        assert_eq!(
+            vars(ProxyMode::Manual, &typed),
+            BTreeMap::from([("https_proxy".to_owned(), Some("http://p:1".into()))])
         );
         let off = vars(ProxyMode::Off, &typed);
-        assert_eq!(off.len(), VARIABLES.len());
-        assert!(off.iter().all(|(_, value)| value.is_none()), "taken away");
+        let names: Vec<&str> = off.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["all_proxy", "http_proxy", "https_proxy", "no_proxy"]
+        );
+        assert!(off.values().all(Option::is_none), "taken away");
         *CHOICE.write().unwrap() = None;
     }
 }
