@@ -636,6 +636,68 @@ async fn pulls_send_the_stored_credential_for_that_registry_only(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn an_extension_can_keep_a_login_that_pulls_then_use(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    fake.route("POST", "/images/create", 200, "{\"status\":\"Done\"}\n");
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::Page(Page::Registries));
+    click(&mut vcx, "reg-tab-Credentials");
+    wait_for_element(cx, &mut vcx, "reg-keep-Hello Vault");
+    click(&mut vcx, "reg-keep-Hello Vault");
+
+    // What the extension says is shown, and what was typed stays.
+    fill_credentials(&h, &mut vcx, "registry.vault.test", "eve", "wrong");
+    click(&mut vcx, "reg-save");
+    wait_until(cx, "the refusal", |cx| {
+        cx.read_entity(&h.skie, |s, cx| s.registries.read(cx).notice.is_some())
+    });
+    let notice = notice_text(&h, &mut vcx).unwrap();
+    assert!(notice.contains("refused the password"), "{notice}");
+
+    fill_credentials(
+        &h,
+        &mut vcx,
+        "https://registry.vault.test/",
+        "eve",
+        "s3cret",
+    );
+    click(&mut vcx, "reg-save");
+    wait_until(cx, "the login in the list", |cx| {
+        cx.read_entity(&h.skie, |s, cx| {
+            skie_extensions::provided_logins(&s.extensions.read(cx).list)
+                .iter()
+                .any(|l| l.registry == "registry.vault.test" && l.username == "eve")
+        })
+    });
+    assert!(
+        stored_hosts(&h, &mut vcx)
+            .iter()
+            .all(|(host, _)| host != "registry.vault.test"),
+        "nothing went to the keychain"
+    );
+
+    go(&h, &mut vcx, Route::Page(Page::Images));
+    h.skie.update_in(&mut vcx, |s, window, cx| {
+        s.pull.update(cx, |input, cx| {
+            input.set_value("registry.vault.test/app:1", window, cx);
+        });
+        s.pull_image(window, cx);
+    });
+    wait_until(cx, "the authenticated pull", |_| {
+        fake.registry_auth_of("POST /images/create").is_some()
+    });
+    let expected = skie_podman::registry::RegistryAuth {
+        registry: "registry.vault.test".to_owned(),
+        username: "eve".to_owned(),
+        password: "s3cret".to_owned(),
+    };
+    assert_eq!(
+        fake.registry_auth_of("POST /images/create"),
+        Some(expected.header_value())
+    );
+}
+
+#[gpui::test]
 async fn pulling_an_image_from_the_images_page_hits_the_engine(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     fake.route(
@@ -1486,7 +1548,7 @@ async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
     use crate::test_support::fake_kube::FakeKubectl;
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("kubectl");
-    let script = "#!/bin/sh\necho \"$@\" | cut -c1-70\nread line\necho \"got $line\"\nexit 5\n";
+    let script = "#!/bin/sh\necho \"$@\" | cut -c1-85\nread line\necho \"got $line\"\nexit 5\n";
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1506,7 +1568,7 @@ async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
     wait_until(cx, "kubectl to start", |cx| {
         shows(
             cx,
-            "--context=test-ctx --namespace=web exec -i -t api-0 -- sh",
+            "--context=test-ctx --namespace=web exec -i -t api-0 --container=c -- sh",
         )
     });
     vcx.simulate_keystrokes("h i enter");
@@ -1516,6 +1578,20 @@ async fn a_pod_has_a_terminal(cx: &mut TestAppContext) {
     // It is still there after a look at something else, and gone after leaving the pod.
     click(&mut vcx, "kube-view-logs");
     click(&mut vcx, "kube-view-terminal");
+    assert_eq!(
+        view.read_with(&vcx, |v, _| v.pod_shell()),
+        Some(term.clone())
+    );
+
+    // Another container has a shell of its own, and the first one is kept.
+    click(&mut vcx, "kube-container-log");
+    let other = view
+        .read_with(&vcx, |v, _| v.pod_shell())
+        .expect("a terminal for the other container");
+    wait_until(cx, "the other container", |cx| {
+        cx.read_entity(&other, |t, _| t.screen_text().contains("--container=log"))
+    });
+    click(&mut vcx, "kube-container-c");
     assert_eq!(view.read_with(&vcx, |v, _| v.pod_shell()), Some(term));
     click(&mut vcx, "kube-inspect-back");
     assert!(view.read_with(&vcx, |v, _| v.pod_shell()).is_none());

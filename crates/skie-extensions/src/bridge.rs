@@ -208,11 +208,13 @@ impl Bridge {
                     &self.extension,
                     required_string(args, "name")?.to_owned(),
                 )?;
+                self.changed();
                 Value::Null
             }
             "unregisterRegistryProvider" => {
                 lock(&self.services)
                     .unregister_registry_provider(&self.extension, required_string(args, "name")?);
+                self.changed();
                 Value::Null
             }
             _ => return Ok(None),

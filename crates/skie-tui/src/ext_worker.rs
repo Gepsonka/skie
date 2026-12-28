@@ -10,8 +10,10 @@ use std::thread;
 
 use serde_json::Value;
 use skie_extensions::{EngineProvider, ExtensionHost, HostEvent};
+use skie_podman::registry::RegistryAuth;
 
 use crate::engine::{Msg, Reporter};
+use crate::ops::Hidden;
 
 /// A request about extensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,17 @@ pub enum ExtCommand {
         /// Its new value.
         value: Value,
     },
+    /// Log in to a registry, and leave the login to an extension.
+    LogIn {
+        /// What the extension calls itself as a keeper of logins.
+        provider: String,
+        /// The registry.
+        registry: String,
+        /// The account.
+        username: String,
+        /// Its password or token.
+        password: Hidden,
+    },
     /// Start or stop what an extension provides.
     Provider {
         /// The extension's id.
@@ -77,6 +90,7 @@ impl ExtCommand {
             Self::Uninstall { id } => format!("Uninstalling {id}"),
             Self::Run { title, .. } => format!("Running {title}"),
             Self::SetConfig { key, .. } => format!("Saving {key}"),
+            Self::LogIn { registry, .. } => format!("Logging in to {registry}"),
             Self::Provider { name, start, .. } => {
                 format!("{} {name}", if *start { "Starting" } else { "Stopping" })
             }
@@ -92,6 +106,7 @@ impl ExtCommand {
                 extension, command, ..
             } => Some(format!("command {extension} {command}")),
             Self::SetConfig { key, .. } => Some(format!("setting {key}")),
+            Self::LogIn { registry, .. } => Some(format!("login {registry}")),
             Self::Provider {
                 extension,
                 provider,
@@ -155,6 +170,21 @@ impl ExtCommand {
                     .map(|()| done)
                     .map_err(failed(format!("save {key}")))
             }
+            Self::LogIn {
+                provider,
+                registry,
+                username,
+                password: Hidden(password),
+            } => {
+                let login = RegistryAuth {
+                    registry,
+                    username,
+                    password,
+                };
+                host.log_in(&provider, &login)
+                    .map(|()| format!("{provider} keeps the login for {}", login.registry))
+                    .map_err(failed(format!("log in to {}", login.registry)))
+            }
             Self::Provider {
                 extension,
                 provider,
@@ -208,6 +238,7 @@ mod tests {
 
     use super::{ExtCommand, start};
     use crate::engine::Msg;
+    use crate::ops::Hidden;
 
     /// The extension host's own example.
     fn example() -> std::path::PathBuf {
@@ -296,6 +327,36 @@ mod tests {
         );
         assert!(host.list().is_empty());
         assert!(example().is_dir(), "where it came from is left alone");
+    }
+
+    #[test]
+    fn a_login_can_be_left_to_an_extension() {
+        let folder = tempfile::tempdir().expect("temp dir");
+        let (host, _inbox) = started(folder.path());
+        ExtCommand::InstallFolder(example())
+            .run(&host)
+            .expect("installed");
+        let log_in = |password: &str| ExtCommand::LogIn {
+            provider: "Hello Vault".to_owned(),
+            registry: "ghcr.io".to_owned(),
+            username: "eve".to_owned(),
+            password: Hidden(password.to_owned()),
+        };
+        assert!(
+            !format!("{:?}", log_in("hunter2")).contains("hunter2"),
+            "passwords stay out of logs"
+        );
+        let error = log_in("wrong").run(&host).expect_err("refused");
+        assert!(error.contains("refused the password"), "{error}");
+        assert_eq!(
+            log_in("hunter2").run(&host),
+            Ok("Hello Vault keeps the login for ghcr.io".to_owned())
+        );
+        let kept = host.registry_logins().auth_for("ghcr.io").expect("a login");
+        assert_eq!(
+            (kept.username.as_str(), kept.password.as_str()),
+            ("eve", "hunter2")
+        );
     }
 
     #[test]

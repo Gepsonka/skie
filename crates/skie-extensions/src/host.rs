@@ -11,14 +11,16 @@ use std::{
 
 use rquickjs::{Context, Ctx, Function, Runtime};
 use serde_json::Value;
-use skie_podman::Client;
+use skie_podman::{Client, registry::RegistryAuth};
 use skie_wasm::{WasmExtension, WasmRuntime};
 
 use crate::{
     bridge::{Bridge, ProviderInfo, RegistrySuggestion, Shared, WasmBridge, lock},
     install,
     manifest::{Kind, Manifest},
-    services::{ProviderKind, RequestCaller, RequestKind, ServiceRequest, Services, Work},
+    services::{
+        ProviderKind, RegistryLogins, RequestCaller, RequestKind, ServiceRequest, Services, Work,
+    },
     state::Store,
     when::{Context as WhenContext, When},
 };
@@ -178,6 +180,11 @@ pub struct ExtensionInfo {
     pub providers: Vec<ProviderInfo>,
     /// Registries the extension suggests for the Registries page.
     pub registries: Vec<RegistrySuggestion>,
+    /// The registry logins the extension provides, as `(registry, user)`.
+    pub registry_logins: Vec<(String, String)>,
+    /// What the extension can log in to a registry with (see
+    /// [`log_in`](ExtensionHost::log_in)).
+    pub registry_providers: Vec<String>,
     pub configuration: Vec<ConfigField>,
 }
 
@@ -234,6 +241,7 @@ pub struct ExtensionHost {
     requests: Sender<Request>,
     engine: EngineProvider,
     dir: PathBuf,
+    logins: RegistryLogins,
 }
 
 /// `$SKIE_EXTENSIONS_DIR`, else `~/.skie/extensions`.
@@ -265,10 +273,12 @@ impl ExtensionHost {
         let (events_tx, events_rx) = mpsc::channel::<HostEvent>();
         let thread_dir = dir.clone();
         let thread_engine = Arc::clone(&engine);
+        let logins = RegistryLogins::default();
+        let services = Arc::clone(&logins.0);
         thread::Builder::new()
             .name("skie-extensions".into())
             .spawn(move || {
-                let mut state = HostState::new(thread_dir, thread_engine, events_tx);
+                let mut state = HostState::new(thread_dir, thread_engine, events_tx, services);
                 state.reload();
                 while let Ok(req) = inbox.recv() {
                     match req {
@@ -323,6 +333,7 @@ impl ExtensionHost {
                 requests,
                 engine,
                 dir,
+                logins,
             },
             events_rx,
         )
@@ -479,6 +490,27 @@ impl ExtensionHost {
         })
     }
 
+    /// Logs in to a registry through an extension's registry provider, which keeps the login.
+    /// From then on it is one of the [`registry_logins`](Self::registry_logins).
+    ///
+    /// # Errors
+    ///
+    /// The same as [`create_registry`](Self::create_registry).
+    pub fn log_in(&self, provider: &str, login: &RegistryAuth) -> Result<(), String> {
+        let options = serde_json::json!({
+            "serverUrl": login.registry,
+            "username": login.username,
+            "secret": login.password,
+        });
+        self.create_registry(provider, options).map(drop)
+    }
+
+    /// The registry logins that extensions provide, for pulling and pushing.
+    #[must_use]
+    pub fn registry_logins(&self) -> RegistryLogins {
+        self.logins.clone()
+    }
+
     /// Starts or stops a provider (`action`: `start` or `stop`).
     ///
     /// # Errors
@@ -539,7 +571,12 @@ impl HostState {
         clippy::expect_used,
         reason = "the QuickJS runtime is required for the host to work at all"
     )]
-    fn new(dir: PathBuf, engine: EngineProvider, events: Sender<HostEvent>) -> Self {
+    fn new(
+        dir: PathBuf,
+        engine: EngineProvider,
+        events: Sender<HostEvent>,
+        services: Arc<Mutex<Services>>,
+    ) -> Self {
         let store = Arc::new(Mutex::new(Store::load(&dir)));
         Self {
             dir,
@@ -549,7 +586,7 @@ impl HostState {
             wasm: None,
             store,
             pending_config: Arc::default(),
-            services: Arc::default(),
+            services,
             pending_requests: HashMap::new(),
             native_results: HashMap::new(),
             loaded: Vec::new(),
@@ -873,6 +910,7 @@ impl HostState {
                         Self::notify(ext, "registryChanged", &payload.to_string());
                     }
                 }
+                self.changed();
             }
         }
     }
@@ -1258,6 +1296,10 @@ impl HostState {
                     (ExtState::Active, Some(e)) => ExtState::Failed(e),
                     (s, _) => s.clone(),
                 };
+                let services = lock(&self.services);
+                let registry_logins = services.logins_of(&l.id());
+                let registry_providers = services.registry_providers_of(&l.id());
+                drop(services);
                 ExtensionInfo {
                     id: l.id(),
                     name: l.manifest.title().to_owned(),
@@ -1270,6 +1312,8 @@ impl HostState {
                     menus,
                     providers: lock(&l.shared.providers).clone(),
                     registries: lock(&l.shared.registries).clone(),
+                    registry_logins,
+                    registry_providers,
                     configuration,
                 }
             })

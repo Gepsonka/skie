@@ -17,11 +17,11 @@ use crate::machines::state_label;
 use crate::networks::{format_flags, format_subnets};
 use crate::pods::is_running;
 use crate::quadlet_worker::unit_of;
+use crate::registries::Login;
 use crate::tasks::{Task, TaskState};
 use crate::theme;
 use crate::watch::now_unix;
 use skie_podman::compose::{ComposeProject, ProjectStatus};
-use skie_podman::registry::RegistryEntry;
 use skie_podman::{Secret, SshAuth, SshConnection};
 use skie_quadlet::{Kind, Quadlet};
 
@@ -258,25 +258,33 @@ pub(super) fn connections(app: &App, frame: &mut Frame<'_>, area: Rect) {
 
 pub(super) fn registries(app: &App, frame: &mut Frame<'_>, area: Rect) {
     let state = app.registries();
-    let (text, color) = match state.entries() {
-        Some(Ok(entries)) => {
+    let (text, color) = match state.logins(app.extensions().all()) {
+        Some(Ok(logins)) => {
             let spec = Spec {
                 title: "Registries",
                 noun: "registries",
                 empty: "No saved logins. Press n to log in to a registry.",
-                header: &["REGISTRY", "USER"],
-                widths: &[Constraint::Fill(1), Constraint::Fill(1)],
-                cells: &|entry: &RegistryEntry| {
+                header: &["REGISTRY", "USER", "KEPT IN"],
+                widths: &[
+                    Constraint::Fill(1),
+                    Constraint::Fill(1),
+                    Constraint::Fill(1),
+                ],
+                cells: &|login: &Login| {
                     vec![
-                        Cell::from(entry.registry.clone()),
-                        Cell::from(entry.username.clone()),
+                        Cell::from(login.registry.clone()),
+                        Cell::from(login.username.clone()),
+                        Cell::from(login.extension.as_ref().map_or_else(
+                            || "keychain".to_owned(),
+                            |extension| format!("extension {extension}"),
+                        )),
                     ]
                 },
                 confirm: &|name| format!("Forget the login for {name}? (y/N)"),
                 prune: "",
                 prompt: "",
             };
-            table::render_list(frame, area, &spec, state.list(), entries);
+            table::render_list(frame, area, &spec, state.list(), &logins);
             return;
         }
         Some(Err(error)) => (format!("{error}\n\nR: try again"), theme::red()),

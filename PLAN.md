@@ -92,7 +92,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Container stats (CPU/mem/network charts) and dashboard resource usage (polled)
 - [x] Kubernetes: contexts, deploy pod to cluster, list resources (`skie-kube`, `kubectl`-backed; see README)
 - [x] Kubernetes jobs, cron jobs, ingresses, config maps, secrets (values hidden until asked) and volume claims (`skie-kube/src/objects.rs`)
-- [x] Shell in a Kubernetes pod (Terminal view of a pod; `t` in the terminal app), through `kubectl exec` in a pseudo-terminal
+- [x] Shell in a Kubernetes pod (Terminal view of a pod; `t` in the terminal app), in any of its containers, through `kubectl exec` in a pseudo-terminal
 - [x] Kubernetes manager: inspect YAML / describe / logs, delete, scale, rolling restart, namespaces, apply YAML with dry run
 - [x] Local Kubernetes cluster (k3s in the Podman machine): enable/start/stop/delete, `skie` kubeconfig context, cgroup delegation fix, load local images, port-forward services to localhost (`skie-kube::cluster`, `portforward`)
 - [x] Quadlet manager (`skie-quadlet`): list, create from templates, edit with lint, start/stop/restart, delete, generated unit, status, logs; Linux locally, macOS/Windows inside the Podman machine
@@ -127,6 +127,7 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] Custom title bar (drag, minimise, maximise/restore, close) on Windows/Linux; macOS keeps its traffic lights
 - [x] Strict linting: clippy all/pedantic/nursery/cargo + restriction lints, rustdoc, cargo-deny, machete, typos, taplo, ruff, actionlint, shellcheck, PSScriptAnalyzer (see README)
 - [x] Real icon artwork (`packaging/assets/gen_icon.py`: container cube + sparkle)
+- [x] Registry logins from extensions are listed, used for pull/push/search, and can be made with a registry provider, in both apps
 - [x] Terminal UI on par with the desktop app (`skie-tui`): every page (dashboard, containers, pods, images, volumes, networks, Kubernetes, machines, Quadlets, Compose, secrets, registries, Docker, troubleshooting, tasks, extensions, settings), an action menu, a command palette and a key reference made from one table of keys, so everything can be done from the keyboard; settings, registry logins and extensions are shared with the desktop app
 - [ ] Real signing identity/secrets, first tagged dry run of the release workflow (enable the Windows job with `SKIE_BUILD_WINDOWS=true` once a dry run gives a good MSI)
 - [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)

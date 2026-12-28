@@ -840,8 +840,9 @@ impl Skie {
         }
         self.pull.update(cx, |s, cx| s.set_value("", window, cx));
         let engine = self.engine.clone();
+        let logins = self.extensions.read(cx).registry_logins();
         self.transfers
-            .update(cx, |t, cx| t.start_pull(&engine, reference, cx));
+            .update(cx, |t, cx| t.start_pull(&engine, reference, logins, cx));
     }
 
     /// The sidebar entry to highlight; none for the setup and troubleshooting screens.

@@ -22,9 +22,11 @@ pub use host::{
     HostEvent, Level, MenuInfo, default_extensions_dir,
 };
 pub use listing::{
-    SuggestedRegistry, menu_items, parse_setting, providers, setting_text, suggested_registries,
+    ProvidedLogin, RegistryProvider, SuggestedRegistry, menu_items, parse_setting, provided_logins,
+    providers, registry_providers, setting_text, suggested_registries,
 };
 pub use manifest::{
     CommandContribution, ConfigProperty, ConfigSection, Kind, Manifest, MenuContribution,
 };
+pub use services::RegistryLogins;
 pub use state::STATE_FILE;

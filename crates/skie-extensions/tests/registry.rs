@@ -16,7 +16,10 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use skie_extensions::{ExtensionHost, HostEvent};
+use skie_extensions::{
+    ExtensionHost, HostEvent, ProvidedLogin, RegistryProvider, provided_logins, registry_providers,
+};
+use skie_podman::registry::RegistryAuth;
 
 fn tmp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("skie-registry-{name}-{}", std::process::id()));
@@ -108,6 +111,54 @@ fn options(username: &str) -> Value {
         "username": username,
         "secret": "native-secret",
     })
+}
+
+#[test]
+fn a_login_kept_by_an_extension_can_be_used_until_the_extension_stops() {
+    let root = tmp("logins");
+    write_extension(&root, "provider", "provider", PROVIDER);
+    let (host, events) = start(&root);
+    assert_eq!(
+        registry_providers(&host.list()),
+        [RegistryProvider {
+            extension: "provider".to_owned(),
+            name: "quay".to_owned(),
+        }]
+    );
+    let logins = host.registry_logins();
+    assert_eq!(logins.auth_for("quay.io"), None);
+
+    let login = RegistryAuth {
+        registry: "https://Quay.io/v2".to_owned(),
+        username: "ada".to_owned(),
+        password: "native-secret".to_owned(),
+    };
+    let _ = events.try_iter().count();
+    host.log_in("quay", &login).unwrap();
+    assert!(
+        events.try_iter().any(|event| event == HostEvent::Changed),
+        "the lists on screen are read again"
+    );
+    let found = logins.auth_for_reference("quay.io/ada/app:1").unwrap();
+    assert_eq!(
+        (found.registry.as_str(), found.username.as_str()),
+        ("quay.io", "ada")
+    );
+    assert_eq!(found.password, "native-secret");
+    assert_eq!(logins.auth_for_reference("nginx"), None, "only its own");
+    assert_eq!(
+        provided_logins(&host.list()),
+        [ProvidedLogin {
+            extension: "provider".to_owned(),
+            registry: "quay.io".to_owned(),
+            username: "ada".to_owned(),
+        }]
+    );
+
+    host.set_enabled("acme.provider", false).unwrap();
+    assert_eq!(logins.auth_for("quay.io"), None);
+    assert_eq!(registry_providers(&host.list()), []);
+    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

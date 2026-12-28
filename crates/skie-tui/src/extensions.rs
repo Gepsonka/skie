@@ -9,7 +9,7 @@ use serde_json::Value;
 use skie_extensions::when::menu_context;
 use skie_extensions::{
     ConfigField, ConfigKind, ExtState, ExtensionInfo, HostEvent, Kind, Level, ProviderInfo,
-    SuggestedRegistry, menu_items, providers, setting_text, suggested_registries,
+    menu_items, providers, setting_text,
 };
 
 use crate::describe::Text;
@@ -106,7 +106,9 @@ impl Extensions {
         self.installed.as_deref()
     }
 
-    fn all(&self) -> &[ExtensionInfo] {
+    /// Every installed extension; none while they are not known yet.
+    #[must_use]
+    pub fn all(&self) -> &[ExtensionInfo] {
         self.installed.as_deref().unwrap_or_default()
     }
 
@@ -206,12 +208,6 @@ impl Extensions {
                 )
             })
             .collect()
-    }
-
-    /// The registries they suggest.
-    #[must_use]
-    pub fn registries(&self) -> Vec<SuggestedRegistry> {
-        suggested_registries(self.all())
     }
 
     /// What they show all the time: whose it is, and what it says.
@@ -688,6 +684,8 @@ pub(crate) fn sample() -> ExtensionInfo {
             name: "Acme".to_owned(),
             url: "registry.acme.example".to_owned(),
         }],
+        registry_logins: vec![("ghcr.io".to_owned(), "ada".to_owned())],
+        registry_providers: vec!["Vault".to_owned()],
         configuration: vec![
             field("demo.loud", ConfigKind::Boolean, Value::Bool(false)),
             ConfigField {

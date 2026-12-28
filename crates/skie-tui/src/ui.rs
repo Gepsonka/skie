@@ -811,6 +811,7 @@ mod tests {
                 restarts: 7,
                 node: "n1".to_owned(),
                 created: String::new(),
+                containers: Vec::new(),
             }])),
         });
         let text = screen(&app, 140, 12);
@@ -879,6 +880,7 @@ mod tests {
                 restarts: 0,
                 node: "n1".to_owned(),
                 created: String::new(),
+                containers: Vec::new(),
             }])),
         });
         app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));

@@ -114,6 +114,8 @@ pub enum FormKind {
     Login {
         /// The registry, if it is known already.
         registry: String,
+        /// The extension's provider that keeps the login, instead of the system's keychain.
+        provider: Option<String>,
     },
     /// Change what a machine may use.
     MachineResources {
@@ -331,16 +333,7 @@ pub fn new_form(kind: &FormKind) -> Form {
             ],
         ),
         FormKind::Secret { replace } => new_secret_form(replace.as_deref()),
-        FormKind::Login { registry } => Form::new(
-            "Save a registry login",
-            "Save",
-            vec![
-                Field::text("registry", "Registry", "docker.io, quay.io, ghcr.io …")
-                    .with_text(registry),
-                Field::text("user", "User", ""),
-                Field::hidden("password", "Password or token", "kept in the keychain"),
-            ],
-        ),
+        FormKind::Login { registry, provider } => new_login_form(registry, provider.as_deref()),
         FormKind::Namespace { context } => Form::new(
             &format!("Create a namespace in {context}"),
             "Create",
@@ -506,6 +499,28 @@ fn new_file_form(kind: &FormKind) -> Form {
         ),
         _ => Form::new("", "", Vec::new()),
     }
+}
+
+fn new_login_form(registry: &str, provider: Option<&str>) -> Form {
+    let (title, keeper) = provider.map_or_else(
+        || ("Save a registry login".to_owned(), "kept in the keychain"),
+        |provider| {
+            (
+                format!("Log in to a registry with {provider}"),
+                "given to the extension",
+            )
+        },
+    );
+    Form::new(
+        &title,
+        "Save",
+        vec![
+            Field::text("registry", "Registry", "docker.io, quay.io, ghcr.io …")
+                .with_text(registry),
+            Field::text("user", "User", ""),
+            Field::hidden("password", "Password or token", keeper),
+        ],
+    )
 }
 
 /// Where images can be looked for.
@@ -739,11 +754,24 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
             }))
         }
         FormKind::Secret { replace } => build_secret(replace.as_deref(), form),
-        FormKind::Login { .. } => Ok(Command::Op(Op::Login {
-            registry: required(form, "registry", "A registry")?,
-            username: required(form, "user", "A user")?,
-            password: Hidden(required(form, "password", "A password or token")?),
-        })),
+        FormKind::Login { provider, .. } => {
+            let registry = required(form, "registry", "A registry")?;
+            let username = required(form, "user", "A user")?;
+            let password = Hidden(required(form, "password", "A password or token")?);
+            Ok(match provider.clone() {
+                Some(provider) => Command::Extension(ExtCommand::LogIn {
+                    provider,
+                    registry,
+                    username,
+                    password,
+                }),
+                None => Command::Op(Op::Login {
+                    registry,
+                    username,
+                    password,
+                }),
+            })
+        }
         FormKind::Namespace { context } => Ok(Command::Kube(KubeCommand::CreateNamespace {
             context: context.clone(),
             name: required(form, "name", "A name")?,

@@ -110,16 +110,21 @@ pub trait Runner: Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub struct SystemRunner;
 
-/// The arguments that open a shell in a pod, in the container that kubectl picks by default. They
-/// need a terminal, so this is not for a [`Runner`].
+/// The arguments that open a shell in a pod: in `container`, or in the one that kubectl picks by
+/// default. They need a terminal, so this is not for a [`Runner`].
 ///
 /// # Errors
 ///
-/// [`Error::Invalid`] if `pod` is not a valid name or `target` has no namespace.
-pub fn shell_args(target: &Target, pod: &str) -> Result<Vec<String>> {
+/// [`Error::Invalid`] if `pod` or `container` is not a valid name, or `target` has no namespace.
+pub fn shell_args(target: &Target, pod: &str, container: Option<&str>) -> Result<Vec<String>> {
     const SHELL: &str = "command -v bash >/dev/null 2>&1 && exec bash || exec sh";
     let mut args = Kubectl::<SystemRunner>::scoped(target, ResourceKind::Pod, pod)?;
-    args.extend(["exec", "-i", "-t", pod, "--", "sh", "-c", SHELL].map(str::to_owned));
+    args.extend(["exec", "-i", "-t", pod].map(str::to_owned));
+    if let Some(container) = container {
+        check_name(container)?;
+        args.push(format!("--container={container}"));
+    }
+    args.extend(["--", "sh", "-c", SHELL].map(str::to_owned));
     Ok(args)
 }
 
@@ -709,11 +714,14 @@ The connection to the server 127.0.0.1:1 was refused\n";
 
     #[test]
     fn a_shell_opens_in_the_pods_own_context_and_namespace() {
-        let args = shell_args(&t(Some("web")), "api-0").unwrap();
+        let args = shell_args(&t(Some("web")), "api-0", None).unwrap();
         assert!(args[0].starts_with("--context=") && args[1] == "--namespace=web");
         assert_eq!(args[2..8], ["exec", "-i", "-t", "api-0", "--", "sh"]);
-        assert!(shell_args(&t(None), "api-0").is_err(), "no guessing");
-        assert!(shell_args(&t(Some("web")), "--help").is_err());
+        let args = shell_args(&t(Some("web")), "api-0", Some("log")).unwrap();
+        assert_eq!(args[5..8], ["api-0", "--container=log", "--"]);
+        assert!(shell_args(&t(None), "api-0", None).is_err(), "no guessing");
+        assert!(shell_args(&t(Some("web")), "--help", None).is_err());
+        assert!(shell_args(&t(Some("web")), "api-0", Some("a b")).is_err());
     }
 
     #[test]

@@ -4,9 +4,10 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use skie_extensions::RegistryLogins;
 use skie_kube::{Kubectl, Target};
 use skie_podman::compose::{self, ComposeAction, ComposeProject};
-use skie_podman::registry::Credentials;
+use skie_podman::registry::{Credentials, RegistryAuth};
 use skie_podman::{
     BuildSpec, Client, PodSpec, Prune, Pruned, PushOptions, RunSpec, TransferProgress, machine,
     split_image_name,
@@ -347,21 +348,27 @@ impl Op {
         }
     }
 
-    /// Do it. `say` hears about the progress; the result is a line for the user either way.
+    /// Do it. `logins` are the ones extensions provide, for registries without a saved one. `say`
+    /// hears about the progress; the result is a line for the user either way.
     ///
     /// # Errors
     ///
     /// Why it could not be done.
-    pub fn run(self, client: Option<&Client>, say: &dyn Fn(Progress)) -> Result<String, String> {
+    pub fn run(
+        self,
+        client: Option<&Client>,
+        logins: &RegistryLogins,
+        say: &dyn Fn(Progress),
+    ) -> Result<String, String> {
         let engine = || client.ok_or_else(|| NOT_CONNECTED.to_owned());
         match self {
             Self::Container { op, id, name } => container(engine()?, op, &id, &name),
-            Self::Run(spec) => run(engine()?, &spec, say),
+            Self::Run(spec) => run(engine()?, &spec, logins, say),
             Self::Pull { reference } => {
-                pull(engine()?, &reference, say)?;
+                pull(engine()?, &reference, logins, say)?;
                 Ok(format!("Pulled {reference}"))
             }
-            Self::Push { source, options } => push(engine()?, &source, options, say),
+            Self::Push { source, options } => push(engine()?, &source, options, logins, say),
             Self::Tag { source, name } => {
                 let (repo, tag) = split_image_name(&name)?;
                 engine()?
@@ -536,11 +543,22 @@ fn container(client: &Client, op: ContainerOp, id: &str, name: &str) -> Result<S
         .map_err(|error| format!("Could not {failed}: {error}"))
 }
 
-/// Pull with the credentials saved for the image's registry, if there are any.
-fn pull(client: &Client, reference: &str, say: &dyn Fn(Progress)) -> Result<(), String> {
-    let auth = Credentials::system()
+/// The login for the registry of `reference`: the one the user saved, else an extension's.
+fn login_for(reference: &str, logins: &RegistryLogins) -> Result<Option<RegistryAuth>, String> {
+    let saved = Credentials::system()
         .auth_for_reference(reference)
         .map_err(|error| format!("Could not read the saved login: {error}"))?;
+    Ok(saved.or_else(|| logins.auth_for_reference(reference)))
+}
+
+/// Pull with the credentials saved for the image's registry, if there are any.
+fn pull(
+    client: &Client,
+    reference: &str,
+    logins: &RegistryLogins,
+    say: &dyn Fn(Progress),
+) -> Result<(), String> {
+    let auth = login_for(reference, logins)?;
     let mut last = String::new();
     client
         .pull_image_with_progress_auth(reference, auth.as_ref(), |progress| {
@@ -554,17 +572,15 @@ fn push(
     client: &Client,
     source: &str,
     mut options: PushOptions,
+    logins: &RegistryLogins,
     say: &dyn Fn(Progress),
 ) -> Result<String, String> {
     let to = destination(source, &options);
     if options.credentials.is_none() {
-        options.credentials = Credentials::system()
-            .auth_for_reference(&to)
-            .map_err(|error| format!("Could not read the saved login: {error}"))?
-            .map(|auth| skie_podman::Credentials {
-                username: auth.username,
-                password: auth.password,
-            });
+        options.credentials = login_for(&to, logins)?.map(|auth| skie_podman::Credentials {
+            username: auth.username,
+            password: auth.password,
+        });
     }
     let mut last = String::new();
     client
@@ -606,14 +622,19 @@ fn transfer_text(progress: &TransferProgress) -> String {
 }
 
 /// Create and start a container, pulling the image first when the engine does not have it.
-fn run(client: &Client, spec: &RunSpec, say: &dyn Fn(Progress)) -> Result<String, String> {
+fn run(
+    client: &Client,
+    spec: &RunSpec,
+    logins: &RegistryLogins,
+    say: &dyn Fn(Progress),
+) -> Result<String, String> {
     let failed = |error: &dyn fmt::Display| format!("Could not run {}: {error}", spec.image);
     let mut outcome = client.run_container(spec, true);
     if let Err(error) = &outcome
         && is_missing_image(&error.to_string())
     {
         say(Progress::Status(format!("pulling {}", spec.image)));
-        pull(client, &spec.image, say).map_err(|error| failed(&error))?;
+        pull(client, &spec.image, logins, say).map_err(|error| failed(&error))?;
         outcome = client.run_container(spec, true);
     }
     outcome
@@ -804,6 +825,7 @@ fn list(names: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use skie_extensions::RegistryLogins;
     use skie_podman::{Layer, LayerState, Prune, Pruned, TransferProgress};
 
     use super::{
@@ -832,7 +854,7 @@ mod tests {
             name: "web".to_owned(),
         };
         assert_eq!(
-            op.run(None, &|_| {}),
+            op.run(None, &RegistryLogins::default(), &|_| {}),
             Err("Podman is not connected".to_owned())
         );
     }

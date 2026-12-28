@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use skie_extensions::RegistryLogins;
 use skie_podman::diagnostics::{Diagnosis, diagnose};
 use skie_podman::docker_compat::{self, Compat};
 use skie_podman::registry::{Credentials, RegistryEntry, SearchRegistry, SearchResult};
@@ -54,15 +55,21 @@ pub enum Loaded {
 }
 
 impl Load {
-    /// Read it. `socket` is the one in use, or the one the settings name.
+    /// Read it. `socket` is the one in use, or the one the settings name; `logins` are the ones
+    /// extensions provide.
     #[must_use]
-    pub fn run(self, client: Option<&Client>, socket: Option<PathBuf>) -> Loaded {
+    pub fn run(
+        self,
+        client: Option<&Client>,
+        socket: Option<PathBuf>,
+        logins: &RegistryLogins,
+    ) -> Loaded {
         match self {
             Self::Registries => {
                 Loaded::Registries(Credentials::system().list().map_err(|e| e.to_string()))
             }
             Self::Search { registry, query } => Loaded::Search {
-                result: search(client, registry, &query),
+                result: search(client, registry, &query, logins),
                 query,
             },
             Self::Disk => Loaded::Disk(
@@ -83,13 +90,15 @@ fn search(
     client: Option<&Client>,
     registry: SearchRegistry,
     query: &str,
+    logins: &RegistryLogins,
 ) -> Result<Vec<SearchResult>, String> {
     let client = client.ok_or_else(|| NOT_CONNECTED.to_owned())?;
     // Without a login the search still works, only with fewer requests allowed.
     let auth = Credentials::system()
         .auth_for(registry.host())
         .ok()
-        .flatten();
+        .flatten()
+        .or_else(|| logins.auth_for(registry.host()));
     client
         .search_images(registry, query, SEARCH_LIMIT, auth.as_ref())
         .map_err(|error| error.to_string())
