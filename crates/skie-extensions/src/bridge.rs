@@ -11,6 +11,7 @@ use skie_podman::Client;
 
 use crate::{
     host::{EngineProvider, HostEvent, Level},
+    services::{GetSessionOptions, ProviderKind, Services},
     state::Store,
 };
 
@@ -65,6 +66,7 @@ pub struct Bridge {
     pub events: Sender<HostEvent>,
     pub engine: EngineProvider,
     pub shared: Arc<Shared>,
+    pub services: Arc<Mutex<Services>>,
     pub store: Arc<Mutex<Store>>,
     /// Configuration keys changed through `updateConfiguration`, to be announced by the host once
     /// the current guest call returns (re-entering another extension's context here is unsafe).
@@ -92,6 +94,22 @@ impl Bridge {
         }
     }
 
+    fn service_args(ctx: &str, args: &Value) -> Result<Value, String> {
+        let id = text(args, "id");
+        if id.is_empty() {
+            return Err("service call needs a non-empty id".to_owned());
+        }
+        Ok(json!({
+            "id": id,
+            "label": text(args, "label"),
+            "name": text(args, "name"),
+            "providerId": text(args, "providerId"),
+            "source": text(args, "source"),
+            "serverUrl": text(args, "serverUrl"),
+            "extension": ctx,
+        }))
+    }
+
     fn client(&self) -> Result<Client, String> {
         (self.engine)().ok_or_else(|| "Podman is not connected".to_owned())
     }
@@ -115,7 +133,97 @@ impl Bridge {
         Ok(out)
     }
 
+    fn dispatch_service(&self, name: &str, args: &Value) -> Result<Option<Value>, String> {
+        let value = match name {
+            "registry.registerRegistry" => {
+                let registered =
+                    lock(&self.services).register_registry(&self.extension, args.clone())?;
+                Value::Bool(registered)
+            }
+            "registry.unregisterRegistry" => {
+                lock(&self.services).unregister_registry(
+                    &self.extension,
+                    required_string(args, "source")?,
+                    required_string(args, "serverUrl")?,
+                    required_string(args, "username")?,
+                );
+                Value::Null
+            }
+            "authentication.getSession" | "authentication.createSession" => {
+                let options = if name == "authentication.createSession" {
+                    GetSessionOptions {
+                        force_new_session: true,
+                        ..GetSessionOptions::default()
+                    }
+                } else {
+                    GetSessionOptions::parse(args.get("options").unwrap_or(&Value::Null))?
+                };
+                let id = lock(&self.services).request_session(
+                    self.extension.clone(),
+                    required_string(args, "providerId")?,
+                    required_strings(args, "scopes")?,
+                    options,
+                )?;
+                json!(id)
+            }
+            "registerAuthenticationProvider" => {
+                let args = Self::service_args(&self.extension, args)?;
+                let label = text(&args, "label");
+                if label.is_empty() {
+                    return Err("authentication provider needs a non-empty label".to_owned());
+                }
+                lock(&self.services).register_auth(&self.extension, text(&args, "id"), label)?;
+                Value::Null
+            }
+            "unregisterAuthenticationProvider" => {
+                lock(&self.services).unregister_auth(&self.extension, required_string(args, "id")?);
+                Value::Null
+            }
+            "authenticationChanged" => {
+                lock(&self.services)
+                    .authentication_changed(&self.extension, required_string(args, "id")?);
+                Value::Null
+            }
+            "completeAuthenticationRequest" | "completeRegistryRequest" => {
+                let result = args.get("error").and_then(Value::as_str).map_or_else(
+                    || Ok(args.get("result").cloned().unwrap_or(Value::Null)),
+                    |error| Err(error.to_owned()),
+                );
+                let kind = if name == "completeAuthenticationRequest" {
+                    ProviderKind::Authentication
+                } else {
+                    ProviderKind::Registry
+                };
+                lock(&self.services).complete_provider(
+                    required_u64(args, "id")?,
+                    &self.extension,
+                    required_string(args, "providerId")?,
+                    kind,
+                    result,
+                );
+                Value::Null
+            }
+            "registerRegistryProvider" => {
+                lock(&self.services).register_registry_provider(
+                    &self.extension,
+                    required_string(args, "name")?.to_owned(),
+                )?;
+                Value::Null
+            }
+            "unregisterRegistryProvider" => {
+                lock(&self.services)
+                    .unregister_registry_provider(&self.extension, required_string(args, "name")?);
+                Value::Null
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
     pub fn dispatch(&self, name: &str, args: &Value) -> Result<Value, String> {
+        if let Some(value) = self.dispatch_service(name, args)? {
+            return Ok(value);
+        }
         let ext = self.extension.clone();
         let err = |e: skie_podman::Error| e.to_string();
         match name {
@@ -303,6 +411,37 @@ impl Bridge {
             other => Err(format!("unknown host call {other}")),
         }
     }
+}
+
+fn required_string<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    let value = args
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{key} must be a non-empty string"))?;
+    Ok(value)
+}
+
+fn required_strings(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let values = args
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{key} must be an array"))?;
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{key} must contain only strings"))
+        })
+        .collect()
+}
+
+fn required_u64(args: &Value, key: &str) -> Result<u64, String> {
+    args.get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("{key} must be an unsigned integer"))
 }
 
 /// Lets WASM extensions use the same dispatcher.

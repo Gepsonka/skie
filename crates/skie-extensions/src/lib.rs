@@ -12,6 +12,7 @@ mod host;
 pub mod install;
 mod listing;
 mod manifest;
+pub(crate) mod services;
 mod state;
 pub mod when;
 

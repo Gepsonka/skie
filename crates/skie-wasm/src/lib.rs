@@ -19,8 +19,15 @@ use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 mod bindings {
     wasmtime::component::bindgen!({
-        world: "extension",
+        world: "skie:extension/extension@0.2.0",
         path: "wit",
+    });
+}
+
+mod service_bindings {
+    wasmtime::component::bindgen!({
+        world: "skie:extension-services/extension@0.3.0",
+        path: "wit-services",
     });
 }
 
@@ -28,6 +35,7 @@ use bindings::skie::extension::{
     engine as wit_engine, host as wit_host, types as wit_types,
     types::{Level, StatusItem, TrayItem},
 };
+use service_bindings::skie::extension_services::service_host as wit_services;
 
 /// Fuel (roughly instructions) a guest may burn per call into it.
 const FUEL_PER_CALL: u64 = 500_000_000;
@@ -104,6 +112,8 @@ impl WasmRuntime {
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(runtime_err)?;
         bindings::Extension::add_to_linker::<Ctx, HasSelf<Ctx>>(&mut linker, |ctx| ctx)
             .map_err(runtime_err)?;
+        wit_services::add_to_linker::<Ctx, HasSelf<Ctx>>(&mut linker, |ctx| ctx)
+            .map_err(runtime_err)?;
         let mut store = Store::new(
             &self.engine,
             Ctx {
@@ -115,8 +125,21 @@ impl WasmRuntime {
         );
         store.limiter(|ctx| &mut ctx.limits);
         store.set_fuel(FUEL_PER_CALL).map_err(runtime_err)?;
-        let instance = bindings::Extension::instantiate(&mut store, &component, &linker)
-            .map_err(runtime_err)?;
+        let instance = match service_bindings::Extension::instantiate(
+            &mut store, &component, &linker,
+        ) {
+            Ok(instance) => Instance::Services(instance),
+            Err(services_error) => {
+                store.set_fuel(FUEL_PER_CALL).map_err(runtime_err)?;
+                bindings::Extension::instantiate(&mut store, &component, &linker)
+                    .map(Instance::Base)
+                    .map_err(|base_error| {
+                        runtime_err(format!(
+                            "component implements neither services nor base world: {services_error:#}; {base_error:#}"
+                        ))
+                    })?
+            }
+        };
         Ok(WasmExtension { store, instance })
     }
 }
@@ -124,7 +147,12 @@ impl WasmRuntime {
 /// One instantiated WASM extension.
 pub struct WasmExtension {
     store: Store<Ctx>,
-    instance: bindings::Extension,
+    instance: Instance,
+}
+
+enum Instance {
+    Base(bindings::Extension),
+    Services(service_bindings::Extension),
 }
 
 impl WasmExtension {
@@ -139,15 +167,20 @@ impl WasmExtension {
     /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory), or [`Error::Guest`] with the message the extension returned.
     pub fn activate(&mut self) -> Result<(), Error> {
         self.refuel();
-        self.instance
-            .call_activate(&mut self.store)
-            .map_err(runtime_err)?
-            .map_err(Error::Guest)
+        match &self.instance {
+            Instance::Base(instance) => instance.call_activate(&mut self.store),
+            Instance::Services(instance) => instance.call_activate(&mut self.store),
+        }
+        .map_err(runtime_err)?
+        .map_err(Error::Guest)
     }
 
     pub fn deactivate(&mut self) {
         self.refuel();
-        let _ = self.instance.call_deactivate(&mut self.store);
+        let _ = match &self.instance {
+            Instance::Base(instance) => instance.call_deactivate(&mut self.store),
+            Instance::Services(instance) => instance.call_deactivate(&mut self.store),
+        };
     }
 
     /// Runs a registered command. `args_json` is a JSON array of arguments.
@@ -157,10 +190,16 @@ impl WasmExtension {
     /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory), or [`Error::Guest`] with the message the extension returned.
     pub fn execute_command(&mut self, id: &str, args_json: &str) -> Result<(), Error> {
         self.refuel();
-        self.instance
-            .call_execute_command(&mut self.store, id, args_json)
-            .map_err(runtime_err)?
-            .map_err(Error::Guest)
+        match &self.instance {
+            Instance::Base(instance) => {
+                instance.call_execute_command(&mut self.store, id, args_json)
+            }
+            Instance::Services(instance) => {
+                instance.call_execute_command(&mut self.store, id, args_json)
+            }
+        }
+        .map_err(runtime_err)?
+        .map_err(Error::Guest)
     }
 
     /// Starts or stops a provider (`action` is `start` or `stop`).
@@ -170,10 +209,16 @@ impl WasmExtension {
     /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory), or [`Error::Guest`] with the message the extension returned.
     pub fn provider_lifecycle(&mut self, provider_id: &str, action: &str) -> Result<(), Error> {
         self.refuel();
-        self.instance
-            .call_provider_lifecycle(&mut self.store, provider_id, action)
-            .map_err(runtime_err)?
-            .map_err(Error::Guest)
+        match &self.instance {
+            Instance::Base(instance) => {
+                instance.call_provider_lifecycle(&mut self.store, provider_id, action)
+            }
+            Instance::Services(instance) => {
+                instance.call_provider_lifecycle(&mut self.store, provider_id, action)
+            }
+        }
+        .map_err(runtime_err)?
+        .map_err(Error::Guest)
     }
 
     /// Tells the guest that configuration key `key` changed.
@@ -183,8 +228,112 @@ impl WasmExtension {
     /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory).
     pub fn configuration_changed(&mut self, key: &str) -> Result<(), Error> {
         self.refuel();
-        self.instance
-            .call_configuration_changed(&mut self.store, key)
+        match &self.instance {
+            Instance::Base(instance) => instance.call_configuration_changed(&mut self.store, key),
+            Instance::Services(instance) => {
+                instance.call_configuration_changed(&mut self.store, key)
+            }
+        }
+        .map_err(runtime_err)
+    }
+
+    /// Delivers a pending session response. Base-world guests have no completion export.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory).
+    pub fn complete_request(
+        &mut self,
+        id: u64,
+        result_json: &str,
+        error: Option<&str>,
+    ) -> Result<(), Error> {
+        self.refuel();
+        let Instance::Services(instance) = &self.instance else {
+            return Ok(());
+        };
+        instance
+            .call_complete_request(&mut self.store, id, result_json, error)
+            .map_err(runtime_err)
+    }
+
+    /// Asks a services-world authentication provider to create or find a session.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Guest`] if the provider rejects the request or the base world is loaded;
+    /// [`Error::Runtime`] if the guest traps.
+    pub fn authentication_request(
+        &mut self,
+        id: u64,
+        provider_id: &str,
+        options_json: &str,
+        force_new_session: bool,
+    ) -> Result<(), Error> {
+        self.refuel();
+        let Instance::Services(instance) = &self.instance else {
+            return Err(Error::Guest(
+                "base-world extension is not an authentication provider".into(),
+            ));
+        };
+        instance
+            .call_authentication_request(
+                &mut self.store,
+                id,
+                provider_id,
+                options_json,
+                force_new_session,
+            )
+            .map_err(runtime_err)?
+            .map_err(Error::Guest)
+    }
+
+    /// Delivers an authentication session-list change.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory).
+    pub fn authentication_changed(&mut self, provider_json: &str) -> Result<(), Error> {
+        self.refuel();
+        let Instance::Services(instance) = &self.instance else {
+            return Ok(());
+        };
+        instance
+            .call_authentication_changed(&mut self.store, provider_json)
+            .map_err(runtime_err)
+    }
+
+    /// Asks a services-world registry provider to create a registry.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Guest`] if the provider rejects the request or the base world is loaded;
+    /// [`Error::Runtime`] if the guest traps.
+    pub fn registry_create(&mut self, id: u64, options_json: &str) -> Result<String, Error> {
+        self.refuel();
+        let Instance::Services(instance) = &self.instance else {
+            return Err(Error::Guest(
+                "base-world extension is not a registry provider".into(),
+            ));
+        };
+        instance
+            .call_registry_create(&mut self.store, id, options_json)
+            .map_err(runtime_err)?
+            .map_err(Error::Guest)
+    }
+
+    /// Delivers a registry register/update/unregister event.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the guest traps (including running out of fuel or memory).
+    pub fn registry_changed(&mut self, kind: &str, registry_json: &str) -> Result<(), Error> {
+        self.refuel();
+        let Instance::Services(instance) = &self.instance else {
+            return Ok(());
+        };
+        instance
+            .call_registry_changed(&mut self.store, kind, registry_json)
             .map_err(runtime_err)
     }
 }
@@ -218,6 +367,81 @@ impl Ctx {
 
     fn call_unit(&self, name: &str, args: Value) -> Result<(), String> {
         self.call(name, args).map(|_| ())
+    }
+}
+
+impl wit_services::Host for Ctx {
+    fn request_session(
+        &mut self,
+        provider_id: String,
+        options_json: String,
+    ) -> Result<u64, String> {
+        let options: Value = serde_json::from_str(&options_json)
+            .map_err(|error| format!("invalid session options JSON: {error}"))?;
+        let scopes = options.get("scopes").cloned().unwrap_or_else(|| json!([]));
+        let result = self.call(
+            "authentication.getSession",
+            json!({ "providerId": provider_id, "scopes": scopes, "options": options }),
+        )?;
+        result
+            .as_u64()
+            .ok_or_else(|| "host returned an invalid request id".into())
+    }
+
+    fn complete_request(
+        &mut self,
+        id: u64,
+        provider_id: String,
+        result_json: String,
+        error: Option<String>,
+    ) -> Result<(), String> {
+        let result: Value = serde_json::from_str(&result_json)
+            .map_err(|parse_error| format!("invalid request result JSON: {parse_error}"))?;
+        self.call_unit(
+            "completeAuthenticationRequest",
+            json!({ "id": id, "providerId": provider_id, "result": result, "error": error }),
+        )
+    }
+
+    fn register_authentication_provider(
+        &mut self,
+        id: String,
+        label: String,
+    ) -> Result<(), String> {
+        self.call_unit(
+            "registerAuthenticationProvider",
+            json!({ "id": id, "label": label }),
+        )
+    }
+
+    fn unregister_authentication_provider(&mut self, id: String) -> Result<(), String> {
+        self.call_unit("unregisterAuthenticationProvider", json!({ "id": id }))
+    }
+
+    fn authentication_changed(&mut self, id: String) -> Result<(), String> {
+        self.call_unit("authenticationChanged", json!({ "id": id }))
+    }
+
+    fn register_registry_provider(&mut self, name: String) -> Result<(), String> {
+        self.call_unit("registerRegistryProvider", json!({ "name": name }))
+    }
+
+    fn unregister_registry_provider(&mut self, name: String) -> Result<(), String> {
+        self.call_unit("unregisterRegistryProvider", json!({ "name": name }))
+    }
+
+    fn register_registry(&mut self, registry_json: String) -> Result<bool, String> {
+        let registry: Value = serde_json::from_str(&registry_json)
+            .map_err(|error| format!("invalid registry JSON: {error}"))?;
+        self.call("registry.registerRegistry", registry)?
+            .as_bool()
+            .ok_or_else(|| "host returned an invalid registry.registerRegistry response".into())
+    }
+
+    fn unregister_registry(&mut self, registry_json: String) -> Result<(), String> {
+        let registry: Value = serde_json::from_str(&registry_json)
+            .map_err(|error| format!("invalid registry JSON: {error}"))?;
+        self.call_unit("registry.unregisterRegistry", registry)
     }
 }
 

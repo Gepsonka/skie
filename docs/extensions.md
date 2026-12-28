@@ -136,8 +136,45 @@ tab, "Suggested by extensions"); clicking it fills the *Registry* field so the u
 username and password. `url` is the registry host (`ghcr.io`, `registry.example.com:5000`), not a
 URL with a scheme; a bad value throws. Calling it again with the same host replaces the entry, the
 returned disposable withdraws it, and deactivating the extension removes everything it suggested.
-Extensions never see or set credentials: those stay in the system keychain. WASM guests call
-`suggest-registry(name, url)` / `remove-registry-suggestion(url)`.
+Suggested registries contain no credentials. Manually entered credentials stay in the system
+keychain. Extensions that explicitly implement the credential-provider API below receive their own
+registry credentials through that API. WASM suggestion guests call `suggest-registry(name, url)` /
+`remove-registry-suggestion(url)`.
+
+### Authentication sessions
+
+An extension can provide accounts and sessions, or consume sessions from another extension:
+
+```js
+const provider = api.authentication.registerAuthenticationProvider(
+  'acme',
+  'Acme',
+  {
+    async getSessions(scopes) { return [session]; },
+    async createSession(scopes) { return session; },
+  },
+);
+const session = await api.authentication.getSession('acme', ['read'], { createIfNone: true });
+```
+
+`getSession` supports `createIfNone`, `forceNewSession`, `silent` and `clearSessionPreference`.
+`silent` returns no session instead of creating one. `clearSessionPreference` is accepted for API
+compatibility but has no effect because Skie does not yet have an account-picker preference store.
+`createSession(id, scopes)` explicitly creates a session. Providers can fire
+`onDidChangeSessions`; consumers subscribe with `authentication.onDidChangeSessions`. Registrations
+are owned by their extension and are removed on disable, uninstall or reload.
+
+### Registry credential providers
+
+`registry.registerRegistry({ source, serverUrl, username, secret })` publishes a registry and
+returns a disposable. Registrations with the same source, server URL and username replace an
+existing registration owned by the same extension, and fire register, update and unregister events.
+A registry provider implements `registry.registerRegistryProvider({ name, create(options) })`.
+The native host can then create a registry through `ExtensionHost::create_registry`.
+
+Credential values are passed to the provider and to registry event subscribers. They are not
+included in `ExtensionInfo`, extension-list debug output or host-generated log messages. Extensions
+must avoid logging credentials themselves.
 
 ## JavaScript API (subset of `@podman-desktop/api`)
 
@@ -148,7 +185,8 @@ Extensions never see or set credentials: those stay in the system keychain. WASM
 | `containerEngine` | `listContainers`, `listImages`, `listPods`, `listVolumes`, `listNetworks`, `startContainer`, `stopContainer`, `restartContainer`, `deleteContainer`, `pullImage` |
 | `provider` | `createProvider({ id, name, status })` returning `{ status, updateStatus, onDidUpdateStatus, registerLifecycle({ start, stop, status? }), registerContainerProviderConnection({ name, status(), endpoint: { socketPath } }), setContainerProviderConnectionFactory, dispose }` |
 | `configuration` | `getConfiguration(section?)` with `get(key, default)`, `has`, `update`; `onDidChangeConfiguration` (events have `affectsConfiguration(section)`) |
-| `registry` | `suggestRegistry({ name, url })` returning a disposable |
+| `registry` | `suggestRegistry({ name, url })`; `registerRegistry`, `unregisterRegistry`, `registerRegistryProvider`; `onDidRegisterRegistry`, `onDidUpdateRegistry`, `onDidUnregisterRegistry` |
+| `authentication` | `getSession`, `createSession`, `registerAuthenticationProvider`, `onDidChangeSessions` |
 | `tray` | `registerMenuItem({ id, label, enabled?, checked?, visible?, command? })` returning a disposable with `update(patch)` |
 | `env` | `isMac`, `isLinux`, `isWindows`, `openExternal` |
 | top level | `Disposable`, `EventEmitter`, `version` |
@@ -202,10 +240,24 @@ Any language with component-model tooling works (`cargo component`, `jco compone
 `wasm-tools component new`); only the WIT contract matters. To try the sample in the app, install the
 `hello-wasm` folder (it needs `package.json` and `hello.wasm`; skip `target/`).
 
-Not yet available to WASM guests: `onDidChangeConfiguration` notifications and `contributes.menus`
-arguments beyond the JSON array passed to `execute-command`.
+### WASM credential services
+
+Components that need authentication or registry credential services implement the opt-in
+`skie:extension-services/extension@0.3.0` world in
+[`crates/skie-wasm/wit-services/extension.wit`](../crates/skie-wasm/wit-services/extension.wit).
+The original `skie:extension@0.2.0` world is unchanged and existing components still load.
+
+The services interface uses JSON values at the ABI boundary. A consumer calls `request-session`
+and receives the result through its `complete-request` export. An authentication provider receives
+`authentication-request` and answers with the `complete-request` import. A registry provider returns
+registry JSON from `registry-create`. Registry and authentication events have corresponding exports.
+The services fixture at `crates/skie-wasm/tests/fixtures/services-wasm` demonstrates the complete
+flow, including a component that provides and consumes its own session service.
+
+Not yet available to WASM guests: `contributes.menus` arguments beyond the JSON array passed to
+`execute-command`.
 
 ## Not yet supported
 
-Authentication providers (`authentication.*`), registry credential providers, kube providers, webviews/Svelte UI contributions, `contributes.views`,
-Node built-ins, the Podman Desktop catalog.
+Kube providers, webviews/Svelte UI contributions, `contributes.views`, Node built-ins and the Podman
+Desktop catalog.
