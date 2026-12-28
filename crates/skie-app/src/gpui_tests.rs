@@ -1540,7 +1540,7 @@ fn kube_tab(
 }
 
 #[gpui::test]
-async fn a_tag_is_chosen_from_the_registrys_list(cx: &mut TestAppContext) {
+async fn a_tag_is_chosen_from_the_list_of_a_registry(cx: &mut TestAppContext) {
     let fake = FakePodman::healthy();
     let tags = r#"[{"Name":"docker.io/library/nginx","Tag":"1.27-alpine"},
         {"Name":"docker.io/library/nginx","Tag":"latest"},
