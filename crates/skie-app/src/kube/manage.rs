@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use gpui::{ClickEvent, Context, Div, Entity, FontWeight, Stateful, Window, div, prelude::*};
 use gpui_component::input::Input;
 use skie_kube::{
-    Kubectl, ResourceKind, Runner, Target, kubectl::shell_args, portforward, resources,
+    Kubectl, LogSource, ResourceKind, Runner, Target, kubectl::shell_args, portforward, resources,
 };
 use skie_terminal::{Program, Source, TerminalView};
 
@@ -78,10 +78,12 @@ pub struct Inspect {
     pub view: View,
     /// `None` while loading.
     pub text: Option<Result<String, String>>,
-    /// The containers of a pod with several, which its terminal lets the user choose from.
+    /// The containers of a pod with several, which its terminal and logs let the user choose from.
     pub containers: Vec<String>,
     /// The one the terminal is in. Empty leaves it to kubectl.
     pub container: String,
+    /// Which of the pod's logs to show.
+    pub logs: LogSource,
     /// By container. They stay open while the other views of the object are shown.
     pub terminals: BTreeMap<String, Entity<TerminalView>>,
 }
@@ -128,14 +130,24 @@ impl KubeView {
         view: View,
         cx: &mut Context<'_, Self>,
     ) {
+        let containers = match &self.pods {
+            Some(Ok(pods)) if kind == ResourceKind::Pod => pods
+                .iter()
+                .find(|p| p.name == name && Some(&p.namespace) == namespace.as_ref())
+                .map(|p| p.containers.clone())
+                .filter(|all| all.len() > 1)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         self.inspect = Some(Inspect {
             kind,
             name,
             namespace,
             view,
             text: None,
-            containers: Vec::new(),
-            container: String::new(),
+            container: containers.first().cloned().unwrap_or_default(),
+            containers,
+            logs: LogSource::default(),
             terminals: BTreeMap::new(),
         });
         self.armed = None;
@@ -166,21 +178,20 @@ impl KubeView {
         cx.notify();
     }
 
+    fn choose_logs(&mut self, logs: LogSource, cx: &mut Context<'_, Self>) {
+        if let Some(i) = &mut self.inspect {
+            i.logs = logs;
+            i.text = None;
+        }
+        self.fetch_inspect(cx);
+        cx.notify();
+    }
+
     /// Opens a shell in the pod's chosen container, unless there is one already.
     fn open_pod_shell(&mut self, cx: &mut Context<'_, Self>) {
         let (Some(ctx), Some(i)) = (self.context.clone(), &mut self.inspect) else {
             return;
         };
-        if i.containers.is_empty()
-            && let Some(Ok(pods)) = &self.pods
-            && let Some(pod) = pods
-                .iter()
-                .find(|p| p.name == i.name && Some(&p.namespace) == i.namespace.as_ref())
-            && let [first, _, ..] = pod.containers.as_slice()
-        {
-            i.container.clone_from(first);
-            i.containers.clone_from(&pod.containers);
-        }
         if i.terminals.contains_key(&i.container) {
             return;
         }
@@ -229,6 +240,8 @@ impl KubeView {
         };
         let (kind, name, ns, view) = (i.kind, i.name.clone(), i.namespace.clone(), i.view);
         let (n2, ns2) = (name.clone(), ns.clone());
+        let logs = i.logs.clone();
+        let asked = logs.clone();
         self.spawn_kube(
             cx,
             move |k| {
@@ -236,7 +249,7 @@ impl KubeView {
                 match view {
                     View::Yaml => k.yaml(&target, kind, &name),
                     View::Describe => k.describe(&target, kind, &name),
-                    View::Logs => k.logs(&target, kind, &name, LOG_LINES),
+                    View::Logs => k.logs(&target, kind, &name, LOG_LINES, &logs),
                     // This one has no text.
                     View::Terminal => Ok(String::new()),
                     View::Values => k.full_yaml(&target, kind, &name),
@@ -249,6 +262,7 @@ impl KubeView {
                     && i.name == n2
                     && i.namespace == ns2
                     && i.view == view
+                    && i.logs == asked
                 {
                     i.text = Some(r);
                 }
@@ -735,32 +749,6 @@ impl KubeView {
             .terminals
             .get(&i.container)
             .filter(|_| i.view == View::Terminal);
-        let containers = (i.view == View::Terminal && !i.containers.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1p5()
-                .items_center()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_faint())
-                        .child("CONTAINER"),
-                )
-                .children(i.containers.iter().map(|name| {
-                    let chosen = name.clone();
-                    let kind = if *name == i.container {
-                        Kind::Primary
-                    } else {
-                        Kind::Subtle
-                    };
-                    button(format!("kube-container-{name}"), name, kind, false).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.choose_container(chosen.clone(), cx);
-                        }),
-                    )
-                }))
-        });
         let body = match &i.text {
             _ if shell.is_some() => div()
                 .children(shell.map(terminal))
@@ -783,8 +771,77 @@ impl KubeView {
             .min_h_0()
             .gap_3()
             .child(header)
-            .children(containers)
+            .children(Self::inspect_choices(i, cx))
             .child(body)
+    }
+
+    /// The buttons that choose a pod's container for its terminal, or which logs to show.
+    fn inspect_choices(i: &Inspect, cx: &Context<'_, Self>) -> Option<Div> {
+        let choice = |id: String, label: &str, chosen: bool| {
+            let kind = if chosen { Kind::Primary } else { Kind::Subtle };
+            button(id, label, kind, false)
+        };
+        let row = div().flex().flex_wrap().gap_1p5().items_center();
+        let row = if i.containers.is_empty() {
+            row
+        } else {
+            row.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_faint())
+                    .child("CONTAINER"),
+            )
+        };
+        match i.view {
+            View::Terminal if !i.containers.is_empty() => {
+                Some(row.children(i.containers.iter().map(|name| {
+                    let chosen = name.clone();
+                    choice(format!("kube-container-{name}"), name, *name == i.container).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.choose_container(chosen.clone(), cx);
+                        }),
+                    )
+                })))
+            }
+            View::Logs if i.kind == ResourceKind::Pod => {
+                let show = |logs: LogSource| {
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.choose_logs(logs.clone(), cx);
+                    })
+                };
+                let of = |container: Option<String>| LogSource {
+                    container,
+                    previous: i.logs.previous,
+                };
+                let all = (!i.containers.is_empty()).then(|| {
+                    choice(
+                        "kube-logs-of-all".to_owned(),
+                        "All",
+                        i.logs.container.is_none(),
+                    )
+                    .on_click(show(of(None)))
+                });
+                let each = i.containers.iter().map(|name| {
+                    let chosen = i.logs.container.as_ref() == Some(name);
+                    choice(format!("kube-logs-of-{name}"), name, chosen)
+                        .on_click(show(of(Some(name.clone()))))
+                });
+                let previous = choice(
+                    "kube-logs-previous".to_owned(),
+                    "Before the last restart",
+                    i.logs.previous,
+                )
+                .on_click(show(LogSource {
+                    container: i.logs.container.clone(),
+                    previous: !i.logs.previous,
+                }));
+                // Set apart: it goes with whichever container is chosen.
+                let several = !i.containers.is_empty();
+                let previous = div().when(several, Styled::ml_4).child(previous);
+                Some(row.children(all).children(each).child(previous))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn namespaces_panel(&self, cx: &Context<'_, Self>) -> Div {

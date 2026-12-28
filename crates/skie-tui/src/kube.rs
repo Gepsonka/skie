@@ -12,7 +12,7 @@ use skie_kube::kubectl::shell_args;
 use skie_kube::objects::{Fact, Object};
 use skie_kube::portforward::{Forward, tcp_ports};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
-use skie_kube::{KubeContext, ResourceKind, Target};
+use skie_kube::{KubeContext, LogSource, ResourceKind, Target};
 
 use crate::engine::Command;
 use crate::forms::FormKind;
@@ -601,11 +601,15 @@ impl KubeState {
             return PageKey::Ignored;
         };
         match self.contexts.handle_key(key, contexts) {
-            ListKey::Handled
-            | ListKey::Submitted(_)
-            | ListKey::Prune
-            | ListKey::Remove { .. }
-            | ListKey::RemoveMarked(_) => PageKey::Handled,
+            ListKey::Handled | ListKey::Submitted(_) | ListKey::Prune => PageKey::Handled,
+            ListKey::Remove { id, .. } => {
+                PageKey::Command(Command::Kube(KubeCommand::DeleteContext { context: id }))
+            }
+            ListKey::RemoveMarked(rows) => PageKey::Commands(
+                rows.into_iter()
+                    .map(|(context, _)| Command::Kube(KubeCommand::DeleteContext { context }))
+                    .collect(),
+            ),
             ListKey::Refresh => PageKey::Command(Command::Kube(KubeCommand::LoadConfig)),
             ListKey::Unhandled if key.code == KeyCode::Char('F') => pick_forward(&self.forwards),
             ListKey::Unhandled if key.code == KeyCode::Char('u') => self
@@ -616,6 +620,21 @@ impl KubeState {
                     commands: vec![Command::Kube(KubeCommand::UseContext {
                         context: found.name.clone(),
                     })],
+                }),
+            // Left to the app, such as Ctrl-C to quit.
+            ListKey::Unhandled if key.modifiers.contains(KeyModifiers::CONTROL) => PageKey::Ignored,
+            ListKey::Unhandled if key.code == KeyCode::Char('d') => {
+                self.contexts.ask_remove(contexts);
+                PageKey::Handled
+            }
+            ListKey::Unhandled if matches!(key.code, KeyCode::Char('r' | 'c')) => self
+                .contexts
+                .selected(contexts)
+                .map_or(PageKey::Handled, |found| {
+                    PageKey::Form(FormKind::Context {
+                        context: Box::new(found.clone()),
+                        copy: key.code == KeyCode::Char('c'),
+                    })
                 }),
             ListKey::Unhandled if key.code == KeyCode::Enter => {
                 if !kubectl_installed {
@@ -716,7 +735,7 @@ impl KubeState {
                 Some(Selected { object, .. })
                     if matches!(object.kind, ResourceKind::Pod | ResourceKind::Job) =>
                 {
-                    text(session, object, TextView::Logs)
+                    text(session, object, TextView::Logs(LogSource::default()))
                 }
                 Some(Selected { object, .. }) => text(session, object, TextView::Describe),
                 None => PageKey::Handled,
@@ -746,6 +765,9 @@ impl KubeState {
             }),
             KeyCode::Char('t') => {
                 picked.map_or(PageKey::Handled, |found| shell(&session.context, &found))
+            }
+            KeyCode::Char('o') => {
+                picked.map_or(PageKey::Handled, |found| pick_logs(session, &found))
             }
             KeyCode::Char('F') => pick_forward(&self.forwards),
             KeyCode::Char('f') => picked.map_or(PageKey::Handled, |found| {
@@ -819,6 +841,48 @@ fn shell(context: &str, pod: &Selected) -> PageKey {
         open(None).map(PageKey::Command)
     };
     answer.unwrap_or_else(|error| PageKey::Refused(error.to_string()))
+}
+
+/// Offer a pod's logs: of one container or all, now or from before the last restart.
+fn pick_logs(session: &Session, pod: &Selected) -> PageKey {
+    if pod.object.kind != ResourceKind::Pod {
+        return PageKey::Refused("Only a pod's logs can be chosen".to_owned());
+    }
+    let several = pod.containers.len() > 1;
+    let sources = std::iter::once(None).chain(pod.containers.iter().filter(|_| several).map(Some));
+    let items = sources.flat_map(|container| {
+        [false, true].map(|previous| {
+            let name = match container {
+                Some(name) => name.as_str(),
+                None if several => "All containers",
+                None => "Logs",
+            };
+            let source = LogSource {
+                container: container.cloned(),
+                previous,
+            };
+            let what = if previous {
+                "before the last restart"
+            } else {
+                "now"
+            };
+            let asked = ask_text(session, pod.object.clone(), TextView::Logs(source));
+            Item::new(
+                name,
+                what,
+                Choice::Text {
+                    id: asked.key,
+                    name: asked.title,
+                    label: asked.label,
+                    command: Box::new(asked.command),
+                },
+            )
+        })
+    });
+    PageKey::Pick(Picker::new(
+        format!("Logs of {}", pod.object.name),
+        items.collect(),
+    ))
 }
 
 /// Offer the namespaces, and all of them at once.
@@ -897,24 +961,51 @@ fn cycle(session: &mut Session, forward: bool) -> PageKey {
     PageKey::Command(Command::Kube(session.show(kind, namespace)))
 }
 
+fn text(session: &Session, object: KubeObject, view: TextView) -> PageKey {
+    let asked = ask_text(session, object, view);
+    PageKey::Text {
+        id: asked.key,
+        name: asked.title,
+        label: asked.label,
+        command: asked.command,
+    }
+}
+
+/// The request for an object's text, and the viewer for the answer.
+struct AskText {
+    key: String,
+    title: String,
+    label: &'static str,
+    command: Command,
+}
+
 /// Ask for an object's text; the viewer is keyed by what was asked so a late answer for another
 /// object cannot land in it.
-fn text(session: &Session, object: KubeObject, view: TextView) -> PageKey {
-    let (word, label) = match view {
+fn ask_text(session: &Session, object: KubeObject, view: TextView) -> AskText {
+    let mut title = object.name.clone();
+    let (word, label) = match &view {
         TextView::Yaml => ("yaml", "YAML"),
         TextView::Describe => ("describe", "Describe"),
-        TextView::Logs => ("logs", "Logs"),
+        TextView::Logs(source) => {
+            if let Some(container) = &source.container {
+                title = format!("{title} ({container})");
+            }
+            if source.previous {
+                ("old-logs", "Logs before the last restart")
+            } else {
+                ("logs", "Logs")
+            }
+        }
         TextView::Values => ("values", "YAML with values"),
     };
     let key = format!(
-        "{word}:{}/{}/{}",
+        "{word}:{}/{}/{title}",
         session.context,
         object.namespace.as_deref().unwrap_or(""),
-        object.name
     );
-    PageKey::Text {
-        id: key.clone(),
-        name: object.name.clone(),
+    AskText {
+        key: key.clone(),
+        title,
         label,
         command: Command::Kube(KubeCommand::Text {
             context: session.context.clone(),
@@ -954,10 +1045,11 @@ fn scale(session: &Session, picked: Option<Selected>, up: bool) -> PageKey {
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use skie_kube::resources::{Deployment, Health, Namespace, Node, Pod, Service};
-    use skie_kube::{KubeContext, ResourceKind};
+    use skie_kube::{KubeContext, LogSource, ResourceKind};
 
     use super::{Config, KubeState, Loadable};
     use crate::engine::Command;
+    use crate::forms::FormKind;
     use crate::kube_worker::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView};
     use crate::list::{Mode, PageKey, Row};
     use crate::local::Local;
@@ -1103,6 +1195,32 @@ mod tests {
             Some("prod"),
             "session opened"
         );
+    }
+
+    #[test]
+    fn contexts_can_be_changed_copied_and_deleted() {
+        let mut state = KubeState::default();
+        let dev = context("dev", Some("web"));
+        state.apply_config(vec![dev.clone()], None, Vec::new(), true);
+        for (letter, copy) in [('r', false), ('c', true)] {
+            assert_eq!(
+                state.handle_key(key(KeyCode::Char(letter))),
+                PageKey::Form(FormKind::Context {
+                    context: Box::new(dev.clone()),
+                    copy
+                })
+            );
+        }
+        assert_eq!(state.handle_key(key(KeyCode::Char('d'))), PageKey::Handled);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('y'))),
+            PageKey::Command(Command::Kube(KubeCommand::DeleteContext {
+                context: "dev".to_owned()
+            })),
+            "only after a yes"
+        );
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(state.handle_key(ctrl_c), PageKey::Ignored, "still quits");
     }
 
     #[test]
@@ -1293,7 +1411,7 @@ mod tests {
                     namespace: Some("apps".to_owned()),
                     name: "web-1".to_owned(),
                 },
-                view: TextView::Logs,
+                view: TextView::Logs(LogSource::default()),
                 key: id,
             }),
             "asks for the pod in its own namespace"
@@ -1353,6 +1471,66 @@ mod tests {
                 state.handle_key(key(KeyCode::Char('t'))),
                 PageKey::Refused(_)
             ),
+            "a namespace has none"
+        );
+    }
+
+    #[test]
+    fn o_offers_each_containers_logs_now_and_before_the_last_restart() {
+        let offered = |pod: Pod| {
+            let mut state = connected(KubeItems::Pods(vec![pod]));
+            let PageKey::Pick(picker) = state.handle_key(key(KeyCode::Char('o'))) else {
+                panic!("expected a question");
+            };
+            let found: Vec<_> = picker
+                .visible()
+                .iter()
+                .filter_map(|item| match &item.choice {
+                    Choice::Text {
+                        id, name, command, ..
+                    } => match &**command {
+                        Command::Kube(KubeCommand::Text {
+                            view: TextView::Logs(source),
+                            key,
+                            ..
+                        }) if id == key => Some((id.clone(), name.clone(), source.clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            found
+        };
+        let source = |container: Option<&str>, previous| LogSource {
+            container: container.map(str::to_owned),
+            previous,
+        };
+        let one = offered(pod("apps", "web-1"));
+        assert_eq!(
+            one.iter()
+                .map(|(.., from)| from.clone())
+                .collect::<Vec<_>>(),
+            [source(None, false), source(None, true)],
+            "nothing to choose but when"
+        );
+        let mut two = pod("apps", "web-1");
+        two.containers = vec!["app".to_owned(), "log".to_owned()];
+        let two = offered(two);
+        assert_eq!(two.len(), 6, "all of them and each, now and before");
+        assert_eq!(
+            two.last(),
+            Some(&(
+                "old-logs:dev/apps/web-1 (log)".to_owned(),
+                "web-1 (log)".to_owned(),
+                source(Some("log"), true)
+            )),
+            "the viewer names the container"
+        );
+
+        let mut state = connected(KubeItems::Namespaces(namespaces(&["apps"])));
+        let answer = state.handle_key(key(KeyCode::Char('o')));
+        assert!(
+            matches!(answer, PageKey::Refused(_)),
             "a namespace has none"
         );
     }

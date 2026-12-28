@@ -23,6 +23,7 @@ use skie_kube::{
     resources::{Deployment, Health, Namespace, Node, Pod, Service},
 };
 
+mod contexts;
 mod local;
 mod manage;
 #[cfg(test)]
@@ -140,6 +141,7 @@ pub struct KubeView {
     pub(crate) manifest: Entity<InputState>,
     apply: ApplyState,
     local: Local,
+    context_edit: contexts::ContextEdit,
     /// Running `kubectl port-forward` processes. They outlive the window.
     forwards: Entity<Forwards>,
 }
@@ -190,6 +192,7 @@ impl KubeView {
             manifest,
             apply: ApplyState::default(),
             local: Local::default(),
+            context_edit: contexts::ContextEdit::new(window, cx),
             forwards,
         }
     }
@@ -530,6 +533,7 @@ impl KubeView {
         let is_default = self.config.current_context.as_deref() == Some(c.name.as_str());
         let name = c.name.clone();
         let default_name = c.name.clone();
+        let edited = c.clone();
         div()
             .flex()
             .flex_col()
@@ -590,6 +594,7 @@ impl KubeView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_1p5()
                     .children(is_default.then(|| badge("kubectl default", theme::accent_text())))
                     .when(!is_default, |row| {
                         row.child(
@@ -605,7 +610,13 @@ impl KubeView {
                                 },
                             )),
                         )
-                    }),
+                    })
+                    .child(
+                        button(format!("ctx-edit-{}", c.name), "Edit", Kind::Subtle, false)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.edit_context(edited.clone(), window, cx);
+                            })),
+                    ),
             )
     }
 
@@ -1041,7 +1052,7 @@ impl Render for KubeView {
                     Ok(t) => div().text_xs().text_color(theme::green()).child(t.clone()),
                     Err(e) => div().text_xs().text_color(theme::red()).child(e.clone()),
                 }));
-            col = col.child(
+            col = col.children(self.context_editor(cx)).child(
                 div()
                     .flex()
                     .flex_1()

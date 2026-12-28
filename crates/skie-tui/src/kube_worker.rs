@@ -16,7 +16,7 @@ use skie_kube::kubectl::find_kubectl;
 use skie_kube::objects::Object;
 use skie_kube::portforward::{Forward, Forwards};
 use skie_kube::resources::{Deployment, Namespace, Node, Pod, Service};
-use skie_kube::{Kubectl, ResourceKind, Runner, Target, portforward};
+use skie_kube::{KubeContext, Kubectl, LogSource, ResourceKind, Runner, Target, portforward};
 
 use crate::engine::{Msg, Reporter};
 
@@ -50,14 +50,14 @@ pub struct KubeObject {
 }
 
 /// Which text to fetch for an object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextView {
     /// `kubectl get -o yaml`.
     Yaml,
     /// `kubectl describe`, with events.
     Describe,
-    /// A pod's recent logs.
-    Logs,
+    /// A pod's or job's recent logs.
+    Logs(LogSource),
     /// A secret's YAML with its values.
     Values,
 }
@@ -117,6 +117,22 @@ pub enum KubeCommand {
     },
     /// Make a context the kubeconfig's current one, which every other tool then uses.
     UseContext {
+        /// The context.
+        context: String,
+    },
+    /// Change a context's name and default namespace, or add a changed copy.
+    EditContext {
+        /// The context as it is.
+        context: Box<KubeContext>,
+        /// Its new name, or the copy's.
+        name: String,
+        /// The default namespace; empty for none.
+        namespace: String,
+        /// Add a copy and leave the context as it is.
+        copy: bool,
+    },
+    /// Remove a context, but not the cluster and user it names.
+    DeleteContext {
         /// The context.
         context: String,
     },
@@ -329,6 +345,33 @@ fn handle<R: Runner>(
                 .map_err(|error| format!("Could not make {context} the current context: {error}"));
             send(Msg::Done(notice)) && handle(kubectl, send, KubeCommand::LoadConfig)
         }
+        KubeCommand::EditContext {
+            context,
+            name,
+            namespace,
+            copy,
+        } => {
+            let old = &context.name;
+            let notice = if copy {
+                kubectl
+                    .copy_context(&context, &name, &namespace)
+                    .map(|()| format!("Copied {old} to {name}"))
+                    .map_err(|error| format!("Could not copy {old}: {error}"))
+            } else {
+                kubectl
+                    .edit_context(&context, &name, &namespace)
+                    .map(|()| format!("Saved {name}"))
+                    .map_err(|error| format!("Could not change {old}: {error}"))
+            };
+            send(Msg::Done(notice)) && handle(kubectl, send, KubeCommand::LoadConfig)
+        }
+        KubeCommand::DeleteContext { context } => {
+            let notice = kubectl
+                .delete_context(&context)
+                .map(|()| format!("Deleted {context}; its cluster and user are still in the file"))
+                .map_err(|error| format!("Could not delete {context}: {error}"));
+            send(Msg::Done(notice)) && handle(kubectl, send, KubeCommand::LoadConfig)
+        }
         KubeCommand::Apply {
             target,
             yaml,
@@ -357,7 +400,7 @@ fn handle<R: Runner>(
             view,
             key,
         } => {
-            let result = text(kubectl, &context, &object, view).map_err(|error| error.to_string());
+            let result = text(kubectl, &context, &object, &view).map_err(|error| error.to_string());
             send(Msg::Inspect {
                 resource: crate::engine::Resource::Kube,
                 id: key,
@@ -466,14 +509,16 @@ fn text<R: Runner>(
     kubectl: &Kubectl<R>,
     context: &str,
     object: &KubeObject,
-    view: TextView,
+    view: &TextView,
 ) -> skie_kube::Result<String> {
     let target = target(context, object)?;
     match view {
         TextView::Yaml => kubectl.yaml(&target, object.kind, &object.name),
         TextView::Values => kubectl.full_yaml(&target, object.kind, &object.name),
         TextView::Describe => kubectl.describe(&target, object.kind, &object.name),
-        TextView::Logs => kubectl.logs(&target, object.kind, &object.name, LOG_TAIL),
+        TextView::Logs(source) => {
+            kubectl.logs(&target, object.kind, &object.name, LOG_TAIL, source)
+        }
     }
 }
 
@@ -481,6 +526,7 @@ fn text<R: Runner>(
 mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use skie_kube::KubeContext;
     use skie_kube::{Kubectl, ResourceKind, Runner};
 
     use super::{KubeCommand, KubeItems, KubeObject, KubeQuery, TextView, handle};
@@ -580,6 +626,37 @@ mod tests {
                 .all(|args| args.first().map(String::as_str) == Some("--context=dev")),
             "every call pins the context: {calls:?}"
         );
+    }
+
+    #[test]
+    fn a_changed_context_is_read_again_and_a_refused_change_says_why() {
+        let context = KubeContext {
+            name: "dev".to_owned(),
+            cluster: "c1".to_owned(),
+            user: "u1".to_owned(),
+            namespace: None,
+            server: None,
+        };
+        let edit = |name: &str, copy| KubeCommand::EditContext {
+            context: Box::new(context.clone()),
+            name: name.to_owned(),
+            namespace: String::new(),
+            copy,
+        };
+        for (command, expected) in [
+            (edit("test", false), Ok("Saved test")),
+            (edit("test", true), Ok("Copied dev to test")),
+            (
+                edit("-x", false),
+                Err("Could not change dev: kubectl does not take “-x” for a name"),
+            ),
+        ] {
+            let sent = collect(&Kubectl::with_runner(Fake::replying("dev")), command);
+            let [Msg::Done(notice), Msg::KubeConfig { .. }] = sent.as_slice() else {
+                panic!("expected a notice and the contexts, not {}", sent.len());
+            };
+            assert_eq!(notice.as_deref().map_err(String::as_str), expected);
+        }
     }
 
     #[test]

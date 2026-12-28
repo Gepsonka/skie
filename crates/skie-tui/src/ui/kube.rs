@@ -178,7 +178,7 @@ fn render_contexts(
                 Cell::from(context.server.clone().unwrap_or_default()),
             ]
         },
-        confirm: &|name| format!("Remove {name}? (y/N)"),
+        confirm: &|name| format!("Delete the context {name} for every tool? (y/N)"),
         prune: "",
         prompt: "",
     };

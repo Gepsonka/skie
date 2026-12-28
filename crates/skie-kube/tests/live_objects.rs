@@ -118,7 +118,13 @@ fn small_kinds_are_listed_inspected_and_deleted() {
         thread::sleep(Duration::from_secs(1));
     }
     let logs = kubectl
-        .logs(&target, ResourceKind::Job, "hello", 10)
+        .logs(
+            &target,
+            ResourceKind::Job,
+            "hello",
+            10,
+            &skie_kube::LogSource::default(),
+        )
         .unwrap();
     assert!(logs.contains("hello from the job"), "{logs}");
 
