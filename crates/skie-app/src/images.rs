@@ -23,7 +23,7 @@ use crate::{
     run_options::RunOptions,
     theme,
     transfers::{Status, TransferView},
-    ui::{self, Kind, button, card, code_block, eid, empty, page},
+    ui::{self, Kind, button, card, code_block, eid, empty, page, text_area},
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -842,7 +842,6 @@ impl BuildForm {
             args: cx.new(|cx| {
                 InputState::new(window, cx)
                     .multi_line(true)
-                    .rows(3)
                     .placeholder("KEY=value, one per line")
             }),
             target: input(window, cx, "optional stage name"),
@@ -1013,11 +1012,15 @@ impl Skie {
                 "Comma-separated name:tag values. Untagged builds only get an id.",
                 &form.tags,
             ))
-            .child(field(
-                "Build arguments",
-                "ARG values, one KEY=value per line.",
-                &form.args,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label("Build arguments"))
+                    .child(text_area("build-args", &form.args).h(px(80.)))
+                    .child(hint("ARG values, one KEY=value per line.")),
+            )
             .child(
                 div()
                     .flex()

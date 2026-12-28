@@ -172,12 +172,9 @@ impl Skie {
             }
             Route::PlayKube => {
                 let yaml = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .multi_line(true)
-                        .rows(16)
-                        .placeholder(
-                            "Paste Kubernetes YAML (Pod, Deployment, PersistentVolumeClaim…) here",
-                        )
+                    InputState::new(window, cx).multi_line(true).placeholder(
+                        "Paste Kubernetes YAML (Pod, Deployment, PersistentVolumeClaim…) here",
+                    )
                 });
                 self.res.kube_form = Some(KubeForm { yaml, start: true });
             }

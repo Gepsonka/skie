@@ -20,7 +20,7 @@ use crate::{
     theme,
     ui::{
         Kind, W, badge, button, card, cell, code_block, eid, empty, table, table_header, table_row,
-        terminal, terminal_palette, text_cell,
+        terminal, terminal_palette, text_area, text_cell,
     },
 };
 
@@ -78,6 +78,8 @@ pub struct Inspect {
     pub view: View,
     /// `None` while loading.
     pub text: Option<Result<String, String>>,
+    /// The YAML is being edited, in [`KubeView::object_yaml`].
+    pub editing: bool,
     /// The containers of a pod with several, which its terminal and logs let the user choose from.
     pub containers: Vec<String>,
     /// The one the terminal is in. Empty leaves it to kubectl.
@@ -145,6 +147,7 @@ impl KubeView {
             namespace,
             view,
             text: None,
+            editing: false,
             container: containers.first().cloned().unwrap_or_default(),
             containers,
             logs: LogSource::default(),
@@ -176,6 +179,48 @@ impl KubeView {
         }
         self.open_pod_shell(cx);
         cx.notify();
+    }
+
+    /// Lets the user edit the YAML that is shown.
+    fn edit_object(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(i) = &mut self.inspect else {
+            return;
+        };
+        let Some(Ok(shown)) = &i.text else {
+            return;
+        };
+        let yaml = skie_kube::edit::editable(shown);
+        i.editing = true;
+        self.notice = None;
+        self.object_yaml.update(cx, |s, cx| {
+            s.set_value(yaml, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Back to the YAML as it is in the cluster.
+    fn stop_editing(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(i) = &mut self.inspect {
+            i.editing = false;
+            i.text = None;
+        }
+        self.fetch_inspect(cx);
+        cx.notify();
+    }
+
+    fn save_object(&mut self, cx: &mut Context<'_, Self>) {
+        let (Some(ctx), Some(i)) = (self.context.clone(), &self.inspect) else {
+            return;
+        };
+        let (kind, name, ns) = (i.kind, i.name.clone(), i.namespace.clone());
+        let yaml = self.object_yaml.read(cx).value().to_string();
+        // If the cluster does not take it, the text stays as it is and the notice says why.
+        self.act(
+            cx,
+            move |k| k.replace(&Target::new(ctx, ns)?, kind, &name, &yaml),
+            Self::stop_editing,
+        );
     }
 
     fn choose_logs(&mut self, logs: LogSource, cx: &mut Context<'_, Self>) {
@@ -681,12 +726,6 @@ impl KubeView {
             || format!("{} {}", i.kind.label(), i.name),
             |ns| format!("{} {ns}/{}", i.kind.label(), i.name),
         );
-        let views: &[View] = match i.kind {
-            ResourceKind::Pod => &[View::Yaml, View::Describe, View::Logs, View::Terminal],
-            ResourceKind::Job => &[View::Yaml, View::Describe, View::Logs],
-            ResourceKind::Secret => &[View::Yaml, View::Describe, View::Values],
-            _ => &[View::Yaml, View::Describe],
-        };
         let header = div()
             .flex()
             .items_center()
@@ -698,58 +737,37 @@ impl KubeView {
                     .items_center()
                     .gap_3()
                     .child(
-                        button("kube-inspect-back", "← Back", Kind::Subtle, false).on_click(
+                        button("kube-inspect-back", "← Back", Kind::Subtle, i.editing).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.close_inspect(cx)),
                         ),
                     )
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children(views.iter().map(|&v| {
-                        button(
-                            format!("kube-view-{}", v.label().to_lowercase().replace(' ', "-")),
-                            v.label(),
-                            if v == i.view {
-                                Kind::Primary
-                            } else {
-                                Kind::Subtle
-                            },
-                            false,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| this.set_inspect_view(v, cx),
-                        ))
-                    }))
-                    .when(i.view != View::Terminal, |d| {
-                        d.child(
-                            button("kube-inspect-reload", "Reload", Kind::Subtle, false).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    if let Some(i) = &mut this.inspect {
-                                        i.text = None;
-                                    }
-                                    this.fetch_inspect(cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
-                    .when(i.kind != ResourceKind::Node, |d| {
-                        d.child(self.delete_button(
-                            i.kind,
-                            &i.name,
-                            i.namespace.as_deref().unwrap_or(""),
-                            cx,
-                        ))
-                    }),
-            );
+            .child(if i.editing {
+                self.edit_buttons(cx)
+            } else {
+                self.inspect_buttons(i, cx)
+            });
         let shell = i
             .terminals
             .get(&i.container)
             .filter(|_| i.view == View::Terminal);
         let body = match &i.text {
+            _ if i.editing => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap_2()
+                .child(
+                    text_area("kube-edit-yaml", &self.object_yaml)
+                        .flex_1()
+                        .min_h_0(),
+                )
+                .child(div().text_xs().text_color(theme::text_faint()).child(
+                    "Saving replaces the object in the cluster, unless somebody else changed it \
+                     meanwhile. Its status is left out, as only the cluster writes it.",
+                )),
             _ if shell.is_some() => div()
                 .children(shell.map(terminal))
                 .flex()
@@ -773,6 +791,84 @@ impl KubeView {
             .child(header)
             .children(Self::inspect_choices(i, cx))
             .child(body)
+    }
+
+    fn inspect_buttons(&self, i: &Inspect, cx: &Context<'_, Self>) -> Div {
+        let views: &[View] = match i.kind {
+            ResourceKind::Pod => &[View::Yaml, View::Describe, View::Logs, View::Terminal],
+            ResourceKind::Job => &[View::Yaml, View::Describe, View::Logs],
+            ResourceKind::Secret => &[View::Yaml, View::Describe, View::Values],
+            _ => &[View::Yaml, View::Describe],
+        };
+        // A secret can only be edited while its values are shown, or they would be lost.
+        let whole = match i.kind {
+            ResourceKind::Secret => i.view == View::Values,
+            _ => i.view == View::Yaml,
+        };
+        let edit = (whole && matches!(i.text, Some(Ok(_)))).then(|| {
+            button("kube-inspect-edit", "Edit", Kind::Subtle, false).on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.edit_object(window, cx)),
+            )
+        });
+        div()
+            .flex()
+            .gap_2()
+            .children(views.iter().map(|&v| {
+                button(
+                    format!("kube-view-{}", v.label().to_lowercase().replace(' ', "-")),
+                    v.label(),
+                    if v == i.view {
+                        Kind::Primary
+                    } else {
+                        Kind::Subtle
+                    },
+                    false,
+                )
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.set_inspect_view(v, cx)),
+                )
+            }))
+            .children(edit)
+            .when(i.view != View::Terminal, |d| {
+                d.child(
+                    button("kube-inspect-reload", "Reload", Kind::Subtle, false).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(i) = &mut this.inspect {
+                                i.text = None;
+                            }
+                            this.fetch_inspect(cx);
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
+            .when(i.kind != ResourceKind::Node, |d| {
+                d.child(self.delete_button(
+                    i.kind,
+                    &i.name,
+                    i.namespace.as_deref().unwrap_or(""),
+                    cx,
+                ))
+            })
+    }
+
+    fn edit_buttons(&self, cx: &Context<'_, Self>) -> Div {
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                button(
+                    "kube-edit-save",
+                    if self.acting { "Saving…" } else { "Save" },
+                    Kind::Primary,
+                    self.acting,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.save_object(cx))),
+            )
+            .child(
+                button("kube-edit-cancel", "Cancel", Kind::Subtle, self.acting)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_editing(cx))),
+            )
     }
 
     /// The buttons that choose a pod's container for its terminal, or which logs to show.
@@ -1033,12 +1129,9 @@ impl KubeView {
             .child(ns_chips)
             .child(section("2 · Manifest"))
             .child(
-                div()
-                    .id("kube-manifest")
+                text_area("kube-manifest", &self.manifest)
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(Input::new(&self.manifest).border_2()),
+                    .min_h_0(),
             )
             .child(actions)
             .children(result)

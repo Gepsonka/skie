@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 
 use super::paint;
 use crate::detail::{Detail, Inspect, LogState, Tab};
@@ -39,9 +39,9 @@ pub(super) fn render(detail: &Detail, frame: &mut Frame<'_>, area: Rect) {
         }
         _ => match detail.text() {
             Inspect::Loading => Paragraph::new("Loading…").alignment(Alignment::Center),
-            Inspect::Failed(error) => {
-                Paragraph::new(Span::styled(error.clone(), Style::new().fg(theme::red())))
-            }
+            Inspect::Failed(error) => Paragraph::new(error.as_str())
+                .style(Style::new().fg(theme::red()))
+                .wrap(Wrap { trim: false }),
             Inspect::Ready(_) => Paragraph::new(text(detail, rows)),
         },
     };

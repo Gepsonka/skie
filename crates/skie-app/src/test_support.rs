@@ -671,7 +671,8 @@ pub mod fake_kube {
             } else if has("get") && has("json") {
                 r#"{"items":[]}"#.into()
             } else if has("yaml") {
-                "apiVersion: v1\nkind: Pod\n".into()
+                "apiVersion: v1\nkind: Pod\nmetadata:\n  name: api-0\nstatus:\n  phase: Running\n"
+                    .into()
             } else if has("describe") {
                 "Name: api-0\nEvents: none\n".into()
             } else if has("logs") {

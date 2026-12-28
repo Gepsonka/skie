@@ -42,6 +42,38 @@ fn click(vcx: &mut VisualTestContext, selector: &str) {
     vcx.simulate_click(bounds.center(), Modifiers::none());
 }
 
+/// What a text area holds after a click just above its lower edge and typing `#`. Nothing is typed
+/// there if the input does not fill the area.
+fn typed_at_the_bottom(
+    vcx: &mut VisualTestContext,
+    selector: &str,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+) -> String {
+    vcx.update(|window, _| window.blur());
+    let area = vcx.debug_bounds(leak(selector)).expect("a text area");
+    assert!(area.size.height > gpui::px(70.), "{selector}: {area:?}");
+    let low = gpui::point(area.center().x, area.bottom() - gpui::px(14.));
+    vcx.simulate_click(low, Modifiers::none());
+    vcx.simulate_input("#");
+    input.read_with(vcx, |s, _| s.value().to_string())
+}
+
+#[gpui::test]
+async fn text_areas_are_as_high_as_they_look(cx: &mut TestAppContext) {
+    let fake = FakePodman::healthy();
+    let (h, mut vcx) = open_skie(cx, &fake);
+    go(&h, &mut vcx, Route::PlayKube);
+    let yaml = h.skie.read_with(&vcx, |s, _| {
+        s.res.kube_form.as_ref().expect("a form").yaml.clone()
+    });
+    assert_eq!(typed_at_the_bottom(&mut vcx, "play-kube-yaml", &yaml), "#");
+    go(&h, &mut vcx, Route::Build);
+    let args = h.skie.read_with(&vcx, |s, _| {
+        s.build_form.as_ref().expect("a form").args.clone()
+    });
+    assert_eq!(typed_at_the_bottom(&mut vcx, "build-args", &args), "#");
+}
+
 fn route(h: &Harness, vcx: &mut VisualTestContext) -> Route {
     h.skie.read_with(vcx, |s, _| s.route.clone())
 }
@@ -1421,6 +1453,8 @@ async fn creating_a_quadlet_writes_the_file_and_opens_it(cx: &mut TestAppContext
 
     click(&mut vcx, "quadlet-create");
     let view = h.skie.read_with(&vcx, |s, _| s.quadlets.clone());
+    let editor = view.read_with(&vcx, |v, _| v.editor.clone());
+    assert!(typed_at_the_bottom(&mut vcx, "quadlet-editor", &editor).contains('#'));
     // No name yet: saving is refused.
     click(&mut vcx, "quadlet-save-new");
     vcx.run_until_parked();
@@ -1758,6 +1792,54 @@ async fn kubernetes_inspector_shows_yaml_describe_and_logs(cx: &mut TestAppConte
     // Back returns to the list.
     click(&mut vcx, "kube-inspect-back");
     wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
+}
+
+#[gpui::test]
+async fn a_kubernetes_object_is_edited_as_yaml(cx: &mut TestAppContext) {
+    use crate::test_support::fake_kube::FakeKubectl;
+    let kubectl = std::sync::Arc::new(FakeKubectl::default());
+    let (h, mut vcx) = kube_app(cx, std::sync::Arc::clone(&kubectl));
+    wait_for_element(cx, &mut vcx, "kube-open-pod-api-0");
+    click(&mut vcx, "kube-open-pod-api-0");
+    wait_for_element(cx, &mut vcx, "kube-inspect-edit");
+    click(&mut vcx, "kube-inspect-edit");
+    let view = h.skie.read_with(&vcx, |s, _| s.kube.clone());
+    let editor = view.read_with(&vcx, |v, _| v.object_yaml.clone());
+    let text = editor.read_with(&vcx, |s, _| s.value());
+    assert!(text.contains("kind: Pod") && !text.contains("status"));
+
+    // Another name is another object: it is refused, and what was typed stays.
+    assert_eq!(
+        typed_at_the_bottom(&mut vcx, "kube-edit-yaml", &editor),
+        text.to_string() + "#"
+    );
+    let type_yaml = |vcx: &mut VisualTestContext, yaml: &'static str| {
+        view.update_in(vcx, |v, window, cx| {
+            let input = v.object_yaml.clone();
+            input.update(cx, |s, cx| s.set_value(yaml, window, cx));
+        });
+    };
+    type_yaml(&mut vcx, "kind: Pod\nmetadata:\n  name: other\n");
+    click(&mut vcx, "kube-edit-save");
+    wait_until(cx, "the refusal", |cx| {
+        vcx.run_until_parked();
+        cx.read_entity(&view, |v, _| v.notice_text().contains("cannot be changed"))
+    });
+    assert!(!kubectl.saw(&["replace"]));
+    assert!(vcx.debug_bounds("kube-edit-cancel").is_some());
+
+    let edited = "kind: Pod\nmetadata:\n  name: api-0\n  labels: {a: b}\n";
+    type_yaml(&mut vcx, edited);
+    click(&mut vcx, "kube-edit-save");
+    wait_for_element(cx, &mut vcx, "kube-inspect-edit");
+    assert!(kubectl.saw(&[
+        "--context=test-ctx",
+        "--namespace=web",
+        "replace",
+        "-f",
+        "-"
+    ]));
+    assert_eq!(kubectl.stdin_of("replace").as_deref(), Some(edited));
 }
 
 #[gpui::test]

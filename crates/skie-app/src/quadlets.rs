@@ -23,7 +23,7 @@ use crate::{
     theme,
     ui::{
         self, Kind as Btn, W, badge, button, card, cell, code_block, empty, page, table,
-        table_header, table_row, text_cell,
+        table_header, table_row, text_area, text_cell,
     },
 };
 
@@ -97,7 +97,7 @@ pub struct QuadletsView {
 impl QuadletsView {
     pub fn new(engine: Entity<Engine>, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. web"));
-        let editor = cx.new(|cx| InputState::new(window, cx).multi_line(true).rows(22));
+        let editor = cx.new(|cx| InputState::new(window, cx).multi_line(true));
         let subs = vec![
             cx.observe(&engine, |_, _, cx| cx.notify()),
             // Edits change the lint list and the Save button.
@@ -625,14 +625,7 @@ impl QuadletsView {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(
-                div()
-                    .id("quadlet-editor")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(Input::new(&self.editor).border_2()),
-            )
+            .child(text_area("quadlet-editor", &self.editor).flex_1().min_h_0())
             .children(problems.iter().take(4).map(|p| {
                 div()
                     .text_xs()

@@ -79,6 +79,51 @@ impl App {
                     self.notice = Some(Err(format!("Could not read {name}: {error}")).into());
                 }
             },
+            Msg::KubeSource {
+                refresh,
+                object,
+                result,
+            } => match result {
+                Ok(yaml) => self.send(Command::Local(Local::Edit(EditFor::Object {
+                    refresh,
+                    object,
+                    yaml,
+                }))),
+                Err(error) => {
+                    let name = &object.name;
+                    self.notice = Some(Err(format!("Could not read {name}: {error}")).into());
+                }
+            },
+            Msg::KubeRefused {
+                refresh,
+                object,
+                yaml,
+                error,
+            } => {
+                let name = object.name.clone();
+                self.notice = Some(
+                    Err(format!(
+                        "{name} was not saved; press e on it to go on editing"
+                    ))
+                    .into(),
+                );
+                self.kube.keep_unsaved(EditFor::Object {
+                    refresh,
+                    object,
+                    yaml,
+                });
+                // The reason can be long. Leave alone whatever the user has opened meanwhile.
+                if self.detail.is_none()
+                    && self.form.is_none()
+                    && self.picker.is_none()
+                    && self.question.is_none()
+                {
+                    self.open_viewer(format!("refused:{name}"), name, "Not saved");
+                    if let Some(detail) = &mut self.detail {
+                        detail.set_text(Tab::Inspect, Err(error));
+                    }
+                }
+            }
             Msg::KubeConfig {
                 contexts,
                 current,

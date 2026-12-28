@@ -317,6 +317,12 @@ const KUBERNETES: &[Entry] = &[
     act('i', "i", "", "describe"),
     act('y', "y", "yaml", "show its YAML"),
     act('v', "v", "", "show a secret with its values"),
+    act(
+        'e',
+        "e",
+        "edit",
+        "edit it as YAML in your editor and save it",
+    ),
     act('a', "a", "", "all namespaces on / off"),
     act('n', "n", "", "create a namespace"),
     act('+', "+", "", "one more replica of a deployment"),

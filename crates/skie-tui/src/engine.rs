@@ -24,7 +24,7 @@ use skie_extensions::{ExtensionHost, ExtensionInfo, HostEvent, RegistryLogins};
 use crate::cluster_worker::{self, ClusterCommand, ClusterReport};
 use crate::detail::Tab;
 use crate::ext_worker::{self, ExtCommand};
-use crate::kube_worker::{self, KubeCommand, KubeItems, KubeQuery};
+use crate::kube_worker::{self, KubeCommand, KubeItems, KubeObject, KubeQuery};
 use crate::load::{Load, Loaded};
 use crate::local::Local;
 use crate::ops::{Hidden, NOT_CONNECTED, Op};
@@ -464,6 +464,26 @@ pub enum Msg {
         name: String,
         /// The file's text, or why it could not be read.
         result: Result<String, String>,
+    },
+    /// A Kubernetes object's YAML, fetched so it can be edited.
+    KubeSource {
+        /// The cluster, and the list to show again once it is saved.
+        refresh: KubeQuery,
+        /// The object.
+        object: KubeObject,
+        /// Its YAML, or why it could not be read.
+        result: Result<String, String>,
+    },
+    /// An edited Kubernetes object was not saved.
+    KubeRefused {
+        /// The cluster, and the list to show again once it is saved.
+        refresh: KubeQuery,
+        /// The object.
+        object: KubeObject,
+        /// The edited YAML.
+        yaml: String,
+        /// Why.
+        error: String,
     },
     /// The contexts found in the kubeconfig.
     KubeConfig {

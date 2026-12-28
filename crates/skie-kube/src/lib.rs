@@ -11,6 +11,7 @@
 //! TLS stack and an async runtime into the app.
 
 pub mod cluster;
+pub mod edit;
 pub mod kubeconfig;
 pub mod kubeconfig_edit;
 pub mod kubectl;

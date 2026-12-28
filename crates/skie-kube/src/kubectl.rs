@@ -18,7 +18,7 @@ use crate::{
     resources::{self, Deployment, Namespace, Node, Pod, ResourceKind, Service},
 };
 
-const REQUEST_TIMEOUT: &str = "--request-timeout=20s";
+pub const REQUEST_TIMEOUT: &str = "--request-timeout=20s";
 /// A typo (an extra zero) shouldn't be able to ask a cluster for a thousand pods.
 const MAX_REPLICAS: u32 = 1000;
 
@@ -390,9 +390,13 @@ impl<R: Runner> Kubectl<R> {
         self.runner.run(&args, Some(yaml))
     }
 
+    pub(crate) const fn runner(&self) -> &R {
+        &self.runner
+    }
+
     /// `--context`, plus `--namespace` for kinds that live in one. A namespaced kind without a
     /// namespace is an error rather than an implicit `default`.
-    fn scoped(target: &Target, kind: ResourceKind, name: &str) -> Result<Vec<String>> {
+    pub(crate) fn scoped(target: &Target, kind: ResourceKind, name: &str) -> Result<Vec<String>> {
         check_name(name)?;
         let mut args = vec![format!("--context={}", target.context)];
         if kind.namespaced() {

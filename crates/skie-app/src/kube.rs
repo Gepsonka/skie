@@ -139,6 +139,8 @@ pub struct KubeView {
     acting: bool,
     pub(crate) new_ns: Entity<InputState>,
     pub(crate) manifest: Entity<InputState>,
+    /// The YAML of the object being edited.
+    pub(crate) object_yaml: Entity<InputState>,
     apply: ApplyState,
     local: Local,
     context_edit: contexts::ContextEdit,
@@ -159,9 +161,9 @@ impl KubeView {
         let manifest = cx.new(|cx| {
             InputState::new(window, cx)
                 .multi_line(true)
-                .rows(14)
                 .placeholder("Paste a Kubernetes manifest here")
         });
+        let object_yaml = cx.new(|cx| InputState::new(window, cx).multi_line(true));
         let (config, warnings) = Kubeconfig::load();
         Self {
             engine,
@@ -190,6 +192,7 @@ impl KubeView {
             acting: false,
             new_ns,
             manifest,
+            object_yaml,
             apply: ApplyState::default(),
             local: Local::default(),
             context_edit: contexts::ContextEdit::new(window, cx),

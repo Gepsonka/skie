@@ -39,6 +39,14 @@ impl ContextEdit {
 
 impl KubeView {
     #[cfg(test)]
+    pub fn notice_text(&self) -> String {
+        match &self.notice {
+            Some(Ok(text) | Err(text)) => text.clone(),
+            None => String::new(),
+        }
+    }
+
+    #[cfg(test)]
     pub const fn editing_context(&self) -> bool {
         self.context_edit.context.is_some()
     }
