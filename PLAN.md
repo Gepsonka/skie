@@ -184,7 +184,7 @@ original plan.
 5. Tests: the fake-server tests use unix sockets; add a `cfg(windows)` twin using
    `windows-sys` `CreateNamedPipeW`, or abstract the fake behind the same `Endpoint`.
 6. Then enable the `windows` job in `.github/workflows/release.yml` (repository variable
-   `SKIE_BUILD_WINDOWS=true`), run the MSI build, and add Windows to CI. Also audit `HOME`,
+   `SKIE_BUILD_WINDOWS=true`) and run the MSI build; CI already covers Windows. Also audit `HOME`,
    `$TMPDIR` and path assumptions (`~/.skie` already falls back to `USERPROFILE`).
 
 ## Risks / open questions
