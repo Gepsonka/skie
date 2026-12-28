@@ -168,6 +168,8 @@ const VOLUMES: &[Entry] = &[
         "clean up",
         "delete ALL unused volumes and their data",
     ),
+    act('E', "E", "", "export its files to an archive"),
+    act('I', "I", "", "unpack an archive into it"),
     act('i', "i", "", "inspect"),
 ];
 

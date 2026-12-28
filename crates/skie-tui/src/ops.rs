@@ -121,6 +121,20 @@ pub enum Op {
         /// What to call the image.
         name: String,
     },
+    /// Write a volume's files to an archive.
+    ExportVolume {
+        /// The volume.
+        name: String,
+        /// The archive.
+        dest: PathBuf,
+    },
+    /// Unpack an archive into a volume, over what is there.
+    ImportVolume {
+        /// The volume.
+        name: String,
+        /// The archive.
+        archive: PathBuf,
+    },
     /// Remove what is not in use.
     Prune(Prune),
     /// Restart a pod.
@@ -248,6 +262,10 @@ impl Op {
             Self::ImportImage { archive, name } => {
                 format!("Importing {} as {name}", archive.display())
             }
+            Self::ExportVolume { name, .. } => format!("Exporting volume {name}"),
+            Self::ImportVolume { name, archive } => {
+                format!("Importing {} into volume {name}", archive.display())
+            }
             Self::Prune(what) => format!("Removing {}s", noun(*what)),
             Self::RestartPod { name, .. } => format!("Restarting pod {name}"),
             Self::CreatePod { spec, .. } => format!("Creating pod {}", spec.name),
@@ -306,6 +324,9 @@ impl Op {
                 | MachineCommand::Remove { name }
                 | MachineCommand::Resources { name, .. },
             ) => Some(format!("machine {name}")),
+            Self::ExportVolume { name, .. } | Self::ImportVolume { name, .. } => {
+                Some(format!("volume {name}"))
+            }
             _ => None,
         }
     }
@@ -324,6 +345,8 @@ impl Op {
             | Self::SaveImages { .. }
             | Self::LoadImages { .. }
             | Self::ImportImage { .. }
+            | Self::ExportVolume { .. }
+            | Self::ImportVolume { .. }
             | Self::Prune(_)
             | Self::CreatePod { .. }
             | Self::PlayKube { .. }
@@ -406,6 +429,20 @@ impl Op {
                 .import_image_from(&archive, &name)
                 .map(|_| format!("Imported {name}"))
                 .map_err(|error| format!("Could not import {}: {error}", archive.display())),
+            Self::ExportVolume { name, dest } => engine()?
+                .export_volume_to(&name, &dest)
+                .map(|size| {
+                    format!(
+                        "Exported volume {name} to {} ({})",
+                        dest.display(),
+                        bytes(size)
+                    )
+                })
+                .map_err(|error| format!("Could not export volume {name}: {error}")),
+            Self::ImportVolume { name, archive } => engine()?
+                .import_volume_from(&name, &archive)
+                .map(|()| format!("Imported {} into volume {name}", archive.display()))
+                .map_err(|error| format!("Could not import into volume {name}: {error}")),
             Self::Prune(what) => engine()?
                 .prune(what, None)
                 .map(|pruned| pruned_text(what, &pruned))

@@ -20,7 +20,7 @@ use crate::{
     engine::Engine,
     resources::{form_card, form_field, input},
     theme,
-    ui::{Kind, button, page},
+    ui::{Kind, button, card, page},
 };
 
 pub struct ImportForm {
@@ -141,6 +141,71 @@ impl Skie {
                 );
             },
         ))
+    }
+
+    /// Asks where to save a volume's files, then writes them there.
+    pub fn export_volume(name: String, cx: &Context<'_, Self>) {
+        Self::save_as(
+            &file_stem(&name),
+            format!("Export volume {name}"),
+            vec![format!("volume:{name}")],
+            cx,
+            move |c, path| c.export_volume_to(&name, path),
+        );
+    }
+
+    /// Unpacks the picked archive into the volume, now that the user has confirmed it.
+    pub fn import_volume(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        let Some(path) = self.res.volume_import.take() else {
+            return;
+        };
+        self.engine.update(cx, |e, cx| {
+            let title = format!("Import {} into volume {name}", file_name(&path));
+            let key = format!("volume:{name}");
+            e.run_task(title, vec![key], cx, move |c| {
+                c.import_volume_from(&name, &path)
+            });
+        });
+        cx.notify();
+    }
+
+    /// Asks before unpacking an archive over what a volume holds.
+    pub fn volume_import_question(
+        &self,
+        name: &str,
+        busy: bool,
+        cx: &Context<'_, Self>,
+    ) -> Option<Div> {
+        let path = self.res.volume_import.as_ref()?;
+        let volume = name.to_owned();
+        Some(
+            card()
+                .flex_none()
+                .child(div().text_sm().child(format!(
+                    "Unpack {} into {name}? Files in the volume with the same names are replaced. This cannot be undone.",
+                    file_name(path)
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button("vd-import-go", "Import", Kind::Primary, busy).on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.import_volume(volume.clone(), cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("vd-import-cancel", "Cancel", Kind::Subtle, false).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.res.volume_import = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                ),
+        )
     }
 
     /// Asks for a file, then runs `write` with it as a task.

@@ -1,5 +1,5 @@
-//! Moving images and containers in and out as tar archives: `podman save`, `load`, `export` and
-//! `import`. Everything but [`Client::save_image`] streams, so size does not matter.
+//! Moving images, containers and volumes in and out as tar archives: `podman save`, `load`,
+//! `export` and `import`, `podman volume export` and `import`. Everything but [`Client::save_image`] streams, so size does not matter.
 
 use std::{
     fs::{self, File},
@@ -116,6 +116,37 @@ impl Client {
         Ok(serde_json::from_slice::<Imported>(&body)?.id)
     }
 
+    /// Writes a volume's files to a tar file (`podman volume export`). Returns the size of the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Podman socket cannot be reached, Podman is older than 5.6 or answers
+    /// with a non-2xx status, the connection breaks, or the file cannot be written. `dest` is then
+    /// left as it was.
+    pub fn export_volume_to(&self, name: &str, dest: &Path) -> Result<u64> {
+        self.download(
+            &format!("{API_PREFIX}/libpod/volumes/{}/export", url_encode(name)),
+            dest,
+        )
+        .map_err(explain_missing_endpoint)
+    }
+
+    /// Unpacks a tar file into a volume that exists (`podman volume import`). Files in the volume
+    /// with the same names are replaced; others stay.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read, the Podman socket cannot be reached, or Podman
+    /// is older than 5.6 or answers with a non-2xx status (e.g. not a tar file).
+    pub fn import_volume_from(&self, name: &str, archive: &Path) -> Result<()> {
+        self.upload(
+            &format!("{API_PREFIX}/libpod/volumes/{}/import", url_encode(name)),
+            archive,
+        )
+        .map(|_| ())
+        .map_err(explain_missing_endpoint)
+    }
+
     /// Streams a response into `dest`. The data goes to a temporary file next to it first, so
     /// that a failure neither leaves half an archive nor damages a file that was there before.
     fn download(&self, target: &str, dest: &Path) -> Result<u64> {
@@ -169,6 +200,19 @@ impl Client {
             &mut |chunk| body.extend_from_slice(chunk),
         )?;
         Ok(body)
+    }
+}
+
+/// Podman before 5.6 has no way to export or import volumes, and only says `Not Found`.
+fn explain_missing_endpoint(error: Error) -> Error {
+    match error {
+        Error::Api {
+            status: 404,
+            message,
+        } if !message.contains("no such volume") => Error::Invalid(
+            "This engine cannot export or import volumes; that needs Podman 5.6 or later".into(),
+        ),
+        other => other,
     }
 }
 
@@ -324,6 +368,33 @@ mod tests {
             request.starts_with("POST /v5.0.0/libpod/images/import?reference=localhost/fs:1 "),
             "{request}"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn volumes_are_exported_and_imported() {
+        let dir = folder("volume");
+        let archive = dir.join("data.tar");
+        let missing = r#"{"cause":"no such volume","message":"no such volume"}"#;
+        let (client, server) = serve(
+            "volume",
+            vec![
+                ok("TAR"),
+                reply(204, "No Content", ""),
+                reply(404, "Not Found", missing),
+                reply(404, "Not Found", r#"{"message":"Not Found"}"#),
+            ],
+        );
+        assert_eq!(client.export_volume_to("my data", &archive).unwrap(), 3);
+        client.import_volume_from("other", &archive).unwrap();
+        for expected in ["no such volume", "needs Podman 5.6"] {
+            let error = client.import_volume_from("gone", &archive).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /v5.0.0/libpod/volumes/my%20data/export "));
+        assert!(requests[1].starts_with("POST /v5.0.0/libpod/volumes/other/import "));
+        assert!(requests[1].ends_with("\r\n\r\nTAR"), "{}", requests[1]);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -2,7 +2,7 @@
 //! loading, clipboard/save). The pages themselves live in `pods.rs`, `volumes.rs`, `networks.rs`.
 
 use crate::ui::Clickable as _;
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 
 use gpui::{
     ClickEvent, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, ScrollHandle,
@@ -66,6 +66,8 @@ pub struct Resources {
     pub pod_form: Option<PodForm>,
     pub kube_form: Option<KubeForm>,
     pub volume_form: Option<VolumeForm>,
+    /// The archive picked to be unpacked into the volume being viewed, until it is confirmed.
+    pub volume_import: Option<PathBuf>,
     pub network_form: Option<NetworkForm>,
     pub import_form: Option<ImportForm>,
     pub secret_form: Option<SecretForm>,

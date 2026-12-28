@@ -1,4 +1,4 @@
-//! The Volumes page: the shared list behaviour plus removing volumes.
+//! The Volumes page: the shared list behaviour plus removing, exporting and importing volumes.
 
 use std::borrow::Cow;
 
@@ -71,10 +71,18 @@ fn own_key(list: &mut ListState, key: KeyEvent, all: &[Volume]) -> PageKey {
             list.ask_prune();
             PageKey::Handled
         }
+        KeyCode::Char('E') => form(list, all, |name| FormKind::ExportVolume { name }),
+        KeyCode::Char('I') => form(list, all, |name| FormKind::ImportVolume { name }),
         KeyCode::Enter | KeyCode::Char('v') => open(list, all, Tab::Summary),
         KeyCode::Char('i') => open(list, all, Tab::Inspect),
         _ => PageKey::Ignored,
     }
+}
+
+fn form(list: &ListState, all: &[Volume], kind: impl FnOnce(String) -> FormKind) -> PageKey {
+    list.selected(all).map_or(PageKey::Handled, |row| {
+        PageKey::Form(kind(row.name.clone()))
+    })
 }
 
 fn open(list: &ListState, all: &[Volume], tab: Tab) -> PageKey {
@@ -94,6 +102,7 @@ mod tests {
 
     use super::handle_key;
     use crate::engine::Command;
+    use crate::forms::FormKind;
     use crate::list::{ListState, Mode, PageKey};
     use crate::ops::Op;
     use skie_podman::Prune;
@@ -163,6 +172,26 @@ mod tests {
             handle_key(&mut list, key(KeyCode::Char('n')), &[]),
             PageKey::Handled,
             "n cancels, even with no volumes listed"
+        );
+    }
+
+    #[test]
+    fn volumes_are_exported_and_imported_through_a_form() {
+        let all = [volume("pgdata", "local")];
+        let mut list = ListState::default();
+        let name = || "pgdata".to_owned();
+        assert_eq!(
+            handle_key(&mut list, key(KeyCode::Char('E')), &all),
+            PageKey::Form(FormKind::ExportVolume { name: name() })
+        );
+        assert_eq!(
+            handle_key(&mut list, key(KeyCode::Char('I')), &all),
+            PageKey::Form(FormKind::ImportVolume { name: name() })
+        );
+        assert_eq!(
+            handle_key(&mut list, key(KeyCode::Char('I')), &[]),
+            PageKey::Handled,
+            "nothing to import into"
         );
     }
 

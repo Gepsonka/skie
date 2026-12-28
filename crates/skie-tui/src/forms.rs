@@ -102,6 +102,16 @@ pub enum FormKind {
     LoadImages,
     /// Make an image of an archive of files.
     ImportImage,
+    /// Write a volume's files to an archive.
+    ExportVolume {
+        /// The volume.
+        name: String,
+    },
+    /// Unpack an archive into a volume.
+    ImportVolume {
+        /// The volume.
+        name: String,
+    },
     /// Create pods from Kubernetes YAML.
     PlayKube,
     /// Create a pod in a Kubernetes cluster.
@@ -378,6 +388,8 @@ pub fn new_form(kind: &FormKind) -> Form {
         | FormKind::SaveImages { .. }
         | FormKind::LoadImages
         | FormKind::ImportImage
+        | FormKind::ExportVolume { .. }
+        | FormKind::ImportVolume { .. }
         | FormKind::PlayKube
         | FormKind::Deploy { .. }
         | FormKind::Apply { .. }
@@ -486,6 +498,16 @@ fn new_file_form(kind: &FormKind) -> Form {
                 Field::path("path", "Archive", "a .tar with a file system"),
                 Field::text("name", "Image name", "localhost/name:tag"),
             ],
+        ),
+        FormKind::ExportVolume { name } => Form::new(
+            &format!("Export the files of volume {name}"),
+            "Export",
+            vec![Field::path("path", "Archive", "").with_text(&format!("~/{name}.tar"))],
+        ),
+        FormKind::ImportVolume { name } => Form::new(
+            &format!("Unpack an archive into volume {name}"),
+            "Import",
+            vec![Field::path("path", "Archive", "a .tar of files")],
         ),
         FormKind::PlayKube => Form::new(
             "Create pods from Kubernetes YAML",
@@ -885,6 +907,8 @@ pub fn build(kind: &FormKind, form: &Form) -> Result<Command, String> {
         | FormKind::SaveImages { .. }
         | FormKind::LoadImages
         | FormKind::ImportImage
+        | FormKind::ExportVolume { .. }
+        | FormKind::ImportVolume { .. }
         | FormKind::PlayKube
         | FormKind::Deploy { .. }
         | FormKind::Apply { .. }
@@ -916,6 +940,14 @@ fn build_file_form(kind: &FormKind, form: &Form) -> Result<Command, String> {
         FormKind::ImportImage => Ok(Command::Op(Op::ImportImage {
             archive: existing_file(form, "path")?,
             name: required(form, "name", "An image name")?,
+        })),
+        FormKind::ExportVolume { name } => Ok(Command::Op(Op::ExportVolume {
+            name: name.clone(),
+            dest: file(form, "path")?,
+        })),
+        FormKind::ImportVolume { name } => Ok(Command::Op(Op::ImportVolume {
+            name: name.clone(),
+            archive: existing_file(form, "path")?,
         })),
         FormKind::PlayKube => {
             let start = form.is_on("start");
@@ -967,12 +999,19 @@ pub fn question(command: &Command) -> Option<String> {
     let written: Option<&Path> = match command {
         Command::Op(
             Op::SaveImages { dest, .. }
+            | Op::ExportVolume { dest, .. }
             | Op::Container {
                 op: ContainerOp::Export(dest),
                 ..
             },
         ) => Some(dest),
         Command::Local(Local::SaveText { path, .. }) => Some(path),
+        Command::Op(Op::ImportVolume { name, archive }) => {
+            return Some(format!(
+                "Unpack {} into {name}? Files with the same names are replaced.",
+                archive.display()
+            ));
+        }
         Command::Op(Op::Deploy {
             name,
             context,
@@ -1887,6 +1926,36 @@ mod tests {
             build(&kind, &form).is_err_and(|error| error.contains("shrink")),
             "10 GiB is less than 100"
         );
+    }
+
+    #[test]
+    fn unpacking_into_a_volume_asks_first() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let archive = folder.path().join("db.tar");
+        let kind = FormKind::ImportVolume {
+            name: "db".to_owned(),
+        };
+        let mut form = new_form(&kind);
+        fill(&mut form, "path", &archive.display().to_string());
+        assert!(build(&kind, &form).is_err(), "there is no such file");
+        std::fs::write(&archive, "TAR").expect("write");
+        let command = build(&kind, &form).expect("a command");
+        assert!(question(&command).is_some_and(|text| text.contains("are replaced")));
+
+        let kind = FormKind::ExportVolume {
+            name: "db".to_owned(),
+        };
+        let mut form = new_form(&kind);
+        assert!(
+            form.text("path").ends_with("/db.tar"),
+            "a name to start with"
+        );
+        while !form.text("path").is_empty() {
+            form.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        }
+        fill(&mut form, "path", &archive.display().to_string());
+        let command = build(&kind, &form).expect("a command");
+        assert!(question(&command).is_some_and(|text| text.contains("Replace it?")));
     }
 
     #[test]
