@@ -122,9 +122,9 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 ### M3 — Polish & distribution
 - [x] Light + dark themes (System follows the OS live), keyboard shortcuts, command palette (extension commands included)
 - [x] Scalable text (cmd/ctrl `=`/`-`, reset with cmd/ctrl-shift-`0`, `SKIE_TEXT_SCALE`); accessibility audit with remaining gaps in [docs/accessibility.md](docs/accessibility.md) (keyboard focus and WCAG AA contrast are done and tested; screen-reader support depends on GPUI)
-- [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization (verified locally, ad-hoc signed); Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI config (cargo-wix, untested). See [packaging/README.md](packaging/README.md)
-- [x] GitHub Actions: CI (fmt, clippy `-D warnings`, test on macOS + Linux) and tag-driven release workflow (not yet run on real runners)
-- [x] Opt-in update *check* (GitHub releases API, notice only, no auto-install) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
+- [x] Packaging scripts in `packaging/`: macOS `Skie.app` (arm64/universal) + DMG + env-driven signing/notarization; Linux `.deb`/`.rpm` (nfpm), AppImage recipe, `.desktop`; Windows MSI (cargo-wix). Installer dry runs have exercised all three platforms on real runners. See [packaging/README.md](packaging/README.md)
+- [x] GitHub Actions: CI (fmt, clippy `-D warnings`, tests on macOS + Linux + Windows) and a tag-driven release workflow with manual and pull-request packaging dry runs
+- [x] Opt-in update checks and automatic installation (GitHub releases API, signed update manifests) and local panic logs (`crates/skie-release`); crash upload is a stub, off by default
 - [x] GPUI test harness (`gpui_tests.rs` + `test_support.rs`): real `Engine`/`Skie` views against a fake Podman socket; covers navigation, shortcuts, palette, container/bulk actions, forms, settings, tasks
 - [x] GPUI tests for the remaining pages: machines (a fake `podman` CLI in `test_support/fake_cli.rs` that records calls, so no test touches a real machine), the container terminal (a hijacked exec session on the fake engine, keystrokes round-trip) and the play-kube form; compose, extensions, Kubernetes, Quadlets and registries were covered already, and the Registries credentials tab now runs against an in-memory keychain (`keychain.rs`: save, remove, validation, pull sends the stored credential only to its registry)
 - [x] Shortcuts reach every page: ⌘1–9, ⌘0 (10th), ⌘⇧1–8 (11th–18th)
@@ -142,8 +142,8 @@ backoff); events are debounced into one refresh, and polling only runs every 30 
 - [x] New Podman machines from an image of your own, and with user-mode networking on Windows, in both apps
 - [x] Image checks by extensions (`imageChecker`): a Checks tab on an image, in both apps
 - [x] Terminal UI on par with the desktop app (`skie-tui`): every page (dashboard, containers, pods, images, volumes, networks, Kubernetes, machines, Quadlets, Compose, secrets, registries, Docker, troubleshooting, tasks, extensions, settings), an action menu, a command palette and a key reference made from one table of keys, so everything can be done from the keyboard; settings, registry logins and extensions are shared with the desktop app
-- [ ] Real signing identity/secrets, first tagged dry run of the release workflow (enable the Windows job with `SKIE_BUILD_WINDOWS=true` once a dry run gives a good MSI)
-- [ ] Auto-install of updates (deliberately out of scope for now), crash report uploader (opt-in)
+- [ ] Real signing identities/secrets and a manual dry run of the release workflow on the release-candidate commit (`gh workflow run release.yml --ref main`; pushing a tag publishes immediately)
+- [ ] Crash report uploader (opt-in; currently only local logs)
 
 ## Platform notes
 
@@ -183,9 +183,9 @@ original plan.
    native engine on Windows, so `socket_candidates` returns only machine pipes.
 5. Tests: the fake-server tests use unix sockets; add a `cfg(windows)` twin using
    `windows-sys` `CreateNamedPipeW`, or abstract the fake behind the same `Endpoint`.
-6. Then enable the `windows` job in `.github/workflows/release.yml` (repository variable
-   `SKIE_BUILD_WINDOWS=true`) and run the MSI build; CI already covers Windows. Also audit `HOME`,
-   `$TMPDIR` and path assumptions (`~/.skie` already falls back to `USERPROFILE`).
+6. Build the Windows MSI in `.github/workflows/release.yml` and run it on a real Windows runner
+   (done; the job has no repository-variable gate). Also audit `HOME`, `$TMPDIR` and path
+   assumptions (`~/.skie` already falls back to `USERPROFILE`).
 
 ## Risks / open questions
 
@@ -194,4 +194,4 @@ original plan.
   `gpui-component` once it can share our `gpui` version, rather than hand-rolling everything.
 - **Terminal emulation** is the biggest remaining UI-side cost (needs a VT parser such as `alacritty_terminal`). Text input comes from `gpui-component`, pinned to 0.5.1, the last release that builds on `gpui` 0.2.x.
 - **Extension compatibility.** Real Podman Desktop extensions bundle Node built-ins and Svelte webviews; the QuickJS host covers the API surface listed in docs/extensions.md, not Node.
-- **Windows named pipes** and **extension ABI** are deferred until the macOS/Linux core is solid.
+- **Windows named pipes** are implemented and tested; **extension ABI compatibility** remains limited to the API surface documented above.

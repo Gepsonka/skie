@@ -97,6 +97,8 @@ those jobs stay on GitHub-hosted runners. New labels must also be added to `.git
   as a workflow artifact, and no release is created.
 
 To release: bump `version` in `[workspace.package]`, commit, then `git tag v<version> && git push origin v<version>`.
+A tag push is the publication step, not a dry run; use manual dispatch to rehearse a build without
+creating a release.
 
 Repository secrets used by the macOS job (all optional; map 1:1 to the variables above):
 `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_INSTALLER_IDENTITY`,
@@ -104,8 +106,10 @@ Repository secrets used by the macOS job (all optional; map 1:1 to the variables
 (contents of the `.p8`), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_ID`, `APPLE_TEAM_ID`,
 `APPLE_APP_PASSWORD`. Windows signing: `WINDOWS_CERTIFICATE_PFX_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`.
 
-The Linux and Windows pipelines, and the universal macOS build, have not been exercised on real
-runners from this repository yet; treat the first tagged dry run as the test.
+Packaging pull-request runs have exercised the Linux and Windows pipelines and the universal macOS
+build on real runners. Before a release, run a manual dry run on the release-candidate commit with
+`gh workflow run release.yml --ref main`, then download and inspect its installer artifacts. This
+does not create a tag or GitHub release.
 
 ## Automatic updates
 
