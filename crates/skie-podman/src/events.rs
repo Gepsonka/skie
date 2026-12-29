@@ -488,7 +488,7 @@ fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) {
 mod tests {
     use std::{
         path::PathBuf,
-        sync::{Arc, Mutex, atomic::AtomicUsize},
+        sync::{Mutex, atomic::AtomicUsize},
     };
 
     use super::*;
@@ -605,16 +605,15 @@ mod tests {
     }
 
     /// A fake Podman: serves each scripted response body to successive connections.
-    fn fake_podman(responses: Vec<Vec<u8>>) -> (PathBuf, Arc<AtomicUsize>) {
+    fn fake_podman(responses: Vec<Vec<u8>>) -> (PathBuf, std::thread::JoinHandle<usize>) {
         static N: AtomicUsize = AtomicUsize::new(0);
         let path = transport::test_endpoint(&format!("ev{}", N.fetch_add(1, Ordering::Relaxed)));
         let listener = transport::Listener::bind(&path).unwrap();
-        let served = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&served);
-        std::thread::spawn(move || {
+        let server = std::thread::spawn(move || {
+            let mut served = 0;
             for resp in responses {
                 let Ok((mut conn, _)) = listener.accept() else {
-                    return;
+                    return served;
                 };
                 let mut req = [0_u8; 1024];
                 let n = conn.read(&mut req).unwrap_or(0);
@@ -623,11 +622,12 @@ mod tests {
                         .starts_with("GET /v5.0.0/libpod/events?stream=true HTTP/1.1")
                 );
                 conn.write_all(&resp).ok();
-                counter.fetch_add(1, Ordering::Relaxed);
+                served += 1;
                 // Dropping the connection simulates the stream ending.
             }
+            served
         });
-        (path, served)
+        (path, server)
     }
 
     fn http_ok(body: &[u8]) -> Vec<u8> {
@@ -640,7 +640,7 @@ mod tests {
     fn watch_streams_events_and_reconnects() {
         let first = http_ok(&chunked(&[&format!("{CREATE}\n")]));
         let second = http_ok(&chunked(&[&format!("{START}\n")]));
-        let (path, served) = fake_podman(vec![first, second]);
+        let (path, server) = fake_podman(vec![first, second]);
 
         let stop = AtomicBool::new(false);
         let log = Mutex::new(Vec::new());
@@ -657,6 +657,7 @@ mod tests {
                 }
             },
         );
+        let connection_count = server.join().unwrap();
         std::fs::remove_file(&path).ok();
 
         let log = log.into_inner().unwrap();
@@ -679,7 +680,7 @@ mod tests {
                 "container-event"
             ]
         );
-        assert_eq!(served.load(Ordering::Relaxed), 2);
+        assert_eq!(connection_count, 2);
     }
 
     #[test]
@@ -691,8 +692,9 @@ mod tests {
             String::from_utf8_lossy(body)
         )
         .into_bytes();
-        let (path, _) = fake_podman(vec![resp]);
+        let (path, server) = fake_podman(vec![resp]);
         let err = Client::new(path.clone()).events().err().unwrap();
+        assert_eq!(server.join().unwrap(), 1);
         std::fs::remove_file(&path).ok();
         match err {
             Error::Api { status, message } => {
