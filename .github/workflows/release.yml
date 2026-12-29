@@ -11,8 +11,10 @@ name: Release
 #            tui-archives job checks them with that code before anything is published.
 # The tag must match the version in Cargo.toml ([workspace.package]); a tag with a hyphen
 # (v0.2.0-rc.1) makes a prerelease. Pushing the tag is the only trigger that publishes anything.
-# Pull requests that touch packaging, and manual runs (workflow_dispatch), are dry runs: they
-# build and upload every installer as a workflow artifact and create no release.
+# Pull requests that touch packaging or updates, and manual runs
+# (workflow_dispatch), are dry runs: they build and upload every installer,
+# assemble and verify the update manifest, upload it as a workflow artifact,
+# and create no GitHub release.
 # Signing/notarization secrets are optional: without them macOS artifacts are ad-hoc signed,
 # the .pkg and the .msi are unsigned. SKIE_UPDATE_SIGNING_KEY signs SHA256SUMS.txt for automatic
 # updates. See packaging/README.md for the secret names.
@@ -20,7 +22,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Packaging changes are proven by building every installer in the pull request (no release).
+  # Packaging and updater changes are proven by dry runs in pull requests
+  # (no release).
   pull_request:
     paths:
       - ".github/workflows/release.yml"
@@ -28,7 +31,10 @@ on:
       - "crates/skie-app/wix/**"
       - "crates/skie-app/build.rs"
       - "crates/skie-tui/build.rs"
-      - "crates/skie-tui/src/update/install.rs"
+      - "crates/skie-release/update-key.pub"
+      - "crates/skie-release/src/update.rs"
+      - "crates/skie-release/src/autoupdate.rs"
+      - "crates/skie-tui/src/update/**"
   workflow_dispatch:
 
 concurrency:
@@ -332,13 +338,9 @@ jobs:
           cargo test --locked -p skie-tui --lib -- --ignored --exact \
             update::install::tests::the_release_ships_what_the_self_update_downloads
 
-  publish:
-    # Only for real tag pushes; manual dry runs stop at the workflow artifacts above.
+  release-assets:
     needs: [version, macos, linux, windows, tui, tui-archives]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubicloud-standard-2
-    permissions:
-      contents: write   # create the release and upload assets
     steps:
       - uses: actions/checkout@v7
         with:
@@ -380,6 +382,27 @@ jobs:
             > "$RUNNER_TEMP/pub.der"
           openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -rawin \
             -in artifacts/SHA256SUMS.txt -sigfile "$RUNNER_TEMP/sig.bin"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: update-manifest
+          path: |
+            artifacts/SHA256SUMS.txt
+            artifacts/SHA256SUMS.txt.sig
+          if-no-files-found: error
+
+  publish:
+    # Only real tag pushes publish; manual and pull request dry runs stop after
+    # release-assets.
+    needs: [version, release-assets]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubicloud-standard-2
+    permissions:
+      contents: write   # create the release and upload assets
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
